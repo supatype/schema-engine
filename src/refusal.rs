@@ -178,6 +178,14 @@ mod tests {
             r.message
         );
         assert!(r.message.contains("NaturalKey<>"), "{}", r.message);
+        // A model another database already has is refused on a fresh one: say how to upgrade it.
+        assert!(
+            r.message.contains(
+                "If Country already exists in another database, change PrimaryKey to NaturalKey"
+            ),
+            "{}",
+            r.message
+        );
     }
 
     #[test]

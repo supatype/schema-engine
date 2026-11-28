@@ -30,7 +30,8 @@ impl TypedPrimaryKey {
         format!(
             "Model \"{model}\" is keyed on {cols}, {values} people type. A typed key can never \
              change once records exist. Keep the default id and make {cols} Unique<> instead, or \
-             wrap {them} in NaturalKey<> if the {never}.",
+             wrap {them} in NaturalKey<> if the {never}. If {model} already exists in another \
+             database, change PrimaryKey to NaturalKey: its key is already fixed there.",
             model = self.model,
             cols = self.columns.join(", "),
             values = pick("a value", "values"),
