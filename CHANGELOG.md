@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.12.0](https://github.com/supatype/schema-engine/compare/v0.11.2...v0.12.0) (2026-11-28)
+
+
+### Features
+
+* enforce Studio's protected columns and fix typed primary keys in the database ([a31acae](https://github.com/supatype/schema-engine/commit/a31acae957faccda77c55841adbcfb7e1e51f508))
+* **keys:** fix a typed key for every writer and refuse new typed-key models ([bd61dd4](https://github.com/supatype/schema-engine/commit/bd61dd4aec9dae94b398651517608d0f2c0adbc5))
+* **triggers:** enforce Studio's protected columns with a per-model trigger ([114a92d](https://github.com/supatype/schema-engine/commit/114a92d367011706e7c6ba7fbad74f7caec15552))
+
+
+### Bug Fixes
+
+* **push:** tell an existing project how to pass the typed-key refusal ([024d93d](https://github.com/supatype/schema-engine/commit/024d93da3a2521a3341df364a5a19606b13fe10a))
+* **seed:** type a blocks column as its block union in the seed builder ([6689d2a](https://github.com/supatype/schema-engine/commit/6689d2a1f1917f8bb9397febe3f8ad9b9f2410ef))
+* **seed:** type blocks and rich text in the seed builder as the Row types do ([2dd696c](https://github.com/supatype/schema-engine/commit/2dd696c26fb249c6c9b3ad5e8f97fe0b93fd3ffb))
+* **seed:** type rich text in the seed builder as the Lexical type the Row types use ([f258154](https://github.com/supatype/schema-engine/commit/f25815477cc13599806a7e26e93e295c57b66a6f))
+
+
+### Refactors
+
+* **guards:** share the guard refusal and key column walk, tell Studio the key kind ([b583d55](https://github.com/supatype/schema-engine/commit/b583d5546fd282422f7f2f2e429fc8b7fc88338c))
+
 ## [0.11.2](https://github.com/supatype/schema-engine/compare/v0.11.1...v0.11.2) (2026-11-25)
 
 
