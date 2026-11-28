@@ -53,7 +53,8 @@ fn caller() -> String {
 ///
 /// A stored role outside `roles` ranks 0, below every real one, and a `min_role` outside it ranks
 /// 99, above every real one, so an unknown value on either side matches nothing rather than
-/// everything.
+/// everything. No `min_role` means any listed role, so it asks for rank 1: a stored role outside
+/// the list is no member at all.
 fn role_condition(members: &Members<'_>) -> String {
     let (Some(role), Some(roles)) = (&members.membership.role, members.roles()) else {
         return String::new();
@@ -68,7 +69,7 @@ fn role_condition(members: &Members<'_>) -> String {
     };
     let stored = ranked(&format!("m.{}::text", quote_ident(role)), 0);
     format!(
-        "\n    AND (min_role IS NULL OR {stored}\n         >= {})",
+        "\n    AND ({stored}\n         >= CASE WHEN min_role IS NULL THEN 1 ELSE {} END)",
         ranked("min_role", 99)
     )
 }

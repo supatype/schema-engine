@@ -209,8 +209,8 @@ fn the_two_functions_are_rendered_for_the_plans_example() {
   RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $groups$
   SELECT m."org_id" FROM "public"."org_members" AS m
   WHERE m."user_id" = (SELECT _supatype.jwt_uid())
-    AND (min_role IS NULL OR CASE m."role"::text WHEN 'member' THEN 1 WHEN 'writer' THEN 2 WHEN 'admin' THEN 3 ELSE 0 END
-         >= CASE min_role WHEN 'member' THEN 1 WHEN 'writer' THEN 2 WHEN 'admin' THEN 3 ELSE 99 END)
+    AND (CASE m."role"::text WHEN 'member' THEN 1 WHEN 'writer' THEN 2 WHEN 'admin' THEN 3 ELSE 0 END
+         >= CASE WHEN min_role IS NULL THEN 1 ELSE CASE min_role WHEN 'member' THEN 1 WHEN 'writer' THEN 2 WHEN 'admin' THEN 3 ELSE 99 END END)
 $groups$;"#;
     assert!(sql.contains(expected_groups), "{sql}");
     assert!(
@@ -954,4 +954,40 @@ async fn anon_reads_a_public_or_member_rule_without_an_error() {
         );
     })
     .await;
+}
+
+/// A member holding a role the schema does not list is no member at all: it fails closed for a
+/// plain `MemberOf<"org_id">` read and for the check with no minimum, not only for ranked checks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_the_schema_does_not_list_is_no_member_even_with_no_minimum() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool, &standard()).await;
+        seed(&pool).await;
+        assert_eq!(read_as(&pool, Some(ODD), TITLES).await, Ok(vec![]));
+        let any = format!("SELECT auth.is_member_of_org_members('{ORG1}'::uuid)::text");
+        assert_eq!(
+            read_as(&pool, Some(ODD), &any).await,
+            Ok(vec!["false".into()])
+        );
+        assert_eq!(
+            read_as(&pool, Some(MEMBER), &any).await,
+            Ok(vec!["true".into()])
+        );
+    })
+    .await;
+}
+
+#[test]
+fn a_channel_rule_cannot_use_it() {
+    let channel = json!({
+        "name": "Lobby", "pattern": "lobby", "params": [],
+        "access": { "join": member_of(None) }
+    });
+    let src = json!({ "astVersion": 2, "models": [org_members(ranked(), json!({}))],
+                      "channels": [channel] });
+    let message = format!("{:#}", parser::parse(&src.to_string()).unwrap_err());
+    assert!(
+        message.contains("MemberOf") && message.contains("channel"),
+        "{message}"
+    );
 }
