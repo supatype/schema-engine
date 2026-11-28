@@ -79,3 +79,37 @@ fn a_model_with_timestamps_still_sorts_newest_first() {
         json!({ "field": "created_at", "direction": "desc" })
     );
 }
+
+#[test]
+fn a_model_with_a_typed_key_says_so_and_others_omit_the_flag() {
+    let typed = model_with(json!({ "code": key("text") }), json!({}));
+    assert_eq!(typed["primaryKeyTyped"], json!(true), "{typed}");
+    let mixed = model_with(
+        json!({ "region": key("text"), "id": { "kind": "uuid", "required": true,
+                "primaryKey": true, "default": { "kind": "genRandomUuid" } } }),
+        json!({}),
+    );
+    assert_eq!(mixed["primaryKeyTyped"], json!(true), "{mixed}");
+    let made = model_with(
+        json!({ "id": { "kind": "uuid", "required": true, "primaryKey": true,
+                        "default": { "kind": "genRandomUuid" } } }),
+        json!({}),
+    );
+    assert!(made.get("primaryKeyTyped").is_none(), "{made}");
+}
+
+#[test]
+fn a_singleton_with_a_typed_key_says_so_in_globals() {
+    let ast = deserialize_schema(&json!({
+        "astVersion": 2,
+        "models": [{ "name": "Site", "fields": { "code": key("text") },
+                     "options": { "singleton": true } }],
+    }))
+    .unwrap();
+    let config = admin::generate(&ast).unwrap();
+    assert_eq!(
+        config["globals"][0]["primaryKeyTyped"],
+        json!(true),
+        "{config}"
+    );
+}

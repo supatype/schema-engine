@@ -12,6 +12,7 @@
 //! still works. The refusal is SQLSTATE `P0001`, which PostgREST answers with a 400, naming the
 //! columns, and carrying what to do instead.
 
+use super::guard_raise::GuardRefusal;
 use crate::parser::accessors::typed_key_columns;
 use crate::parser::ast::ModelAst;
 use crate::sql_quote::{quote_ident, quote_literal};
@@ -45,17 +46,17 @@ impl KeyGuard {
 
     /// The function's body: the refusal, for the table `table`.
     pub fn function_body(&self, table: &str) -> String {
-        let message = quote_literal(&format!(
-            "Cannot change {} on \"{table}\": it is the record's key",
-            self.columns.join(", ")
-        ));
-        let detail = quote_literal("A record's key stays the value it was created with");
-        let hint = quote_literal("Create a new record with the new value instead");
-        format!(
-            "\nBEGIN\n  RAISE EXCEPTION USING\n    ERRCODE = 'P0001',\n    MESSAGE = {message},\n    DETAIL = {detail},\n    HINT = {hint},\n    TABLE = {},\n    COLUMN = {};\n  RETURN NEW;\nEND;\n",
-            quote_literal(table),
-            quote_literal(&self.columns[0])
-        )
+        let refusal = GuardRefusal {
+            message: quote_literal(&format!(
+                "Cannot change {} on \"{table}\": it is the record's key",
+                self.columns.join(", ")
+            )),
+            detail: quote_literal("A record's key stays the value it was created with"),
+            hint: quote_literal("Create a new record with the new value instead"),
+            table: quote_literal(table),
+            column: quote_literal(&self.columns[0]),
+        };
+        format!("\nBEGIN\n{}  RETURN NEW;\nEND;\n", refusal.raise_sql("  "))
     }
 }
 

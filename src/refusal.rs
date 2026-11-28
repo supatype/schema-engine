@@ -165,15 +165,19 @@ mod tests {
             table: "country".into(),
             columns: vec!["code".into()],
         };
+        let sentence = e.message();
         let r = refused(e.into());
         assert_eq!(r.reason, "typed_primary_key");
         assert_eq!(r.details["model"], "Country");
         assert_eq!(r.details["table"], "country");
         assert_eq!(r.details["columns"][0], "code");
-        assert_eq!(
-            r.message,
-            "Model \"Country\" is keyed on code, a value people type. A typed key can never change once records exist. Keep the default id and make code Unique<> instead, or wrap it in NaturalKey<> if the value truly never changes."
+        assert_eq!(r.message, sentence);
+        assert!(
+            r.message.contains("\"Country\" is keyed on code"),
+            "{}",
+            r.message
         );
+        assert!(r.message.contains("NaturalKey<>"), "{}", r.message);
     }
 
     #[test]

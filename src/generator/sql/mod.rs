@@ -9,6 +9,7 @@ pub mod field_views;
 pub mod flat_blocks;
 pub mod grants;
 pub mod graphql_names;
+pub mod guard_raise;
 pub mod junction_access;
 pub mod key_guard;
 pub mod migration;

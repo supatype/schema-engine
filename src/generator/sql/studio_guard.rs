@@ -20,6 +20,7 @@
 //!   sent when its key is stored, and the update half compares it with the stored row.
 
 use super::auth_functions::CLAIMS_SCHEMA;
+use super::guard_raise::GuardRefusal;
 use super::rls::STUDIO_CLAIM;
 use crate::parser::accessors::{is_primary_key, never_written, owns_sequence};
 use crate::parser::ast::{declared_default, DefaultValueAst, FieldAst, ModelAst, SchemaAst};
@@ -187,9 +188,18 @@ impl StudioGuard {
         let hint = quote_literal(
             "Send the stored value or leave the column out, or use elevated mode if your role allows it",
         );
+        let refusal = GuardRefusal {
+            message: format!(
+                "'Studio cannot change ' || array_to_string(changed, ', ') || {suffix}"
+            ),
+            detail,
+            hint,
+            table: quote_literal(table),
+            column: "changed[1]".to_string(),
+        };
         format!(
-            "  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || {suffix},\n      DETAIL = {detail},\n      HINT = {hint},\n      TABLE = {},\n      COLUMN = changed[1];\n  END IF;\n",
-            quote_literal(table)
+            "  IF cardinality(changed) > 0 THEN\n{}  END IF;\n",
+            refusal.raise_sql("    ")
         )
     }
 }

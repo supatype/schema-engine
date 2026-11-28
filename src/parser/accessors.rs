@@ -519,22 +519,12 @@ pub fn is_typed_key(field: &FieldAst) -> bool {
 
 /// The columns of a model's typed primary key, in declared order (see [`is_typed_key`]).
 pub fn typed_key_columns(model: &ModelAst) -> Vec<String> {
-    model
-        .fields
-        .iter()
-        .filter(|(_, field)| is_typed_key(field))
-        .flat_map(|(name, field)| column_names_for(name, field))
-        .collect()
+    key_columns_where(model, is_typed_key)
 }
 
 /// The typed key columns a new table may not have: those not marked `NaturalKey<>`.
 pub fn unmarked_typed_key_columns(model: &ModelAst) -> Vec<String> {
-    model
-        .fields
-        .iter()
-        .filter(|(_, field)| is_typed_key(field) && !is_natural_key(field))
-        .flat_map(|(name, field)| column_names_for(name, field))
-        .collect()
+    key_columns_where(model, |field| is_typed_key(field) && !is_natural_key(field))
 }
 
 /// The columns of a model's primary key, in the order the schema declares them.
@@ -543,10 +533,15 @@ pub fn unmarked_typed_key_columns(model: &ModelAst) -> Vec<String> {
 /// which columns make a row unique. Empty when no field claims the role; the normaliser gives a
 /// model with no key and no `id` field an `id` key, so that takes a model with an unkeyed `id`.
 pub fn primary_key_columns(model: &ModelAst) -> Vec<String> {
+    key_columns_where(model, is_primary_key)
+}
+
+/// The columns, in declared order, of the fields of `model` that satisfy `keep`.
+fn key_columns_where(model: &ModelAst, keep: impl Fn(&FieldAst) -> bool) -> Vec<String> {
     model
         .fields
         .iter()
-        .filter(|(_, field)| is_primary_key(field))
+        .filter(|(_, field)| keep(field))
         .flat_map(|(name, field)| column_names_for(name, field))
         .collect()
 }

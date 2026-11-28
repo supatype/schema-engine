@@ -22,21 +22,27 @@ pub struct TypedPrimaryKey {
     pub columns: Vec<String>,
 }
 
+impl TypedPrimaryKey {
+    /// The refusal as one sentence, worded for one key column or several.
+    pub fn message(&self) -> String {
+        let many = self.columns.len() > 1;
+        let pick = |one: &'static str, more: &'static str| if many { more } else { one };
+        format!(
+            "Model \"{model}\" is keyed on {cols}, {values} people type. A typed key can never \
+             change once records exist. Keep the default id and make {cols} Unique<> instead, or \
+             wrap {them} in NaturalKey<> if the {never}.",
+            model = self.model,
+            cols = self.columns.join(", "),
+            values = pick("a value", "values"),
+            them = pick("it", "them"),
+            never = pick("value truly never changes", "values truly never change"),
+        )
+    }
+}
+
 impl std::fmt::Display for TypedPrimaryKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let cols = self.columns.join(", ");
-        let (a_value, it, never) = if self.columns.len() == 1 {
-            ("a value", "it", "value truly never changes")
-        } else {
-            ("values", "them", "values truly never change")
-        };
-        write!(
-            f,
-            "Model \"{model}\" is keyed on {cols}, {a_value} people type. A typed key can never \
-             change once records exist. Keep the default id and make {cols} Unique<> instead, or \
-             wrap {it} in NaturalKey<> if the {never}.",
-            model = self.model
-        )
+        f.write_str(&self.message())
     }
 }
 
