@@ -8,6 +8,8 @@
 //!
 //! * `engine_busy`: another writer holds the engine's lock, or landed while this one was planned.
 //! * `unmanaged_model_tables`, `security_drift`, `drift_changed`: as before.
+//! * `typed_primary_key`: a new model keyed on a value people type, not marked `NaturalKey<>`; it
+//!   names the `model`, its `table` and the `columns`.
 //! * `lock_unavailable`: a table lock another session holds, named with the session (LK6).
 //! * `validation_failed`: the migration applied, and a step after its commit did not (LK6).
 //! * `no_schema_snapshot`: a migration with no schema sources to return (CL3).
@@ -18,6 +20,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::differ::table_diff::{TypedPrimaryKey, TYPED_PRIMARY_KEY};
 use crate::generator::sql::migration::{UnmanagedModelTables, UNMANAGED_MODEL_TABLES};
 use crate::inspect::{DriftChangedSincePreview, DRIFT_CHANGED};
 use crate::ledger::drift::{SecurityDrift, SECURITY_DRIFT};
@@ -78,6 +81,10 @@ pub fn of(e: &anyhow::Error) -> Option<Refusal> {
     if let Some(r) = e.downcast_ref::<DriftChangedSincePreview>() {
         let details = json!({ "unseen": r.unseen, "gone": r.gone });
         return Some(Refusal::new(DRIFT_CHANGED, r.to_string(), details));
+    }
+    if let Some(r) = e.downcast_ref::<TypedPrimaryKey>() {
+        let details = json!({ "model": r.model, "table": r.table, "columns": r.columns });
+        return Some(Refusal::new(TYPED_PRIMARY_KEY, r.to_string(), details));
     }
     lock_or_after_commit(e).or_else(|| nothing_to_return(e))
 }
@@ -149,6 +156,24 @@ mod tests {
         let line = r.line();
         assert_eq!(line["status"], "refused");
         assert_eq!(line["reason"], "lock_unavailable");
+    }
+
+    #[test]
+    fn a_new_typed_key_is_typed_primary_key_naming_model_table_and_columns() {
+        let e = TypedPrimaryKey {
+            model: "Country".into(),
+            table: "country".into(),
+            columns: vec!["code".into()],
+        };
+        let r = refused(e.into());
+        assert_eq!(r.reason, "typed_primary_key");
+        assert_eq!(r.details["model"], "Country");
+        assert_eq!(r.details["table"], "country");
+        assert_eq!(r.details["columns"][0], "code");
+        assert_eq!(
+            r.message,
+            "Model \"Country\" is keyed on code, a value people type. A typed key can never change once records exist. Keep the default id and make code Unique<> instead, or wrap it in NaturalKey<> if the value truly never changes."
+        );
     }
 
     #[test]

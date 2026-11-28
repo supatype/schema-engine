@@ -294,6 +294,10 @@ pub struct ScalarFieldAst {
     pub unique: bool,
     #[serde(default)]
     pub primary_key: bool,
+    /// `NaturalKey<>`: a primary key whose value the schema promises never changes (an ISO code),
+    /// so a model may be keyed on a value people type. Only with `primary_key`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub natural_key: bool,
     #[serde(default)]
     pub index: bool,
     pub default: Option<DefaultValueAst>,

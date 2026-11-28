@@ -652,14 +652,25 @@ fn scalar_from_v2(
     }
     // Postgres makes an identity column NOT NULL whatever the declaration says.
     let required = required || identity.is_some();
+    let primary_key = value
+        .get("primaryKey")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let natural_key = value
+        .get("naturalKey")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if natural_key && !primary_key {
+        bail!(
+            "\"naturalKey\" marks a primary key that never changes: it needs \"primaryKey\": true"
+        );
+    }
     Ok(ScalarFieldAst {
         pg_type,
         required,
         unique: annotations.db.unique,
-        primary_key: value
-            .get("primaryKey")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        primary_key,
+        natural_key,
         index: annotations.db.index,
         default: default_val,
         check: check_from_v2(value),
@@ -1174,6 +1185,9 @@ fn scalar_to_v2(kind: &str, s: &ScalarFieldAst) -> Value {
     });
     if s.primary_key {
         v["primaryKey"] = Value::Bool(true);
+    }
+    if s.natural_key {
+        v["naturalKey"] = Value::Bool(true);
     }
     if let Some(ref d) = s.default {
         v["default"] = serde_json::to_value(d).unwrap_or(Value::Null);

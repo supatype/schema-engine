@@ -30,7 +30,7 @@ fn schema(name_max: u32) -> SchemaAst {
         "models": [{
             "name": "Product",
             "fields": {
-                "id": { "kind": "integer", "primaryKey": true, "required": true,
+                "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                         "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
                 "name": { "kind": "text", "required": true,
                           "validation": { "maxLength": name_max },

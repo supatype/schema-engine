@@ -11,6 +11,7 @@
 //! triggers to whatever sat in `public` under the same name: someone else's table, on a database
 //! Supatype did not create.
 
+use super::key_guard::KeyGuard;
 use super::studio_guard::{self, StudioGuard};
 use crate::desired::identity::{function_key, quote_if_needed};
 use crate::managed::ObjectNames;
@@ -101,6 +102,8 @@ pub struct ModelTrigger {
     pub name: String,
     /// `INSERT`, `UPDATE`, in the order `pg_trigger` reports them.
     pub events: &'static [&'static str],
+    /// The columns of `UPDATE OF`, for a trigger only a change to them enters; empty for any.
+    pub columns: Vec<String>,
     /// The function it runs, one of this module's, by bare name.
     pub function: String,
     /// The `WHEN` condition, for a trigger only some writers enter.
@@ -113,6 +116,20 @@ impl ModelTrigger {
         qualified_function(&self.function)
     }
 
+    /// The events as written after `BEFORE`: `UPDATE OF "a", "b"` when columns are named.
+    fn events_sql(&self) -> String {
+        if self.columns.is_empty() {
+            return self.events.join(" OR ");
+        }
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("UPDATE OF {columns}")
+    }
+
     pub fn create_sql(&self, schema: &str) -> String {
         let when = self
             .when
@@ -122,7 +139,7 @@ impl ModelTrigger {
         format!(
             "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n",
             quote_ident(&self.name),
-            self.events.join(" OR "),
+            self.events_sql(),
             quote_qualified(schema, &self.table),
             self.qualified_function()
         )
@@ -276,6 +293,7 @@ pub fn model_functions(
         });
     }
     out.extend(studio_guard_function(model, names, schema));
+    out.extend(key_guard_function(model, names));
     out
 }
 
@@ -288,6 +306,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             table: table.to_string(),
             name: names.updated_at_trigger(table),
             events: &["UPDATE"],
+            columns: Vec::new(),
             function: "set_updated_at".into(),
             when: None,
         });
@@ -297,6 +316,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             table: table.to_string(),
             name: names.slug_trigger(table, slug_field),
             events: &["INSERT", "UPDATE"],
+            columns: Vec::new(),
             function: names.slug_function(table, slug_field),
             when: None,
         });
@@ -306,6 +326,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             table: table.to_string(),
             name: names.owner_required_trigger(table, &field),
             events: &["INSERT"],
+            columns: Vec::new(),
             function: names.owner_required_function(table, &field),
             when: None,
         });
@@ -315,12 +336,47 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             table: table.to_string(),
             name: names.rich_text_trigger(table),
             events: &["INSERT", "UPDATE"],
+            columns: Vec::new(),
             function: names.rich_text_function(table),
             when: None,
         });
     }
     out.extend(studio_guard_trigger(model, names));
+    out.extend(key_guard_trigger(model, names));
     out
+}
+
+/// The function behind a model's key guard ([`KeyGuard`]), when its key is one a caller types.
+///
+/// Not `SECURITY DEFINER`: it reads nothing, only refuses. The path is empty all the same, so
+/// nothing it runs resolves through the writer's own.
+fn key_guard_function(model: &ModelAst, names: &ObjectNames) -> Option<TriggerFunction> {
+    let table = model.table_name();
+    let guard = KeyGuard::of(model)?;
+    Some(TriggerFunction {
+        name: names.key_guard_function(table),
+        args: "",
+        returns: "trigger",
+        volatility: 'v',
+        body: guard.function_body(table),
+        search_path: Some("''"),
+        security_definer: false,
+    })
+}
+
+/// The trigger running [`key_guard_function`]: `BEFORE UPDATE OF` the key columns, for every
+/// writer, entered only when one of them differs from the stored row.
+fn key_guard_trigger(model: &ModelAst, names: &ObjectNames) -> Option<ModelTrigger> {
+    let table = model.table_name();
+    let guard = KeyGuard::of(model)?;
+    Some(ModelTrigger {
+        table: table.to_string(),
+        name: names.key_guard_trigger(table),
+        events: &["UPDATE"],
+        columns: guard.columns().to_vec(),
+        function: names.key_guard_function(table),
+        when: Some(guard.trigger_condition()),
+    })
 }
 
 /// The function behind a model's Studio guard ([`StudioGuard`]), when it has columns to protect.
@@ -354,6 +410,7 @@ fn studio_guard_trigger(model: &ModelAst, names: &ObjectNames) -> Option<ModelTr
         table: table.to_string(),
         name: names.studio_guard_trigger(table),
         events: &["INSERT", "UPDATE"],
+        columns: Vec::new(),
         function: names.studio_guard_function(table),
         when: Some(studio_guard::trigger_condition()),
     })

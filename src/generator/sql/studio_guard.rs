@@ -11,7 +11,8 @@
 //!
 //! * **On create** an owner column takes the caller's id, and a key or timestamp the database fills
 //!   is filled by the database again, whatever was sent. A key the caller types (a slug with no
-//!   default) is not the database's, so it passes.
+//!   default) is not the database's, so it passes here; the key guard (`key_guard`) covers it,
+//!   on update, for every writer.
 //! * **On update** a real change to any of them is refused with SQLSTATE `P0001`, which PostgREST
 //!   answers with a 400, naming the columns. A value equal to the stored one passes, so a save that
 //!   sends back the whole record it loaded still works. `updated_at` is left to `set_updated_at`.
@@ -310,8 +311,9 @@ mod tests {
         assert!(body.contains("ERRCODE = 'P0001'"), "{body}");
     }
 
-    /// A key the caller types is not the database's, and a model with nothing to protect gets no
-    /// guard at all.
+    /// A key the caller types is not the database's to fill, so it is not this guard's: the key
+    /// guard (`key_guard`) refuses a change to it for every writer, Studio included. A model with
+    /// nothing else to protect gets no Studio guard at all.
     #[test]
     fn a_typed_key_alone_needs_no_guard() {
         let page = model(

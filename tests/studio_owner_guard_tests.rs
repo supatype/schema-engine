@@ -65,7 +65,7 @@ fn fixture() -> SchemaAst {
         plain,
     );
     let pages = model("SgPage", "sg_pages", json!({ "id": uuid_key() }), drafts);
-    let slug_key = json!({ "kind": "text", "primaryKey": true, "required": true,
+    let slug_key = json!({ "kind": "text", "primaryKey": true, "naturalKey": true, "required": true,
                            "annotations": { "db": { "pgType": "TEXT", "unique": false } } });
     let slugs = model(
         "SgSlug",

@@ -31,6 +31,7 @@ fn column(kind: &str, pg_type: &str, required: bool) -> Value {
 fn model(name: &str, table: &str, access: Value) -> Value {
     let mut id = column("integer", "INTEGER", true);
     id["primaryKey"] = json!(true);
+    id["naturalKey"] = json!(true);
     json!({
         "name": name,
         "fields": {

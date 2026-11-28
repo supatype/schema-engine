@@ -1137,7 +1137,7 @@ impl<'a> Builder<'a> {
             let mut structure = BTreeMap::new();
             structure.insert("timing", "BEFORE".to_string());
             structure.insert("events", trigger.events.join(","));
-            structure.insert("columns", String::new());
+            structure.insert("columns", trigger.columns.join(","));
             structure.insert("for_each_row", flag(true));
             structure.insert("function", trigger.qualified_function());
             structure.insert("enabled", flag(true));

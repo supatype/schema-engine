@@ -29,7 +29,7 @@ const ONE_MODEL: &str = r#"{
   "models": [{
     "name": "Widget",
     "fields": {
-      "id": { "kind": "integer", "primaryKey": true, "required": true,
+      "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
               "annotations": { "db": { "pgType": "INTEGER", "unique": false } } }
     },
     "options": {},
@@ -325,7 +325,7 @@ async fn access_rules_are_not_applied_to_an_unowned_table() {
           "models": [{
             "name": "Widget",
             "fields": {
-              "id": { "kind": "integer", "primaryKey": true, "required": true,
+              "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                       "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
               "name": { "kind": "text",
                       "annotations": { "db": { "pgType": "TEXT", "unique": false } } }

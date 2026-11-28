@@ -41,7 +41,7 @@ fn with_default(mut field: Value, value: &str) -> Value {
 }
 
 fn uuid_key(default: bool) -> Value {
-    let mut field = json!({ "kind": "uuid", "primaryKey": true, "required": true,
+    let mut field = json!({ "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
                             "annotations": { "db": { "pgType": "UUID", "unique": false } } });
     if default {
         field["default"] = json!({ "kind": "genRandomUuid" });

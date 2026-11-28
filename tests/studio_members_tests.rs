@@ -740,7 +740,7 @@ async fn auth_users_with_a_claim_admin(pool: &sqlx::PgPool) {
 fn one_model() -> supatype_engine::parser::ast::SchemaAst {
     let doc = serde_json::json!({ "astVersion": 2, "models": [{
         "name": "SeedNote",
-        "fields": { "id": { "kind": "uuid", "primaryKey": true, "required": true,
+        "fields": { "id": { "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
                             "annotations": { "db": { "pgType": "UUID", "unique": false } } } },
         "options": { "timestamps": false, "softDelete": false },
         "annotations": { "db": { "tableName": "seed_note", "indexes": [] },

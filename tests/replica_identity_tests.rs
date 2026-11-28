@@ -20,7 +20,7 @@ fn notes() -> SchemaAst {
         "models": [{
             "name": "Note",
             "fields": {
-                "id": { "kind": "uuid", "primaryKey": true, "required": true,
+                "id": { "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
                         "annotations": { "db": { "pgType": "UUID", "unique": false } } },
                 "body": { "kind": "text", "required": false,
                           "annotations": { "db": { "pgType": "TEXT", "unique": false } } }

@@ -32,6 +32,7 @@ pub fn normalise(mut ast: SchemaAst) -> SchemaAst {
                     required: true,
                     unique: false,
                     primary_key: true,
+                    natural_key: false,
                     index: false,
                     default: Some(DefaultValueAst::GenRandomUuid),
                     check: None,

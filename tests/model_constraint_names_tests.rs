@@ -29,6 +29,7 @@ fn integer() -> Value {
 fn chat() -> SchemaAst {
     let mut id = integer();
     id["primaryKey"] = json!(true);
+    id["naturalKey"] = json!(true);
     let doc = json!({
         "astVersion": 2,
         "models": [{

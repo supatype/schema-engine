@@ -25,7 +25,7 @@ const ADA: &str = "00000000-0000-0000-0000-00000000000a";
 const NOBODY: &str = "00000000-0000-0000-0000-0000000000ff";
 
 fn int_pk() -> Value {
-    json!({ "kind": "integer", "primaryKey": true, "required": true,
+    json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
             "annotations": { "db": { "pgType": "INTEGER", "unique": false } } })
 }
 

@@ -30,6 +30,19 @@ fn a_model_keyed_on_id_sends_id_as_its_primary_key() {
 }
 
 #[test]
+fn a_model_with_columns_studio_keeps_as_stored_lists_them_and_others_omit_the_key() {
+    let guarded = model_with(
+        json!({ "id": { "kind": "uuid", "required": true, "primaryKey": true,
+                        "default": { "kind": "genRandomUuid" } },
+                "title": { "kind": "text" } }),
+        json!({}),
+    );
+    assert_eq!(guarded["studioKeeps"], json!(["id"]));
+    let typed = model_with(json!({ "code": key("text") }), json!({}));
+    assert!(typed.get("studioKeeps").is_none(), "{typed}");
+}
+
+#[test]
 fn a_model_keyed_on_another_column_sends_that_column() {
     let thing = model_with(
         json!({ "code": key("text"), "title": { "kind": "text" } }),

@@ -10,6 +10,7 @@ pub mod flat_blocks;
 pub mod grants;
 pub mod graphql_names;
 pub mod junction_access;
+pub mod key_guard;
 pub mod migration;
 pub mod migration_errors;
 pub mod online;

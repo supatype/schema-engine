@@ -1,10 +1,60 @@
 use super::{column_diff, renames};
 use super::{Operation, Risk};
 use crate::introspector::constraints::DbConstraintType;
-use crate::parser::ast::{JunctionTableAst, SchemaAst};
+use crate::parser::accessors;
+use crate::parser::ast::{JunctionTableAst, ModelAst, SchemaAst};
 use crate::sql_quote::quote_ident;
 use crate::state::database_state::DatabaseState;
 use anyhow::{bail, Result};
+
+/// The stable name a caller matches on for a new model keyed on a value people type.
+pub const TYPED_PRIMARY_KEY: &str = "typed_primary_key";
+
+/// A new model whose primary key the database does not fill and the schema does not promise never
+/// changes. Its key is what every relation, version row, preview and URL names a record by, so a
+/// key people type can be fixed but never edited: that is a choice to make when the table is
+/// created, while no records depend on it.
+#[derive(Debug)]
+pub struct TypedPrimaryKey {
+    pub model: String,
+    pub table: String,
+    /// The typed key columns not marked `NaturalKey<>`.
+    pub columns: Vec<String>,
+}
+
+impl std::fmt::Display for TypedPrimaryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cols = self.columns.join(", ");
+        let (a_value, it, never) = if self.columns.len() == 1 {
+            ("a value", "it", "value truly never changes")
+        } else {
+            ("values", "them", "values truly never change")
+        };
+        write!(
+            f,
+            "Model \"{model}\" is keyed on {cols}, {a_value} people type. A typed key can never \
+             change once records exist. Keep the default id and make {cols} Unique<> instead, or \
+             wrap {it} in NaturalKey<> if the {never}.",
+            model = self.model
+        )
+    }
+}
+
+impl std::error::Error for TypedPrimaryKey {}
+
+/// Refuse creating `model`'s table when its key is typed and not marked natural.
+fn assert_key_is_fixed_by_design(model: &ModelAst) -> Result<()> {
+    let columns = accessors::unmarked_typed_key_columns(model);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    Err(TypedPrimaryKey {
+        model: model.name.clone(),
+        table: model.table_name().to_string(),
+        columns,
+    }
+    .into())
+}
 
 const EXTENSION_MANAGED_TABLES: &[&str] = &["spatial_ref_sys"];
 
@@ -81,6 +131,7 @@ pub fn diff(
                 column_diff::diff(model, db_table, db, ops, warnings, ast, prev_model)?;
             } else {
                 // Genuinely new table. Its foreign keys are the reconcile's (Phase 4.1).
+                assert_key_is_fixed_by_design(model)?;
                 ops.push(Operation::CreateTable {
                     table: model.table_name().to_string(),
                     model: Box::new(model.clone()),

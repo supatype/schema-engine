@@ -26,6 +26,7 @@ fn column(kind: &str, pg_type: &str, required: bool) -> Value {
 fn uuid_key() -> Value {
     let mut id = column("uuid", "UUID", true);
     id["primaryKey"] = json!(true);
+    id["default"] = json!({ "kind": "genRandomUuid" });
     id
 }
 
