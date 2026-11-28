@@ -445,6 +445,16 @@ pub fn membership_index_name(table: &str, column: &str) -> String {
     make_object_name(&format!("idx_{table}"), Some(column), "rls")
 }
 
+/// Name of the index on a members table that serves `MemberOf`'s lookups
+/// (`idx_{table}_{user}_{group}_rls`), fitted to the limit as Postgres fits its own.
+pub fn membership_lookup_index_name(table: &str, user: &str, group: &str) -> String {
+    make_object_name(
+        &format!("idx_{table}"),
+        Some(&format!("{user}_{group}")),
+        "rls",
+    )
+}
+
 /// Name of the index that makes "the newest version of this record" a lookup rather than a scan.
 ///
 /// Every read of a draft goes through it, so it is not optional decoration: the draft view's lateral
