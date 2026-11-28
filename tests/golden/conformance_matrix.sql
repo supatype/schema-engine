@@ -1108,6 +1108,211 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
 
+CREATE OR REPLACE FUNCTION _platform.studio_guard_composites()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."composites" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "composites": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'composites',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_every()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."every" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "every": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'every',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_every_defaulted()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."every_defaulted" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "every_defaulted": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'every_defaulted',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_every_localised()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."every_localised" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "every_localised": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'every_localised',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_every_read_only()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."every_read_only" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "every_read_only": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'every_read_only',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_every_required()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."every_required" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "every_required": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'every_required',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_relations()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."relations" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "relations": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'relations',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE TRIGGER "composites_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."composites"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_composites();
+
 CREATE OR REPLACE TRIGGER "every_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every"
 FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_rich_text();
@@ -1115,6 +1320,11 @@ FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_rich_text();
 CREATE OR REPLACE TRIGGER "every_slug_plain_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_every_slug_plain();
+
+CREATE OR REPLACE TRIGGER "every_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."every"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_every();
 
 CREATE OR REPLACE TRIGGER "every_defaulted_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_defaulted"
@@ -1124,6 +1334,11 @@ CREATE OR REPLACE TRIGGER "every_defaulted_slug_def_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_defaulted"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_every_defaulted_slug_def();
 
+CREATE OR REPLACE TRIGGER "every_defaulted_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."every_defaulted"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_every_defaulted();
+
 CREATE OR REPLACE TRIGGER "every_localised_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_localised"
 FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_localised_rich_text();
@@ -1131,6 +1346,11 @@ FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_localised_rich_text();
 CREATE OR REPLACE TRIGGER "every_localised_slug_loc_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_localised"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_every_localised_slug_loc();
+
+CREATE OR REPLACE TRIGGER "every_localised_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."every_localised"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_every_localised();
 
 CREATE OR REPLACE TRIGGER "every_read_only_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_read_only"
@@ -1140,6 +1360,11 @@ CREATE OR REPLACE TRIGGER "every_read_only_slug_ro_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_read_only"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_every_read_only_slug_ro();
 
+CREATE OR REPLACE TRIGGER "every_read_only_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."every_read_only"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_every_read_only();
+
 CREATE OR REPLACE TRIGGER "every_required_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_required"
 FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_required_rich_text();
@@ -1147,6 +1372,16 @@ FOR EACH ROW EXECUTE FUNCTION _platform.normalise_every_required_rich_text();
 CREATE OR REPLACE TRIGGER "every_required_slug_req_trigger"
 BEFORE INSERT OR UPDATE ON "public"."every_required"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_every_required_slug_req();
+
+CREATE OR REPLACE TRIGGER "every_required_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."every_required"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_every_required();
+
+CREATE OR REPLACE TRIGGER "relations_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."relations"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_relations();
 
 CREATE POLICY "composites_studio_read" ON "public"."composites"
 AS PERMISSIVE FOR SELECT USING (

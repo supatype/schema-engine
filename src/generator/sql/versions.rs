@@ -788,6 +788,10 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
          \"drafts\" BOOLEAN NOT NULL,\n    \
          \"keep\" INTEGER NOT NULL\n\
          );\n\n\
+         -- The columns a Studio editor's draft may not change (`studio_guard`). Added apart from\n\
+         -- the CREATE so a registry an older engine made gains it.\n\
+         ALTER TABLE {helper}.versioned_models\n  \
+         ADD COLUMN IF NOT EXISTS \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
          -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,\n\
          -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.\n\
          DELETE FROM {helper}.versioned_models WHERE TRUE;\n",
@@ -813,9 +817,10 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
             "INSERT INTO {helper}.versioned_models\n  \
              (\"table_name\", \"schema_name\", \"model_name\", \"versions_table\", \
              \"primary_key\", \"primary_key_type\", \"published_at_column\", \
-             \"localized_columns\", \"locales\", \"drafts\", \"keep\")\n\
+             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\")\n\
              VALUES ({table_lit}, {schema_lit}, {model_lit}, {versions_lit}, {pk_lit}, \
-             {pk_type_lit}, {published_at}, {localized}, {locales}, {drafts}, {keep});\n",
+             {pk_type_lit}, {published_at}, {localized}, {locales}, {drafts}, {keep}, \
+             {protected});\n",
             helper = HELPER_SCHEMA,
             table_lit = quote_literal(table),
             schema_lit = quote_literal(schema),
@@ -826,6 +831,11 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
             localized = text_array(&localized_columns(model)),
             drafts = options.drafts,
             keep = options.keep,
+            protected = text_array(
+                &super::studio_guard::StudioGuard::of(model)
+                    .map(|g| g.columns())
+                    .unwrap_or_default()
+            ),
         ));
     }
     out.push('\n');
@@ -1237,6 +1247,7 @@ fn rpc_functions_sql(schema: &str) -> String {
     let helper = HELPER_SCHEMA;
     let rpc_q = quote_ident(RPC_SCHEMA);
     let publishing = quote_literal(PUBLISHING_SETTING);
+    let studio = quote_literal(super::rls::STUDIO_CLAIM);
     format!(
         r#"CREATE SCHEMA IF NOT EXISTS {rpc_q};
 GRANT USAGE ON SCHEMA {rpc_q} TO anon, authenticated, service_role;
@@ -1257,6 +1268,41 @@ CREATE OR REPLACE FUNCTION {helper}.versioned_model(p_table text)
               HINT = 'Add `versions` to the model in your schema and push, or check the table name.';
     END IF;
     RETURN entry;
+  END;
+  $fn$;
+
+-- Refuse a Studio editor's draft that changes a column the table's Studio guard keeps as stored:
+-- an owner, a key the database made, a timestamp it stamped (`studio_protected`). The guard would
+-- refuse the publish anyway; this refuses the save, so a draft that can never go live is not kept.
+-- Each value is read as the column's type before it is compared, so a timestamp or UUID spelled
+-- differently is not taken for a change.
+CREATE OR REPLACE FUNCTION {helper}.refuse_studio_draft_change(
+  entry {helper}.versioned_models, record_id text, data jsonb)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    col text;
+    differs boolean;
+    changed text[] := ARRAY[]::text[];
+  BEGIN
+    FOREACH col IN ARRAY entry."studio_protected" LOOP
+      CONTINUE WHEN NOT (COALESCE(data, '{{}}'::jsonb) ? col);
+      EXECUTE format(
+        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I
+           FROM %I.%I t WHERE t.%I = $2::%s',
+        entry."schema_name", entry."table_name", col, col,
+        entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+        INTO differs USING jsonb_build_object(col, data -> col), record_id;
+      IF differs THEN
+        changed := changed || col;
+      END IF;
+    END LOOP;
+    IF cardinality(changed) > 0 THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'P0001',
+        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "'
+          || entry."table_name" || '": it is set by the database or by who created the record',
+        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';
+    END IF;
   END;
   $fn$;
 
@@ -1295,6 +1341,10 @@ CREATE OR REPLACE FUNCTION {rpc_q}.create_draft(model_table text, record_id text
 
     IF base IS NULL THEN
       RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';
+    END IF;
+
+    IF {helper}.jwt_claim_text({studio}) = 'write' THEN
+      PERFORM {helper}.refuse_studio_draft_change(entry, record_id, data);
     END IF;
 
     -- `version`, `created_by` and `status` are the guard trigger's to assign.
@@ -1884,6 +1934,7 @@ $cron$;
 fn create_record_sql(schema: &str) -> String {
     let write_path = write_search_path(schema);
     let setting = quote_literal(CREATING_RECORD_SETTING);
+    let studio = quote_literal(super::rls::STUDIO_CLAIM);
     let helper = HELPER_SCHEMA;
     let rpc_q = quote_ident(RPC_SCHEMA);
     format!(
@@ -1934,6 +1985,11 @@ fn create_record_sql(schema: &str) -> String {
     PERFORM set_config({setting}, '', true);
 
     created := {helper}.newest_created_record(model_table);
+    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the
+    -- live row, so version 1 keeps the live row's rather than the ones sent.
+    IF {helper}.jwt_claim_text({studio}) = 'write' THEN
+      data := COALESCE(data, '{{}}'::jsonb) - entry."studio_protected";
+    END IF;
     RETURN {rpc_q}.create_draft(model_table, created, data);
   END;
   $fn$;

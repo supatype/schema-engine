@@ -146,8 +146,11 @@ async fn the_layers_objects_are_recorded_on_creation_and_left_alone_on_a_second_
         let triggers = names(&recorded, ObjectKind::Trigger);
         assert_eq!(
             triggers,
-            ["public.posts_versions_audit"],
-            "history without drafts: the audit trigger on the model table"
+            [
+                "public.posts_studio_guard_trigger",
+                "public.posts_versions_audit"
+            ],
+            "history without drafts: the audit trigger on the model table, beside the Studio guard"
         );
         let functions = names(&recorded, ObjectKind::Function);
         for expected in [
@@ -196,7 +199,7 @@ async fn removing_versions_drops_the_audit_trigger_and_its_function_and_writes_k
             .expect("a write must not fail on a trigger inserting into a dropped table");
         let left = rows(&pool).await;
         assert!(
-            names(&left, ObjectKind::Trigger).is_empty()
+            names(&left, ObjectKind::Trigger) == ["public.posts_studio_guard_trigger"]
                 && !names(&left, ObjectKind::Function)
                     .iter()
                     .any(|f| f.contains("posts_versions")),

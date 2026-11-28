@@ -825,6 +825,20 @@
     "triggers": [
       {
         "table": "ledger",
+        "name": "ledger_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_ledger()"
+      },
+      {
+        "table": "ledger",
+        "name": "ledger_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_ledger()"
+      },
+      {
+        "table": "ledger",
         "name": "ledger_versions_audit",
         "event": "INSERT",
         "timing": "AFTER",
@@ -842,7 +856,7 @@
         "name": "posts_created_note",
         "event": "INSERT",
         "timing": "AFTER",
-        "functionName": "EXECUTE FUNCTION _supatype.note_created_record('id')"
+        "functionName": "EXECUTE FUNCTION _supatype.note_created_record()"
       },
       {
         "table": "posts",
@@ -864,6 +878,20 @@
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _platform.normalise_posts_rich_text()"
+      },
+      {
+        "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_posts()"
+      },
+      {
+        "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_posts()"
       },
       {
         "table": "posts",
@@ -892,6 +920,20 @@
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _supatype.posts_versions_guard()"
+      },
+      {
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tags()"
+      },
+      {
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tags()"
       }
     ],
     "extensions": [
@@ -940,6 +982,22 @@
         "forEachRow": true,
         "function": "_supatype.realtime_outbox_delete_row",
         "definition": "CREATE TRIGGER realtime_outbox_delete_row AFTER INSERT ON _supatype.realtime_outbox FOR EACH ROW EXECUTE FUNCTION _supatype.realtime_outbox_delete_row()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "ledger",
+        "name": "ledger_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_ledger",
+        "definition": "CREATE TRIGGER ledger_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.ledger FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_ledger()",
         "enabled": true,
         "comment": null
       },
@@ -1008,6 +1066,22 @@
       {
         "schema": "public",
         "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_posts",
+        "definition": "CREATE TRIGGER posts_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.posts FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_posts()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "posts",
         "name": "posts_updated_at_trigger",
         "timing": "BEFORE",
         "events": [
@@ -1048,6 +1122,22 @@
         "forEachRow": true,
         "function": "_supatype.posts_versions_guard",
         "definition": "CREATE TRIGGER posts_versions_guard BEFORE INSERT OR UPDATE ON public.posts_versions FOR EACH ROW EXECUTE FUNCTION _supatype.posts_versions_guard()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_tags",
+        "definition": "CREATE TRIGGER tags_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.tags FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_tags()",
         "enabled": true,
         "comment": null
       }
@@ -1120,6 +1210,81 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_ledger",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"ledger\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"ledger\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'ledger',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_ledger()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"ledger\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"ledger\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'ledger',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_posts",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_posts()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_tags",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_tags()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1934,6 +2099,31 @@
       },
       {
         "schema": "_supatype",
+        "name": "refuse_studio_draft_change",
+        "identityArguments": "entry _supatype.versioned_models, record_id text, data jsonb",
+        "identityTypes": "_supatype.versioned_models, text, jsonb",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    col text;\n    differs boolean;\n    changed text[] := ARRAY[]::text[];\n  BEGIN\n    FOREACH col IN ARRAY entry.\"studio_protected\" LOOP\n      CONTINUE WHEN NOT (COALESCE(data, '{}'::jsonb) ? col);\n      EXECUTE format(\n        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I\n           FROM %I.%I t WHERE t.%I = $2::%s',\n        entry.\"schema_name\", entry.\"table_name\", col, col,\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO differs USING jsonb_build_object(col, data -> col), record_id;\n      IF differs THEN\n        changed := changed || col;\n      END IF;\n    END LOOP;\n    IF cardinality(changed) > 0 THEN\n      RAISE EXCEPTION USING\n        ERRCODE = 'P0001',\n        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"'\n          || entry.\"table_name\" || '\": it is set by the database or by who created the record',\n        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';\n    END IF;\n  END;\n  ",
+        "comment": null,
+        "arguments": "entry _supatype.versioned_models, record_id text, data jsonb",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(entry _supatype.versioned_models, record_id text, data jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    col text;\n    differs boolean;\n    changed text[] := ARRAY[]::text[];\n  BEGIN\n    FOREACH col IN ARRAY entry.\"studio_protected\" LOOP\n      CONTINUE WHEN NOT (COALESCE(data, '{}'::jsonb) ? col);\n      EXECUTE format(\n        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I\n           FROM %I.%I t WHERE t.%I = $2::%s',\n        entry.\"schema_name\", entry.\"table_name\", col, col,\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO differs USING jsonb_build_object(col, data -> col), record_id;\n      IF differs THEN\n        changed := changed || col;\n      END IF;\n    END LOOP;\n    IF cardinality(changed) > 0 THEN\n      RAISE EXCEPTION USING\n        ERRCODE = 'P0001',\n        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"'\n          || entry.\"table_name\" || '\": it is set by the database or by who created the record',\n        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';\n    END IF;\n  END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "richtext_text",
         "identityArguments": "v jsonb",
         "identityTypes": "jsonb",
@@ -2528,7 +2718,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": false,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  ",
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      PERFORM _supatype.refuse_studio_draft_change(entry, record_id, data);\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  ",
         "comment": null,
         "arguments": "model_table text, record_id text, data jsonb",
         "config": [
@@ -2539,7 +2729,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.create_draft(model_table text, record_id text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.create_draft(model_table text, record_id text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      PERFORM _supatype.refuse_studio_draft_change(entry, record_id, data);\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -2555,7 +2745,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": false,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  ",
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the\n    -- live row, so version 1 keeps the live row's rather than the ones sent.\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      data := COALESCE(data, '{}'::jsonb) - entry.\"studio_protected\";\n    END IF;\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  ",
         "comment": null,
         "arguments": "model_table text, data jsonb",
         "config": [
@@ -2566,7 +2756,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.create_record(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.create_record(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the\n    -- live row, so version 1 keeps the live row's rather than the ones sent.\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      data := COALESCE(data, '{}'::jsonb) - entry.\"studio_protected\";\n    END IF;\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3946,6 +4136,16 @@
                 "ordinalPosition": 11,
                 "numericPrecision": 32,
                 "numericScale": 0
+              },
+              {
+                "name": "studio_protected",
+                "dataType": "ARRAY",
+                "udtName": "_text",
+                "nullable": false,
+                "default": "'{}'::text[]",
+                "ordinalPosition": 12,
+                "numericPrecision": null,
+                "numericScale": null
               }
             ],
             "comment": null

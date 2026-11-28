@@ -1106,7 +1106,7 @@ impl<'a> Builder<'a> {
         structure.insert("returns", function.returns.to_string());
         structure.insert("language", "plpgsql".to_string());
         structure.insert("volatility", function.volatility.to_string());
-        structure.insert("security_definer", flag(false));
+        structure.insert("security_definer", flag(function.security_definer));
         structure.insert("body", definition_value(&normalise_sql(&function.body)));
         // `SET`, `STRICT`, `PARALLEL`, cost and rows, as its statement declares them.
         structure.extend(attributed::function_options(&function.create_sql()));
@@ -1130,7 +1130,7 @@ impl<'a> Builder<'a> {
     /// A model's triggers and the `_platform` functions of its own they run. The trigger's parts
     /// are the catalog's structural ones (`pg_trigger`), not its deparsed definition.
     fn model_triggers(&mut self, model: &ModelAst) {
-        for function in triggers::model_functions(model, &self.names) {
+        for function in triggers::model_functions(model, &self.names, self.schema) {
             self.platform_function(&function);
         }
         for trigger in triggers::model_triggers(model, &self.names) {

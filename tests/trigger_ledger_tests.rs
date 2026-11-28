@@ -176,11 +176,20 @@ async fn triggers_and_their_functions_are_recorded_on_creation_and_left_alone_on
 
         assert_eq!(
             names_of(&pool, ObjectKind::Function).await,
-            ["set_posts_slug()", "set_updated_at()", "slugify(text)"]
+            [
+                "set_posts_slug()",
+                "set_updated_at()",
+                "slugify(text)",
+                "studio_guard_posts()"
+            ]
         );
         assert_eq!(
             names_of(&pool, ObjectKind::Trigger).await,
-            ["posts_slug_trigger", "posts_updated_at_trigger"]
+            [
+                "posts_slug_trigger",
+                "posts_studio_guard_trigger",
+                "posts_updated_at_trigger"
+            ]
         );
         let rows = rows_of(&pool, ObjectKind::Function).await;
         assert!(
@@ -239,7 +248,7 @@ async fn removing_a_slug_field_drops_its_trigger_and_function_and_the_shared_one
         .expect("a write after the field is gone must not fail on a trigger naming it");
         assert_eq!(
             names_of(&pool, ObjectKind::Function).await,
-            ["set_updated_at()", "slugify(text)"]
+            ["set_updated_at()", "slugify(text)", "studio_guard_posts()"]
         );
     })
     .await;
@@ -291,7 +300,7 @@ async fn an_owned_trigger_dropped_by_hand_is_recreated_and_a_hand_added_one_surv
         );
         assert_eq!(
             names_of(&pool, ObjectKind::Trigger).await,
-            ["posts_updated_at_trigger"]
+            ["posts_studio_guard_trigger", "posts_updated_at_trigger"]
         );
         assert!(up_to_date(&push(&pool, &ast).await.unwrap()));
     })

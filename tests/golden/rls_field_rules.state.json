@@ -1038,10 +1038,38 @@
       },
       {
         "table": "categories",
+        "name": "categories_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_categories()"
+      },
+      {
+        "table": "categories",
+        "name": "categories_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_categories()"
+      },
+      {
+        "table": "categories",
         "name": "categories_updated_at_trigger",
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _platform.set_updated_at()"
+      },
+      {
+        "table": "comments",
+        "name": "comments_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_comments()"
+      },
+      {
+        "table": "comments",
+        "name": "comments_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_comments()"
       },
       {
         "table": "comments",
@@ -1080,10 +1108,52 @@
       },
       {
         "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_posts()"
+      },
+      {
+        "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_posts()"
+      },
+      {
+        "table": "posts",
         "name": "posts_updated_at_trigger",
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _platform.set_updated_at()"
+      },
+      {
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tags()"
+      },
+      {
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tags()"
+      },
+      {
+        "table": "users",
+        "name": "users_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_users()"
+      },
+      {
+        "table": "users",
+        "name": "users_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_users()"
       },
       {
         "table": "users",
@@ -1178,6 +1248,22 @@
       {
         "schema": "public",
         "table": "categories",
+        "name": "categories_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_categories",
+        "definition": "CREATE TRIGGER categories_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.categories FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_categories()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "categories",
         "name": "categories_updated_at_trigger",
         "timing": "BEFORE",
         "events": [
@@ -1187,6 +1273,22 @@
         "forEachRow": true,
         "function": "_platform.set_updated_at",
         "definition": "CREATE TRIGGER categories_updated_at_trigger BEFORE UPDATE ON public.categories FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "comments",
+        "name": "comments_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_comments",
+        "definition": "CREATE TRIGGER comments_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.comments FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_comments()",
         "enabled": true,
         "comment": null
       },
@@ -1240,6 +1342,22 @@
       {
         "schema": "public",
         "table": "posts",
+        "name": "posts_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_posts",
+        "definition": "CREATE TRIGGER posts_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.posts FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_posts()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "posts",
         "name": "posts_updated_at_trigger",
         "timing": "BEFORE",
         "events": [
@@ -1249,6 +1367,38 @@
         "forEachRow": true,
         "function": "_platform.set_updated_at",
         "definition": "CREATE TRIGGER posts_updated_at_trigger BEFORE UPDATE ON public.posts FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "tags",
+        "name": "tags_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_tags",
+        "definition": "CREATE TRIGGER tags_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.tags FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_tags()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "users",
+        "name": "users_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_users",
+        "definition": "CREATE TRIGGER users_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.users FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_users()",
         "enabled": true,
         "comment": null
       },
@@ -1382,6 +1532,131 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_categories",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"categories\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"categories\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'categories',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_categories()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"categories\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"categories\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'categories',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_comments",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"comments\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"comments\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'comments',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_comments()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"comments\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"comments\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'comments',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_posts",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_posts()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_tags",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_tags()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_users",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"users\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"users\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'users',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_users()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"users\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"users\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'users',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]

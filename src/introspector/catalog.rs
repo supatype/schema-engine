@@ -464,7 +464,9 @@ async fn read_triggers(
     conn: &mut PgConnection,
     schemas: &[String],
 ) -> Result<Vec<DbCatalogTrigger>> {
-    let rows: Vec<TriggerRow> = sqlx::query_as(
+    // `pg_get_triggerdef` locks the table to deparse a `WHEN` condition (the Studio guard has one),
+    // so a table another session holds exclusively is left out, as the other deparsers do.
+    let rows: Vec<TriggerRow> = sqlx::query_as(&format!(
         "SELECT n.nspname::text, c.relname::text, t.tgname::text, t.tgtype,
                 (SELECT array_agg(a.attname::text ORDER BY k.ord)
                    FROM unnest(t.tgattr) WITH ORDINALITY AS k(attnum, ord)
@@ -479,9 +481,10 @@ async fn read_triggers(
          JOIN pg_proc p ON p.oid = t.tgfoid
          JOIN pg_namespace pn ON pn.oid = p.pronamespace
          LEFT JOIN pg_depend d ON d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.deptype = 'e'
-         WHERE n.nspname = ANY($1) AND NOT t.tgisinternal AND d.objid IS NULL
+         WHERE n.nspname = ANY($1) AND NOT t.tgisinternal AND d.objid IS NULL AND {}
          ORDER BY n.nspname, c.relname, t.tgname",
-    )
+        super::readable("c.oid"),
+    ))
     .bind(schemas)
     .fetch_all(&mut *conn)
     .await?;
