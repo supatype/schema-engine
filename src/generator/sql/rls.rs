@@ -470,6 +470,17 @@ pub fn access_rule_to_expr(
         }
         AccessRule::In { column, source } => membership_to_expr(ast, model, column, source, schema),
         AccessRule::Exists { source } => set_exists_expr(ast, model, source, schema),
+        AccessRule::MemberOf {
+            column,
+            min_role,
+            table,
+        } => super::membership::policy_expr(
+            ast,
+            model,
+            column,
+            min_role.as_deref(),
+            table.as_deref(),
+        ),
     }
 }
 
@@ -1009,8 +1020,12 @@ fn owner_column_on_model(model: &ModelAst) -> Option<String> {
 /// verbatim: inside the body `posts.author_id` resolves against the composite
 /// argument. Bare column references are qualified for the same reason: a function
 /// body has no `FROM` clause for them to resolve against.
+///
+/// The `auth` helpers `MemberOf` calls are emitted first, so every path that re-asserts these
+/// functions (the migration, the ledger's attribution, the desired set) carries them too.
 pub fn generate_can_functions(ast: &SchemaAst, schema: &str) -> String {
-    let mut out = String::new();
+    // The membership functions first: a `can_*` predicate that renders `MemberOf` calls them.
+    let mut out = super::membership::generate(ast, schema);
     let names = crate::managed::ObjectNames::for_schema(ast);
 
     for model in &ast.models {
@@ -1542,7 +1557,7 @@ fn can_function_grants(schema: &str, table: &str, name: &str) -> String {
 }
 
 /// [`can_function_grants`] for the function `signature` names.
-fn grants_on(signature: &str) -> String {
+pub(crate) fn grants_on(signature: &str) -> String {
     format!(
         "REVOKE ALL ON FUNCTION {signature} FROM PUBLIC;\n\
          GRANT EXECUTE ON FUNCTION {signature} TO {};\n",
