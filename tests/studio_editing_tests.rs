@@ -49,7 +49,7 @@ fn fixture() -> SchemaAst {
     let employee = json!({
         "name": "StEmployee",
         "fields": {
-            "id": { "kind": "uuid", "primaryKey": true, "required": true,
+            "id": { "kind": "uuid", "primaryKey": true, "naturalKey": true, "required": true,
                     "annotations": { "db": { "pgType": "UUID", "unique": false } } },
             "name": column("text", "TEXT", true),
             "salary": column("integer", "INTEGER", false),
@@ -489,7 +489,7 @@ fn team_fixture_with(bonus: bool) -> SchemaAst {
     let owner = json!({ "type": "owner", "field": "owner_id" });
     let in_my_teams = json!({ "type": "in", "column": "team_id",
                               "source": { "kind": "rows", "table": "st_team", "column": "id" } });
-    let id = json!({ "kind": "uuid", "primaryKey": true, "required": true,
+    let id = json!({ "kind": "uuid", "primaryKey": true, "naturalKey": true, "required": true,
                      "annotations": { "db": { "pgType": "UUID", "unique": false } } });
     let model = |name: &str, table: &str, fields: Value, access: Value| {
         json!({ "name": name, "fields": fields,

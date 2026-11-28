@@ -724,9 +724,148 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
 
+CREATE OR REPLACE FUNCTION _platform.studio_guard_customers()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."customers" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "customers": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'customers',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_order_items()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."order_items" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "order_items": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'order_items',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_orders()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."orders" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "orders": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'orders',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_products()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."products" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "products": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'products',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE TRIGGER "customers_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."customers"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_customers();
+
 CREATE OR REPLACE TRIGGER "customers_updated_at_trigger"
 BEFORE UPDATE ON "public"."customers"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "order_items_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."order_items"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_order_items();
+
+CREATE OR REPLACE TRIGGER "orders_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."orders"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_orders();
 
 CREATE OR REPLACE TRIGGER "orders_updated_at_trigger"
 BEFORE UPDATE ON "public"."orders"
@@ -739,6 +878,11 @@ FOR EACH ROW EXECUTE FUNCTION _platform.normalise_products_rich_text();
 CREATE OR REPLACE TRIGGER "products_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."products"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_products_slug();
+
+CREATE OR REPLACE TRIGGER "products_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."products"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_products();
 
 CREATE OR REPLACE TRIGGER "products_updated_at_trigger"
 BEFORE UPDATE ON "public"."products"

@@ -23,7 +23,7 @@ use supatype_engine::{
 };
 
 fn int_pk() -> Value {
-    json!({ "kind": "integer", "primaryKey": true, "required": true,
+    json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
             "annotations": { "db": { "pgType": "INTEGER", "unique": false } } })
 }
 
@@ -176,11 +176,22 @@ async fn triggers_and_their_functions_are_recorded_on_creation_and_left_alone_on
 
         assert_eq!(
             names_of(&pool, ObjectKind::Function).await,
-            ["set_posts_slug()", "set_updated_at()", "slugify(text)"]
+            [
+                "key_guard_posts()",
+                "set_posts_slug()",
+                "set_updated_at()",
+                "slugify(text)",
+                "studio_guard_posts()"
+            ]
         );
         assert_eq!(
             names_of(&pool, ObjectKind::Trigger).await,
-            ["posts_slug_trigger", "posts_updated_at_trigger"]
+            [
+                "posts_key_guard_trigger",
+                "posts_slug_trigger",
+                "posts_studio_guard_trigger",
+                "posts_updated_at_trigger"
+            ]
         );
         let rows = rows_of(&pool, ObjectKind::Function).await;
         assert!(
@@ -239,7 +250,12 @@ async fn removing_a_slug_field_drops_its_trigger_and_function_and_the_shared_one
         .expect("a write after the field is gone must not fail on a trigger naming it");
         assert_eq!(
             names_of(&pool, ObjectKind::Function).await,
-            ["set_updated_at()", "slugify(text)"]
+            [
+                "key_guard_posts()",
+                "set_updated_at()",
+                "slugify(text)",
+                "studio_guard_posts()"
+            ]
         );
     })
     .await;
@@ -258,7 +274,11 @@ async fn removing_timestamps_drops_the_updated_at_trigger() {
         )
         .await
         .expect("a write must not fail on a trigger setting a dropped column");
-        assert!(names_of(&pool, ObjectKind::Trigger).await.is_empty());
+        assert_eq!(
+            names_of(&pool, ObjectKind::Trigger).await,
+            ["posts_key_guard_trigger"],
+            "the natural key's guard is all that is left"
+        );
     })
     .await;
 }
@@ -291,7 +311,11 @@ async fn an_owned_trigger_dropped_by_hand_is_recreated_and_a_hand_added_one_surv
         );
         assert_eq!(
             names_of(&pool, ObjectKind::Trigger).await,
-            ["posts_updated_at_trigger"]
+            [
+                "posts_key_guard_trigger",
+                "posts_studio_guard_trigger",
+                "posts_updated_at_trigger"
+            ]
         );
         assert!(up_to_date(&push(&pool, &ast).await.unwrap()));
     })
@@ -373,7 +397,7 @@ async fn a_platform_function_an_older_engine_wrote_is_taken_over_and_brought_up_
             ours
         );
         let rows = rows_of(&pool, ObjectKind::Function).await;
-        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert_eq!(rows.len(), 4, "{rows:#?}");
         assert!(
             rows.iter().all(|r| r.status == Status::Managed),
             "{rows:#?}"
@@ -426,9 +450,12 @@ async fn a_removed_model_takes_its_trigger_and_function_with_it() {
             .is_none());
         assert_eq!(
             names_of(&pool, ObjectKind::Function).await,
-            ["set_updated_at()", "slugify(text)"]
+            ["key_guard_tags()", "set_updated_at()", "slugify(text)"]
         );
-        assert!(names_of(&pool, ObjectKind::Trigger).await.is_empty());
+        assert_eq!(
+            names_of(&pool, ObjectKind::Trigger).await,
+            ["tags_key_guard_trigger"]
+        );
     })
     .await;
 }

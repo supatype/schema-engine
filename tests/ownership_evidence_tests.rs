@@ -20,7 +20,7 @@ use supatype_engine::{parser, parser::ast::SchemaAst, push};
 // ---------------------------------------------------------------------------------------------
 
 fn int_pk() -> Value {
-    json!({ "kind": "integer", "primaryKey": true, "required": true,
+    json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
             "annotations": { "db": { "pgType": "INTEGER", "unique": false } } })
 }
 

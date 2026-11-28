@@ -175,6 +175,26 @@ fn a_before_insert_trigger_satisfies_the_check() {
     assert!(diff_error(&schema, &db).is_none());
 }
 
+// The engine's own Studio guard is a BEFORE INSERT trigger on every model table, but it fills
+// only owner, key and timestamp columns and only for a Studio editor, so it excuses nothing.
+#[test]
+fn the_studio_guard_trigger_does_not_satisfy_the_check() {
+    let mut db = db_with_posts();
+    db.triggers.push(DbTrigger {
+        table: "posts".into(),
+        name: "posts_studio_guard_trigger".into(),
+        event: "INSERT".into(),
+        timing: "BEFORE".into(),
+        function_name: "EXECUTE FUNCTION _platform.studio_guard_posts()".into(),
+    });
+    let schema = schema_with(
+        r#"{ "type": "owner", "field": "id" }"#,
+        r#"{ "type": "public" }"#,
+        "",
+    );
+    assert!(diff_error(&schema, &db).is_some());
+}
+
 // An identity-only write rule with a create rule that is *not* public: whether the create
 // rule admits anyone the write rule excludes is an implication between two arbitrary
 // predicates, which is not decidable. Silence rather than a guess.

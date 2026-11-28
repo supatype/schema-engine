@@ -1587,7 +1587,7 @@ impl<'p> Refresh<'p> {
             // AST-only changes (widgets, labels) still need admin_config and the snapshot so
             // Studio and tooling see the latest schema without a DDL migration.
             admin_cfg: admin::generate(&plan.ast)?,
-            schema_snap: serde_json::to_value(&plan.ast)?,
+            schema_snap: crate::generator::sql::studio_guard::stored_snapshot(&plan.ast)?,
             audit,
         })
     }
@@ -1906,7 +1906,7 @@ async fn within_transaction(
     let after = live(tx, &plan.schema)
         .await
         .context("Failed to introspect after migration")?;
-    let schema_snap = serde_json::to_value(&plan.ast).ok();
+    let schema_snap = crate::generator::sql::studio_guard::stored_snapshot(&plan.ast).ok();
     let admin_cfg = admin::generate(&plan.ast).ok();
     let metadata = (admin_cfg.clone(), schema_snap.clone());
     let migration_id = record_push(tx, plan, (rendered, &converted), &after, metadata).await?;

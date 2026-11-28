@@ -30,6 +30,19 @@ fn a_model_keyed_on_id_sends_id_as_its_primary_key() {
 }
 
 #[test]
+fn a_model_with_columns_studio_keeps_as_stored_lists_them_and_others_omit_the_key() {
+    let guarded = model_with(
+        json!({ "id": { "kind": "uuid", "required": true, "primaryKey": true,
+                        "default": { "kind": "genRandomUuid" } },
+                "title": { "kind": "text" } }),
+        json!({}),
+    );
+    assert_eq!(guarded["studioKeeps"], json!(["id"]));
+    let typed = model_with(json!({ "code": key("text") }), json!({}));
+    assert!(typed.get("studioKeeps").is_none(), "{typed}");
+}
+
+#[test]
 fn a_model_keyed_on_another_column_sends_that_column() {
     let thing = model_with(
         json!({ "code": key("text"), "title": { "kind": "text" } }),
@@ -64,5 +77,39 @@ fn a_model_with_timestamps_still_sorts_newest_first() {
     assert_eq!(
         thing["defaultSort"],
         json!({ "field": "created_at", "direction": "desc" })
+    );
+}
+
+#[test]
+fn a_model_with_a_typed_key_says_so_and_others_omit_the_flag() {
+    let typed = model_with(json!({ "code": key("text") }), json!({}));
+    assert_eq!(typed["primaryKeyTyped"], json!(true), "{typed}");
+    let mixed = model_with(
+        json!({ "region": key("text"), "id": { "kind": "uuid", "required": true,
+                "primaryKey": true, "default": { "kind": "genRandomUuid" } } }),
+        json!({}),
+    );
+    assert_eq!(mixed["primaryKeyTyped"], json!(true), "{mixed}");
+    let made = model_with(
+        json!({ "id": { "kind": "uuid", "required": true, "primaryKey": true,
+                        "default": { "kind": "genRandomUuid" } } }),
+        json!({}),
+    );
+    assert!(made.get("primaryKeyTyped").is_none(), "{made}");
+}
+
+#[test]
+fn a_singleton_with_a_typed_key_says_so_in_globals() {
+    let ast = deserialize_schema(&json!({
+        "astVersion": 2,
+        "models": [{ "name": "Site", "fields": { "code": key("text") },
+                     "options": { "singleton": true } }],
+    }))
+    .unwrap();
+    let config = admin::generate(&ast).unwrap();
+    assert_eq!(
+        config["globals"][0]["primaryKeyTyped"],
+        json!(true),
+        "{config}"
     );
 }

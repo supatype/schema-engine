@@ -506,16 +506,42 @@ pub(crate) fn is_primary_key(field: &FieldAst) -> bool {
     }
 }
 
+/// Whether a field is a primary key the schema marks as never changing (`NaturalKey<>`).
+pub fn is_natural_key(field: &FieldAst) -> bool {
+    is_primary_key(field) && super::ast::scalar_of(field).is_some_and(|f| f.natural_key)
+}
+
+/// Whether a field is a primary key the database does not fill: no sequence, no identity, no
+/// generation expression and no declared default, so whoever writes the record types its key.
+pub fn is_typed_key(field: &FieldAst) -> bool {
+    is_primary_key(field) && !database_fills(field) && !declares_default(field)
+}
+
+/// The columns of a model's typed primary key, in declared order (see [`is_typed_key`]).
+pub fn typed_key_columns(model: &ModelAst) -> Vec<String> {
+    key_columns_where(model, is_typed_key)
+}
+
+/// The typed key columns a new table may not have: those not marked `NaturalKey<>`.
+pub fn unmarked_typed_key_columns(model: &ModelAst) -> Vec<String> {
+    key_columns_where(model, |field| is_typed_key(field) && !is_natural_key(field))
+}
+
 /// The columns of a model's primary key, in the order the schema declares them.
 ///
 /// One list for every consumer: the DDL that creates the key and the admin config that tells Studio
 /// which columns make a row unique. Empty when no field claims the role; the normaliser gives a
 /// model with no key and no `id` field an `id` key, so that takes a model with an unkeyed `id`.
 pub fn primary_key_columns(model: &ModelAst) -> Vec<String> {
+    key_columns_where(model, is_primary_key)
+}
+
+/// The columns, in declared order, of the fields of `model` that satisfy `keep`.
+fn key_columns_where(model: &ModelAst, keep: impl Fn(&FieldAst) -> bool) -> Vec<String> {
     model
         .fields
         .iter()
-        .filter(|(_, field)| is_primary_key(field))
+        .filter(|(_, field)| keep(field))
         .flat_map(|(name, field)| column_names_for(name, field))
         .collect()
 }

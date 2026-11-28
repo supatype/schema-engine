@@ -892,6 +892,18 @@ impl ObjectNames {
             self.pick(table, "rich_text_trigger", "", || {
                 triggers.choose(table, None, "rich_text_trigger")
             });
+            self.pick(table, "studio_guard_function", "", || {
+                platform.choose(&format!("studio_guard_{lower}"), None, "")
+            });
+            self.pick(table, "studio_guard_trigger", "", || {
+                triggers.choose(table, None, "studio_guard_trigger")
+            });
+            self.pick(table, "key_guard_function", "", || {
+                platform.choose(&format!("key_guard_{lower}"), None, "")
+            });
+            self.pick(table, "key_guard_trigger", "", || {
+                triggers.choose(table, None, "key_guard_trigger")
+            });
             if versions_of(model).is_some() {
                 let vt = versions_table_name(table);
                 self.pick(table, "can_edit", "", || {
@@ -1005,6 +1017,42 @@ impl ObjectNames {
     pub fn rich_text_trigger(&self, table: &str) -> String {
         self.named(table, "rich_text_trigger", "", || {
             make_object_name(table, None, "rich_text_trigger")
+        })
+    }
+
+    /// `_platform.studio_guard_{table}`, folded to lower case as Postgres folds the unquoted name.
+    pub fn studio_guard_function(&self, table: &str) -> String {
+        self.named(table, "studio_guard_function", "", || {
+            make_object_name(
+                &format!("studio_guard_{}", table.to_ascii_lowercase()),
+                None,
+                "",
+            )
+        })
+    }
+
+    /// `{table}_studio_guard_trigger`.
+    pub fn studio_guard_trigger(&self, table: &str) -> String {
+        self.named(table, "studio_guard_trigger", "", || {
+            make_object_name(table, None, "studio_guard_trigger")
+        })
+    }
+
+    /// `_platform.key_guard_{table}`, folded to lower case as Postgres folds the unquoted name.
+    pub fn key_guard_function(&self, table: &str) -> String {
+        self.named(table, "key_guard_function", "", || {
+            make_object_name(
+                &format!("key_guard_{}", table.to_ascii_lowercase()),
+                None,
+                "",
+            )
+        })
+    }
+
+    /// `{table}_key_guard_trigger`.
+    pub fn key_guard_trigger(&self, table: &str) -> String {
+        self.named(table, "key_guard_trigger", "", || {
+            make_object_name(table, None, "key_guard_trigger")
         })
     }
 

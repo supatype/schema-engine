@@ -11,6 +11,8 @@
 //! triggers to whatever sat in `public` under the same name: someone else's table, on a database
 //! Supatype did not create.
 
+use super::key_guard::KeyGuard;
+use super::studio_guard::{self, StudioGuard};
 use crate::desired::identity::{function_key, quote_if_needed};
 use crate::managed::ObjectNames;
 use crate::parser::ast::{FieldAst, ModelAst, SchemaAst};
@@ -51,6 +53,8 @@ pub struct TriggerFunction {
     /// The path the body runs under, for one that calls an extension's function: resolved when
     /// it runs, so the writer's own path would otherwise decide whether it is found.
     pub search_path: Option<&'static str>,
+    /// Runs as its owner, for a body that reads a table the writer may hold nothing on.
+    pub security_definer: bool,
 }
 
 impl TriggerFunction {
@@ -76,8 +80,13 @@ impl TriggerFunction {
             .search_path
             .map(|p| format!(" SET search_path = {p}"))
             .unwrap_or_default();
+        let definer = if self.security_definer {
+            " SECURITY DEFINER"
+        } else {
+            ""
+        };
         format!(
-            "CREATE OR REPLACE FUNCTION {}({})\nRETURNS {} AS {} LANGUAGE plpgsql{volatility}{path};\n",
+            "CREATE OR REPLACE FUNCTION {}({})\nRETURNS {} AS {} LANGUAGE plpgsql{volatility}{definer}{path};\n",
             self.qualified(),
             self.args,
             self.returns.to_ascii_uppercase(),
@@ -87,14 +96,18 @@ impl TriggerFunction {
 }
 
 /// One `BEFORE ... FOR EACH ROW` trigger on a model table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ModelTrigger {
     pub table: String,
     pub name: String,
     /// `INSERT`, `UPDATE`, in the order `pg_trigger` reports them.
     pub events: &'static [&'static str],
+    /// The columns of `UPDATE OF`, for a trigger only a change to them enters; empty for any.
+    pub columns: Vec<String>,
     /// The function it runs, one of this module's, by bare name.
     pub function: String,
+    /// The `WHEN` condition, for a trigger only some writers enter.
+    pub when: Option<String>,
 }
 
 impl ModelTrigger {
@@ -103,11 +116,30 @@ impl ModelTrigger {
         qualified_function(&self.function)
     }
 
+    /// The events as written after `BEFORE`: `UPDATE OF "a", "b"` when columns are named.
+    fn events_sql(&self) -> String {
+        if self.columns.is_empty() {
+            return self.events.join(" OR ");
+        }
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("UPDATE OF {columns}")
+    }
+
     pub fn create_sql(&self, schema: &str) -> String {
+        let when = self
+            .when
+            .as_ref()
+            .map(|c| format!("\nWHEN ({c})"))
+            .unwrap_or_default();
         format!(
-            "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW EXECUTE FUNCTION {}();\n",
+            "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n",
             quote_ident(&self.name),
-            self.events.join(" OR "),
+            self.events_sql(),
             quote_qualified(schema, &self.table),
             self.qualified_function()
         )
@@ -130,6 +162,7 @@ pub fn shared_functions() -> Vec<TriggerFunction> {
             volatility: 'v',
             body: "\nBEGIN\n  NEW.updated_at = NOW();\n  RETURN NEW;\nEND;\n".into(),
             search_path: None,
+            security_definer: false,
         },
         // Portable: Unicode via unaccent, then the regexps. `unaccent` is found through the
         // function's own path, in `extensions` or where an older engine left it, whatever path the
@@ -141,6 +174,7 @@ pub fn shared_functions() -> Vec<TriggerFunction> {
             volatility: 'i',
             body: "\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n".into(),
             search_path: Some(super::extensions::OBJECT_SEARCH_PATH),
+            security_definer: false,
         },
     ]
 }
@@ -176,7 +210,11 @@ fn rich_text_fields(model: &ModelAst) -> Vec<(&str, bool)> {
 /// name unquoted, so Postgres stores it folded: a `probeSlug` field kept as written was keyed
 /// `set_probe_all_probeSlug` against the catalog's `set_probe_all_probeslug`, and the push could
 /// not find the function it had just created.
-pub fn model_functions(model: &ModelAst, names: &ObjectNames) -> Vec<TriggerFunction> {
+pub fn model_functions(
+    model: &ModelAst,
+    names: &ObjectNames,
+    schema: &str,
+) -> Vec<TriggerFunction> {
     let table = model.table_name();
     // An empty or NULL slug is filled from its source on every write, not only on insert:
     // `publish` moves a version into the live row with an UPDATE, and a version saved with an
@@ -194,6 +232,7 @@ pub fn model_functions(model: &ModelAst, names: &ObjectNames) -> Vec<TriggerFunc
                 source = quote_ident(source_field),
             ),
             search_path: None,
+            security_definer: false,
         })
         .collect();
 
@@ -222,6 +261,7 @@ pub fn model_functions(model: &ModelAst, names: &ObjectNames) -> Vec<TriggerFunc
             volatility: 'v',
             body: format!("\nBEGIN\n{assignments}  RETURN NEW;\nEND;\n"),
             search_path: None,
+            security_definer: false,
         });
     }
     // An insert that leaves a caller-owned column empty, with nobody signed in, fails the NOT NULL
@@ -249,8 +289,11 @@ pub fn model_functions(model: &ModelAst, names: &ObjectNames) -> Vec<TriggerFunc
                 column = quote_ident(&field),
             ),
             search_path: None,
+            security_definer: false,
         });
     }
+    out.extend(studio_guard_function(model, names, schema));
+    out.extend(key_guard(model, names).map(|(function, _)| function));
     out
 }
 
@@ -264,6 +307,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             name: names.updated_at_trigger(table),
             events: &["UPDATE"],
             function: "set_updated_at".into(),
+            ..Default::default()
         });
     }
     for (slug_field, _) in slug_fields(model) {
@@ -272,6 +316,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             name: names.slug_trigger(table, slug_field),
             events: &["INSERT", "UPDATE"],
             function: names.slug_function(table, slug_field),
+            ..Default::default()
         });
     }
     for field in caller_owned_fields(model) {
@@ -280,6 +325,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             name: names.owner_required_trigger(table, &field),
             events: &["INSERT"],
             function: names.owner_required_function(table, &field),
+            ..Default::default()
         });
     }
     if !rich_text_fields(model).is_empty() {
@@ -288,9 +334,78 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
             name: names.rich_text_trigger(table),
             events: &["INSERT", "UPDATE"],
             function: names.rich_text_function(table),
+            ..Default::default()
         });
     }
+    out.extend(studio_guard_trigger(model, names));
+    out.extend(key_guard(model, names).map(|(_, trigger)| trigger));
     out
+}
+
+/// A model's key guard ([`KeyGuard`]), when its key is one a caller types: the function that
+/// refuses, and the trigger running it, `BEFORE UPDATE OF` the key columns for every writer and
+/// entered only when one of them differs from the stored row.
+///
+/// The function is not `SECURITY DEFINER`: it reads nothing, only refuses. The path is empty all
+/// the same, so nothing it runs resolves through the writer's own.
+fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, ModelTrigger)> {
+    let table = model.table_name();
+    let guard = KeyGuard::of(model)?;
+    let function = TriggerFunction {
+        name: names.key_guard_function(table),
+        args: "",
+        returns: "trigger",
+        volatility: 'v',
+        body: guard.function_body(table),
+        search_path: Some("''"),
+        security_definer: false,
+    };
+    let trigger = ModelTrigger {
+        table: table.to_string(),
+        name: names.key_guard_trigger(table),
+        events: &["UPDATE"],
+        columns: guard.columns().to_vec(),
+        function: names.key_guard_function(table),
+        when: Some(guard.trigger_condition()),
+    };
+    Some((function, trigger))
+}
+
+/// The function behind a model's Studio guard ([`StudioGuard`]), when it has columns to protect.
+///
+/// `SECURITY DEFINER` because telling an upsert meeting a stored record from a create reads the
+/// table, and under tier 2 the API roles hold nothing on it. With an empty path, so a definer
+/// resolves nothing a writer could plant: everything it calls is in `pg_catalog` or qualified.
+fn studio_guard_function(
+    model: &ModelAst,
+    names: &ObjectNames,
+    schema: &str,
+) -> Option<TriggerFunction> {
+    let table = model.table_name();
+    let guard = StudioGuard::of(model)?;
+    Some(TriggerFunction {
+        name: names.studio_guard_function(table),
+        args: "",
+        returns: "trigger",
+        volatility: 'v',
+        body: guard.function_body(schema, table),
+        search_path: Some("''"),
+        security_definer: true,
+    })
+}
+
+/// The trigger running [`studio_guard_function`], entered only by a Studio editor's write.
+fn studio_guard_trigger(model: &ModelAst, names: &ObjectNames) -> Option<ModelTrigger> {
+    let table = model.table_name();
+    StudioGuard::of(model)?;
+    Some(ModelTrigger {
+        table: table.to_string(),
+        name: names.studio_guard_trigger(table),
+        events: &["INSERT", "UPDATE"],
+        function: names.studio_guard_function(table),
+        when: Some(studio_guard::trigger_condition()),
+        ..Default::default()
+    })
 }
 
 /// The whole layer as one script: the schema, every function, then every trigger. What a push
@@ -303,9 +418,11 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<String> {
         super::extensions::create_sql("unaccent")
     ));
     let names = ObjectNames::for_schema(ast);
-    let functions = shared_functions()
-        .into_iter()
-        .chain(ast.models.iter().flat_map(|m| model_functions(m, &names)));
+    let functions = shared_functions().into_iter().chain(
+        ast.models
+            .iter()
+            .flat_map(|m| model_functions(m, &names, schema)),
+    );
     for function in functions {
         out.push_str(&function.create_sql());
         out.push('\n');

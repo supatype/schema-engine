@@ -31,11 +31,19 @@ fn field_is_required(field: &FieldAst) -> bool {
 }
 
 /// Does the database already fill this column with a `BEFORE INSERT` row trigger?
+///
+/// The engine's Studio guard is not one: it fills only owner, key and timestamp columns, and only
+/// for a Studio editor, so counting it would excuse every table.
 fn before_insert_trigger(db: &DatabaseState, table: &str) -> bool {
+    let studio_guard = format!(
+        "{}.studio_guard_",
+        crate::generator::sql::triggers::PLATFORM_SCHEMA
+    );
     db.triggers.iter().any(|trigger| {
         trigger.table == table
             && trigger.timing.eq_ignore_ascii_case("BEFORE")
             && trigger.event.eq_ignore_ascii_case("INSERT")
+            && !trigger.function_name.contains(&studio_guard)
     })
 }
 

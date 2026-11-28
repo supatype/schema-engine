@@ -206,7 +206,11 @@ async fn a_new_table_numbers_and_computes_its_columns() {
 #[tokio::test]
 async fn a_plain_key_becomes_an_identity_numbered_past_its_rows_and_back() {
     common::with_integration_pool(|pool| async move {
-        converges(&pool, &with_id(int(json!({ "primaryKey": true })), None)).await;
+        converges(
+            &pool,
+            &with_id(int(json!({ "primaryKey": true, "naturalKey": true })), None),
+        )
+        .await;
         exec(
             &pool,
             "INSERT INTO public.posts (id, title) VALUES (1, 'a'), (7, 'b')",
@@ -232,7 +236,7 @@ async fn a_plain_key_becomes_an_identity_numbered_past_its_rows_and_back() {
         assert_eq!(how_filled(&pool, "id").await.1.as_deref(), Some("ALWAYS"));
 
         // Taking the identity away is asked for, as a drop is.
-        let plain = with_id(int(json!({ "primaryKey": true })), None);
+        let plain = with_id(int(json!({ "primaryKey": true, "naturalKey": true })), None);
         converges_only_forced(&pool, &plain).await;
         assert_eq!(how_filled(&pool, "id").await.0, "NO");
         exec(
@@ -252,8 +256,10 @@ async fn a_plain_key_becomes_an_identity_numbered_past_its_rows_and_back() {
 async fn an_identity_column_made_optional_drops_identity_before_not_null() {
     common::with_integration_pool(|pool| async move {
         let with_seq = |seq: Value| {
-            posts(json!({ "id": int(json!({ "primaryKey": true })),
-                          "title": text(json!({})), "seq": seq }))
+            posts(
+                json!({ "id": int(json!({ "primaryKey": true, "naturalKey": true })),
+                          "title": text(json!({})), "seq": seq }),
+            )
         };
         converges(
             &pool,

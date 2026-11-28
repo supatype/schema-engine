@@ -1194,18 +1194,23 @@ CREATE TABLE IF NOT EXISTS _supatype.versioned_models (
     "keep" INTEGER NOT NULL
 );
 
+-- The columns a Studio editor's draft may not change (`studio_guard`). Added apart from
+-- the CREATE so a registry an older engine made gains it.
+ALTER TABLE _supatype.versioned_models
+  ADD COLUMN IF NOT EXISTS "studio_protected" TEXT[] NOT NULL DEFAULT '{}';
+
 -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,
 -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.
 DELETE FROM _supatype.versioned_models WHERE TRUE;
 INSERT INTO _supatype.versioned_models
-  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep")
-VALUES ('page', 'public', 'Page', 'page_versions', 'id', 'UUID', 'published_at', ARRAY['title']::text[], ARRAY['en', 'fr']::text[], true, 20);
+  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected")
+VALUES ('page', 'public', 'Page', 'page_versions', 'id', 'UUID', 'published_at', ARRAY['title']::text[], ARRAY['en', 'fr']::text[], true, 20, ARRAY['created_at', 'id']::text[]);
 INSERT INTO _supatype.versioned_models
-  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep")
-VALUES ('speaker', 'public', 'Speaker', 'speaker_versions', 'id', 'UUID', 'published_at', ARRAY['bio']::text[], ARRAY['en', 'fr']::text[], true, 20);
+  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected")
+VALUES ('speaker', 'public', 'Speaker', 'speaker_versions', 'id', 'UUID', 'published_at', ARRAY['bio']::text[], ARRAY['en', 'fr']::text[], true, 20, ARRAY['created_at', 'id']::text[]);
 INSERT INTO _supatype.versioned_models
-  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep")
-VALUES ('talk', 'public', 'Talk', 'talk_versions', 'id', 'UUID', 'published_at', ARRAY['abstract']::text[], ARRAY['en', 'fr']::text[], true, 10);
+  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected")
+VALUES ('talk', 'public', 'Talk', 'talk_versions', 'id', 'UUID', 'published_at', ARRAY['abstract']::text[], ARRAY['en', 'fr']::text[], true, 10, ARRAY['created_at', 'id']::text[]);
 
 CREATE SCHEMA IF NOT EXISTS "supatype";
 GRANT USAGE ON SCHEMA "supatype" TO anon, authenticated, service_role;
@@ -1226,6 +1231,41 @@ CREATE OR REPLACE FUNCTION _supatype.versioned_model(p_table text)
               HINT = 'Add `versions` to the model in your schema and push, or check the table name.';
     END IF;
     RETURN entry;
+  END;
+  $fn$;
+
+-- Refuse a Studio editor's draft that changes a column the table's Studio guard keeps as stored:
+-- an owner, a key the database made, a timestamp it stamped (`studio_protected`). The guard would
+-- refuse the publish anyway; this refuses the save, so a draft that can never go live is not kept.
+-- Each value is read as the column's type before it is compared, so a timestamp or UUID spelled
+-- differently is not taken for a change.
+CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(
+  entry _supatype.versioned_models, record_id text, data jsonb)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    col text;
+    differs boolean;
+    changed text[] := ARRAY[]::text[];
+  BEGIN
+    FOREACH col IN ARRAY entry."studio_protected" LOOP
+      CONTINUE WHEN NOT (COALESCE(data, '{}'::jsonb) ? col);
+      EXECUTE format(
+        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I
+           FROM %I.%I t WHERE t.%I = $2::%s',
+        entry."schema_name", entry."table_name", col, col,
+        entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+        INTO differs USING jsonb_build_object(col, data -> col), record_id;
+      IF differs THEN
+        changed := changed || col;
+      END IF;
+    END LOOP;
+    IF cardinality(changed) > 0 THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'P0001',
+        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "'
+          || entry."table_name" || '": it is set by the database or by who created the record',
+        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';
+    END IF;
   END;
   $fn$;
 
@@ -1264,6 +1304,10 @@ CREATE OR REPLACE FUNCTION "supatype".create_draft(model_table text, record_id t
 
     IF base IS NULL THEN
       RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';
+    END IF;
+
+    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN
+      PERFORM _supatype.refuse_studio_draft_change(entry, record_id, data);
     END IF;
 
     -- `version`, `created_by` and `status` are the guard trigger's to assign.
@@ -1810,6 +1854,11 @@ CREATE OR REPLACE FUNCTION "supatype".create_record(model_table text, data jsonb
     PERFORM set_config('supatype.creating_record', '', true);
 
     created := _supatype.newest_created_record(model_table);
+    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the
+    -- live row, so version 1 keeps the live row's rather than the ones sent.
+    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN
+      data := COALESCE(data, '{}'::jsonb) - entry."studio_protected";
+    END IF;
     RETURN "supatype".create_draft(model_table, created, data);
   END;
   $fn$;
@@ -2443,21 +2492,334 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
 
+CREATE OR REPLACE FUNCTION _platform.studio_guard__global_site_settings()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."_global_site_settings" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "_global_site_settings": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = '_global_site_settings',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_attendee()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."attendee" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "attendee": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'attendee',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_chat_message()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."chat_message" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "chat_message": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'chat_message',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_page()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."page" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "page": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'page',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_room()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."room" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "room": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'room',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_speaker()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."speaker" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "speaker": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'speaker',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_sponsor()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."sponsor" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "sponsor": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'sponsor',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_talk()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."talk" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "talk": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'talk',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_ticket()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."ticket" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "ticket": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'ticket',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE TRIGGER "_global_site_settings_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."_global_site_settings"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard__global_site_settings();
+
 CREATE OR REPLACE TRIGGER "_global_site_settings_updated_at_trigger"
 BEFORE UPDATE ON "public"."_global_site_settings"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "attendee_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."attendee"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_attendee();
 
 CREATE OR REPLACE TRIGGER "attendee_updated_at_trigger"
 BEFORE UPDATE ON "public"."attendee"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
 
+CREATE OR REPLACE TRIGGER "chat_message_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."chat_message"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_chat_message();
+
 CREATE OR REPLACE TRIGGER "page_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."page"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_page_slug();
 
+CREATE OR REPLACE TRIGGER "page_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."page"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_page();
+
 CREATE OR REPLACE TRIGGER "page_updated_at_trigger"
 BEFORE UPDATE ON "public"."page"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "room_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."room"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_room();
 
 CREATE OR REPLACE TRIGGER "room_updated_at_trigger"
 BEFORE UPDATE ON "public"."room"
@@ -2471,9 +2833,19 @@ CREATE OR REPLACE TRIGGER "speaker_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."speaker"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_speaker_slug();
 
+CREATE OR REPLACE TRIGGER "speaker_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."speaker"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_speaker();
+
 CREATE OR REPLACE TRIGGER "speaker_updated_at_trigger"
 BEFORE UPDATE ON "public"."speaker"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "sponsor_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."sponsor"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_sponsor();
 
 CREATE OR REPLACE TRIGGER "sponsor_updated_at_trigger"
 BEFORE UPDATE ON "public"."sponsor"
@@ -2487,9 +2859,19 @@ CREATE OR REPLACE TRIGGER "talk_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."talk"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_talk_slug();
 
+CREATE OR REPLACE TRIGGER "talk_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."talk"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_talk();
+
 CREATE OR REPLACE TRIGGER "talk_updated_at_trigger"
 BEFORE UPDATE ON "public"."talk"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "ticket_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."ticket"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_ticket();
 
 CREATE OR REPLACE TRIGGER "ticket_updated_at_trigger"
 BEFORE UPDATE ON "public"."ticket"

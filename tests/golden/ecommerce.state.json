@@ -904,10 +904,52 @@
     "triggers": [
       {
         "table": "customers",
+        "name": "customers_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_customers()"
+      },
+      {
+        "table": "customers",
+        "name": "customers_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_customers()"
+      },
+      {
+        "table": "customers",
         "name": "customers_updated_at_trigger",
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _platform.set_updated_at()"
+      },
+      {
+        "table": "order_items",
+        "name": "order_items_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_order_items()"
+      },
+      {
+        "table": "order_items",
+        "name": "order_items_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_order_items()"
+      },
+      {
+        "table": "orders",
+        "name": "orders_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_orders()"
+      },
+      {
+        "table": "orders",
+        "name": "orders_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_orders()"
       },
       {
         "table": "orders",
@@ -943,6 +985,20 @@
         "event": "UPDATE",
         "timing": "BEFORE",
         "functionName": "EXECUTE FUNCTION _platform.set_products_slug()"
+      },
+      {
+        "table": "products",
+        "name": "products_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_products()"
+      },
+      {
+        "table": "products",
+        "name": "products_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_products()"
       },
       {
         "table": "products",
@@ -1003,6 +1059,22 @@
       {
         "schema": "public",
         "table": "customers",
+        "name": "customers_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_customers",
+        "definition": "CREATE TRIGGER customers_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.customers FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_customers()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "customers",
         "name": "customers_updated_at_trigger",
         "timing": "BEFORE",
         "events": [
@@ -1012,6 +1084,38 @@
         "forEachRow": true,
         "function": "_platform.set_updated_at",
         "definition": "CREATE TRIGGER customers_updated_at_trigger BEFORE UPDATE ON public.customers FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "order_items",
+        "name": "order_items_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_order_items",
+        "definition": "CREATE TRIGGER order_items_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.order_items FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_order_items()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "orders",
+        "name": "orders_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_orders",
+        "definition": "CREATE TRIGGER orders_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.orders FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_orders()",
         "enabled": true,
         "comment": null
       },
@@ -1059,6 +1163,22 @@
         "forEachRow": true,
         "function": "_platform.set_products_slug",
         "definition": "CREATE TRIGGER products_slug_trigger BEFORE INSERT OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION _platform.set_products_slug()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "products",
+        "name": "products_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_products",
+        "definition": "CREATE TRIGGER products_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.products FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_products()",
         "enabled": true,
         "comment": null
       },
@@ -1169,6 +1289,106 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_customers",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"customers\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"customers\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'customers',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_customers()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"customers\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"customers\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'customers',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_order_items",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"order_items\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"order_items\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'order_items',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_order_items()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"order_items\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"order_items\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'order_items',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_orders",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"orders\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"orders\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'orders',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_orders()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"orders\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"orders\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'orders',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_products",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"products\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"products\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'products',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_products()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"products\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"products\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'products',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]

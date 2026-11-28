@@ -26,7 +26,7 @@ fn widgets(extra: bool) -> SchemaAst {
     let text = json!({ "kind": "text", "required": false,
         "annotations": { "db": { "pgType": "TEXT", "unique": false } } });
     let mut fields = json!({
-        "id": { "kind": "uuid", "primaryKey": true, "required": true,
+        "id": { "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
                 "annotations": { "db": { "pgType": "UUID", "unique": false } } },
         "label": text.clone()
     });

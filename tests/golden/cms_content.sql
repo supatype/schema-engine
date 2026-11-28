@@ -735,6 +735,131 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
 
+CREATE OR REPLACE FUNCTION _platform.studio_guard_article_tag()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."article_tag" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "article_tag": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'article_tag',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_articles()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."articles" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "articles": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'articles',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_authors()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."authors" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."created_at" := NOW();
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."created_at" IS DISTINCT FROM OLD."created_at" THEN
+    changed := changed || 'created_at'::text;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "authors": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: created_at, id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'authors',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE FUNCTION _platform.studio_guard_tags()
+RETURNS TRIGGER AS $$
+DECLARE
+  changed text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM "public"."tags" AS stored WHERE stored."id" = NEW."id") THEN
+      RETURN NEW;
+    END IF;
+    NEW."id" := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  IF NEW."id" IS DISTINCT FROM OLD."id" THEN
+    changed := changed || 'id'::text;
+  END IF;
+  IF cardinality(changed) > 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on "tags": it is set by the database or by who created the record',
+      DETAIL = 'Studio keeps these columns as stored: id',
+      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',
+      TABLE = 'tags',
+      COLUMN = changed[1];
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+
+CREATE OR REPLACE TRIGGER "article_tag_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."article_tag"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_article_tag();
+
 CREATE OR REPLACE TRIGGER "articles_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."articles"
 FOR EACH ROW EXECUTE FUNCTION _platform.normalise_articles_rich_text();
@@ -743,9 +868,19 @@ CREATE OR REPLACE TRIGGER "articles_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."articles"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_articles_slug();
 
+CREATE OR REPLACE TRIGGER "articles_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."articles"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_articles();
+
 CREATE OR REPLACE TRIGGER "articles_updated_at_trigger"
 BEFORE UPDATE ON "public"."articles"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
+
+CREATE OR REPLACE TRIGGER "authors_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."authors"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_authors();
 
 CREATE OR REPLACE TRIGGER "authors_updated_at_trigger"
 BEFORE UPDATE ON "public"."authors"
@@ -754,6 +889,11 @@ FOR EACH ROW EXECUTE FUNCTION _platform.set_updated_at();
 CREATE OR REPLACE TRIGGER "tags_slug_trigger"
 BEFORE INSERT OR UPDATE ON "public"."tags"
 FOR EACH ROW EXECUTE FUNCTION _platform.set_tags_slug();
+
+CREATE OR REPLACE TRIGGER "tags_studio_guard_trigger"
+BEFORE INSERT OR UPDATE ON "public"."tags"
+FOR EACH ROW
+WHEN (_supatype.jwt_claim_text('supatype_studio') = 'write') EXECUTE FUNCTION _platform.studio_guard_tags();
 
 CREATE POLICY "article_tag_studio_read" ON "public"."article_tag"
 AS PERMISSIVE FOR SELECT USING (

@@ -22,7 +22,7 @@ fn text(unique: bool) -> Value {
 }
 
 fn id() -> Value {
-    json!({ "kind": "integer", "primaryKey": true, "required": true,
+    json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
             "annotations": { "db": { "pgType": "INTEGER", "unique": false } } })
 }
 

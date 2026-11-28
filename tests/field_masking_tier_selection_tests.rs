@@ -25,7 +25,7 @@ const SCHEMA: &str = r#"{
     {
       "name": "Employee",
       "fields": {
-        "id":        { "kind": "integer", "primaryKey": true, "required": true,
+        "id":        { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                        "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
         "name":      { "kind": "text",
                        "annotations": { "db": { "pgType": "TEXT", "unique": false } } },
@@ -51,7 +51,7 @@ const SCHEMA: &str = r#"{
     {
       "name": "Office",
       "fields": {
-        "id":   { "kind": "integer", "primaryKey": true, "required": true,
+        "id":   { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                   "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
         "city": { "kind": "text",
                   "annotations": { "db": { "pgType": "TEXT", "unique": false } } }

@@ -27,7 +27,7 @@ fn text() -> Value {
 /// `posts` with an id, a title and the given extra fields, timestamps on.
 fn posts(extra: Value) -> SchemaAst {
     let mut fields = json!({
-        "id": { "kind": "integer", "primaryKey": true, "required": true,
+        "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                 "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
         "title": text()
     });

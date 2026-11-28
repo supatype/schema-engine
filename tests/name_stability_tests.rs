@@ -169,7 +169,19 @@ async fn renaming_a_referenced_table_renames_its_keys_in_place() {
             .expect("the rename applies");
 
         let after = objects(&pool).await;
-        assert_eq!(oids(&before), oids(&after), "nothing was rebuilt: {after:?}");
+        // The renamed table's Studio guard runs a function named for the table, which names the
+        // table in its body, so it is made again under the new name, as any per-table trigger
+        // function would be. Every key and index is kept.
+        let kept = |objects: &[String]| {
+            let rest: Vec<String> = objects
+                .iter()
+                .filter(|o| !o.starts_with("posts_studio_guard_trigger|"))
+                .filter(|o| !o.starts_with("postings_studio_guard_trigger|"))
+                .cloned()
+                .collect();
+            oids(&rest)
+        };
+        assert_eq!(kept(&before), kept(&after), "nothing was rebuilt: {after:?}");
         let after_names = names(&after);
         for name in ["postings_pkey", "postings_title_key", "comments_post_id_fkey"] {
             assert!(after_names.contains(&name), "{name} in {after_names:?}");
@@ -365,6 +377,7 @@ async fn long_names_an_older_engine_let_postgres_cut_are_renamed_not_duplicated(
             "DO $old$ DECLARE r record; BEGIN
                FOR r IN SELECT kind, parent, name FROM _supatype.managed_objects
                          WHERE schema_name = 'public' AND kind IN ('foreign_key', 'index', 'trigger')
+                           AND name NOT LIKE '%studio_guard%'
                LOOP
                  IF r.kind = 'foreign_key' THEN
                    EXECUTE format('ALTER TABLE public.%I RENAME CONSTRAINT %I TO %I', r.parent, r.name,
@@ -380,8 +393,10 @@ async fn long_names_an_older_engine_let_postgres_cut_are_renamed_not_duplicated(
                      left(r.parent || '_inviting_organisation_administrator_account_id_idx', 63));
                  END IF;
                END LOOP;
+               -- The Studio guard came after 0.6.0; its name fits, so it is left as this engine made it.
                DELETE FROM _supatype.managed_objects
-                WHERE schema_name = 'public' AND kind IN ('foreign_key', 'index', 'trigger');
+                WHERE schema_name = 'public' AND kind IN ('foreign_key', 'index', 'trigger')
+                  AND name NOT LIKE '%studio_guard%';
              END $old$;",
         )
         .await

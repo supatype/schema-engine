@@ -32,6 +32,7 @@ pub fn normalise(mut ast: SchemaAst) -> SchemaAst {
                     required: true,
                     unique: false,
                     primary_key: true,
+                    natural_key: false,
                     index: false,
                     default: Some(DefaultValueAst::GenRandomUuid),
                     check: None,
@@ -95,6 +96,17 @@ fn default_owner_to_caller(model: &mut super::ast::ModelAst) {
 /// chooser both read this, so they cannot disagree about which columns they mean. An optional
 /// field is left out: NULL is a value it may hold.
 pub fn caller_owned_fields(model: &super::ast::ModelAst) -> Vec<String> {
+    let mut owners = owner_fields(model);
+    owners.retain(|owner| matches!(model.fields.get(owner), Some(FieldAst::Uuid(f)) if f.required));
+    owners
+}
+
+/// The auth user id fields a model's create rule names with an owner rule, required or not, sorted.
+///
+/// These record who a row belongs to, so a Studio editor may not choose or change them (the
+/// trigger in `generator::sql::studio_guard`). A plain auth user id field no rule names (an
+/// assignee) is left out and stays editable. The gateway's `ownerColumns` mirrors this set.
+pub fn owner_fields(model: &super::ast::ModelAst) -> Vec<String> {
     let Some(rule) = model.access().create.as_ref() else {
         return Vec::new();
     };
@@ -104,7 +116,7 @@ pub fn caller_owned_fields(model: &super::ast::ModelAst) -> Vec<String> {
     owners.retain(|owner| {
         matches!(
             model.fields.get(owner),
-            Some(FieldAst::Uuid(field)) if field.annotations.db.auth_user_id && field.required
+            Some(FieldAst::Uuid(field)) if field.annotations.db.auth_user_id
         )
     });
     owners

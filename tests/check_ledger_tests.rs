@@ -42,7 +42,7 @@ fn schema(name_max: Option<u32>, price_rule: Option<Value>) -> SchemaAst {
         "models": [{
             "name": "Product",
             "fields": {
-                "id": { "kind": "integer", "primaryKey": true, "required": true,
+                "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                         "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
                 "name": name,
                 "price": { "kind": "integer", "required": true,

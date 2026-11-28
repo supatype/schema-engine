@@ -14,7 +14,7 @@ const A: &str = "bbbbbbbb-0000-0000-0000-0000000000a1";
 const B: &str = "bbbbbbbb-0000-0000-0000-0000000000b2";
 
 fn uuid_key() -> Value {
-    json!({ "kind": "uuid", "primaryKey": true, "required": true,
+    json!({ "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
             "annotations": { "db": { "pgType": "UUID", "unique": false } } })
 }
 

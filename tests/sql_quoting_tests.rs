@@ -203,7 +203,7 @@ fn notes_read_by(role: &str) -> parser::ast::SchemaAst {
         "models": [{
             "name": "Note",
             "fields": {
-                "id": { "kind": "integer", "primaryKey": true, "required": true,
+                "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                         "annotations": { "db": { "pgType": "INTEGER", "unique": false } } }
             },
             "options": { "timestamps": false, "softDelete": false },

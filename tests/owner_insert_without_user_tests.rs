@@ -232,13 +232,28 @@ async fn the_check_arrives_on_a_push_stays_through_the_next_and_goes_with_the_ru
     .await;
 }
 
-/// An optional owner may hold NULL, so nothing is refused and nothing is generated for it.
+/// An optional owner may hold NULL, so nothing is refused and no required check is generated for
+/// it. (The Studio guard, which keeps the owner as stored for a Studio editor, is another trigger.)
 #[test]
 fn an_optional_owner_gets_no_check() {
     let ast = schema_with(false, owner("user_id"));
     let names = ObjectNames::for_schema(&ast);
-    assert!(triggers::model_triggers(&ast.models[0], &names).is_empty());
-    assert!(triggers::model_functions(&ast.models[0], &names).is_empty());
+    let triggers_made: Vec<String> = triggers::model_triggers(&ast.models[0], &names)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(
+        !triggers_made.iter().any(|n| n.contains("required")),
+        "{triggers_made:?}"
+    );
+    let functions: Vec<String> = triggers::model_functions(&ast.models[0], &names, "public")
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    assert!(
+        !functions.iter().any(|n| n.starts_with("require_")),
+        "{functions:?}"
+    );
 }
 
 #[test]

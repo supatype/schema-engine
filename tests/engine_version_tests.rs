@@ -16,7 +16,7 @@ const ONE_MODEL: &str = r#"{
   "models": [{
     "name": "Gadget",
     "fields": {
-      "id": { "kind": "integer", "primaryKey": true, "required": true,
+      "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
               "annotations": { "db": { "pgType": "INTEGER", "unique": false } } }
     },
     "options": {},

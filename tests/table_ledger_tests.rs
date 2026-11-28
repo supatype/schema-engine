@@ -31,7 +31,7 @@ fn model(name: &str, table: &str, fields: Value) -> Value {
 }
 
 fn id() -> Value {
-    json!({ "kind": "integer", "primaryKey": true, "required": true,
+    json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
             "annotations": { "db": { "pgType": "INTEGER", "unique": false } } })
 }
 

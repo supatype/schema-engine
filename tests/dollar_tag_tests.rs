@@ -37,7 +37,7 @@ fn role(name: &str) -> Value {
 /// predicate), whose `secret` a caller holding [`READER_ROLE`] reads when they may read a team (a
 /// set helper), and whose `note` only [`WRITER_ROLE`] writes (the tier 2 write trigger).
 fn fixture() -> SchemaAst {
-    let id = json!({ "kind": "uuid", "primaryKey": true, "required": true,
+    let id = json!({ "kind": "uuid", "primaryKey": true, "default": { "kind": "genRandomUuid" }, "required": true,
                      "annotations": { "db": { "pgType": "UUID", "unique": false } } });
     let team = model(
         "TgTeam",

@@ -49,7 +49,7 @@ fn employees(rule: SalaryRule) -> SchemaAst {
         "models": [{
             "name": "Employee",
             "fields": {
-                "id": { "kind": "integer", "primaryKey": true, "required": true,
+                "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                         "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
                 "salary": { "kind": "decimal",
                             "annotations": { "db": { "pgType": "NUMERIC", "unique": false } } },

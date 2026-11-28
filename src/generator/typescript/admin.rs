@@ -154,7 +154,7 @@ fn build_model_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) -
         })
         .collect();
 
-    json!({
+    let mut config = json!({
         "name": model.name,
         "tableName": model.table_name(),
         // The project's own words for the model, null when it left them to Studio, which then
@@ -187,7 +187,30 @@ fn build_model_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) -
         "defaultSort": default_sort,
         "primaryKey": primary_key,
         "fields": fields,
-    })
+    });
+    // A key people type is fixed when the record is created and never edited after. Said outright,
+    // so Studio does not guess it from which fields happen to be read-only. Left out when the
+    // database makes the key.
+    if !crate::parser::accessors::typed_key_columns(model).is_empty() {
+        config["primaryKeyTyped"] = json!(true);
+    }
+    if let Some(keeps) = studio_keeps(model) {
+        config["studioKeeps"] = json!(keeps);
+    }
+    config
+}
+
+/// The columns the database keeps as stored for a caller in Studio mode (owner, database-made
+/// key, stamped timestamps), so Studio shows them read-only; `None` when there are none. The SQL
+/// generators are not in the wasm build, which does not export the admin config.
+#[cfg(not(target_arch = "wasm32"))]
+fn studio_keeps(model: &ModelAst) -> Option<Vec<String>> {
+    crate::generator::sql::studio_guard::StudioGuard::of(model).map(|guard| guard.columns())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn studio_keeps(_model: &ModelAst) -> Option<Vec<String>> {
+    None
 }
 
 /// The order a Studio list opens in: the first of these rules that applies.

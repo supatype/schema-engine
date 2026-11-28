@@ -19,7 +19,7 @@ fn posts(index: &str) -> SchemaAst {
         "models": [{
             "name": "Post",
             "fields": {
-                "id": { "kind": "integer", "primaryKey": true, "required": true,
+                "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                         "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
                 "title": { "kind": "text", "required": true,
                            "annotations": { "db": { "pgType": "TEXT", "unique": false } } },
@@ -438,7 +438,7 @@ fn posts_and_tags() -> SchemaAst {
     doc["models"].as_array_mut().unwrap().push(json!({
         "name": "Tag",
         "fields": {
-            "id": { "kind": "integer", "primaryKey": true, "required": true,
+            "id": { "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
                     "annotations": { "db": { "pgType": "INTEGER", "unique": false } } },
             "a": text(),
             "c": text()
