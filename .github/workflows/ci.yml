@@ -263,6 +263,7 @@ jobs:
             --test junction_access_tests \
             --test push_hooks_marker_tests \
             --test policy_loop_tests \
+            --test member_of_tests \
             --test ownership_evidence_tests \
             --test owner_scalar_field_tests \
             --test introspection_coverage_tests \

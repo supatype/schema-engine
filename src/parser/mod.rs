@@ -3,6 +3,7 @@ pub mod annotations;
 pub mod ast;
 pub mod channels;
 pub mod column_names;
+pub mod membership;
 pub mod normaliser;
 pub mod owner_rules;
 pub mod resolver;

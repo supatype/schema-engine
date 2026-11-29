@@ -273,6 +273,7 @@ fn access_rule_to_storage_expr(rule: &AccessRule) -> String {
         // rendered against a table where the column means something else or nothing at all.
         AccessRule::In { .. }
         | AccessRule::Exists { .. }
+        | AccessRule::MemberOf { .. }
         | AccessRule::Event { .. }
         | AccessRule::Payload { .. } => "FALSE".to_string(),
     }
