@@ -388,6 +388,7 @@ pub fn desired_objects_for(
         }
     }
     b.versions_layer()?;
+    b.membership_functions();
     b.affordance_functions();
     b.api_views();
     b.bucket_policies()?;
@@ -857,22 +858,17 @@ impl<'a> Builder<'a> {
 
     /// The index on a members table that `MemberOf`'s lookups read through, wanted for as long as
     /// the model declares `membership`, whether or not a rule uses it yet. The two functions it
-    /// serves are re-asserted with the affordance functions ([`Self::affordance_functions`]).
+    /// serves are [`Self::membership_functions`].
     fn membership_index(&mut self, model: &ModelAst) {
         let Some(membership) = model.options.membership.as_ref() else {
             return;
         };
         let members = Members { model, membership };
-        let create = membership_sql::index_sql(self.schema, &members);
-        let columns = [membership.user.clone(), membership.group.clone()];
-        self.index(
-            members.table(),
-            &membership_sql::index_name(&members),
-            &columns,
-            "btree",
-            false,
-            create,
-        );
+        let table = members.table();
+        let columns = members.lookup_index_columns();
+        let name = membership_index_name(table, &columns);
+        let create = membership_index_create_sql(self.schema, table, &columns);
+        self.index(table, &name, &columns, "btree", false, create);
     }
 
     // --- policies -----------------------------------------------------------------------------
@@ -885,9 +881,10 @@ impl<'a> Builder<'a> {
         for (suffix, rule) in expected_policies(access) {
             if let Some(rule) = rule {
                 for (target_table, column) in membership_index_targets(rule) {
-                    let name = membership_index_name(&target_table, &column);
-                    let create = membership_index_create_sql(self.schema, &target_table, &column);
-                    self.index(&target_table, &name, &[column], "btree", false, create);
+                    let columns = [column];
+                    let name = membership_index_name(&target_table, &columns);
+                    let create = membership_index_create_sql(self.schema, &target_table, &columns);
+                    self.index(&target_table, &name, &columns, "btree", false, create);
                 }
             }
             suffixes.push(suffix);
@@ -935,6 +932,13 @@ impl<'a> Builder<'a> {
         let sql = crate::generator::sql::versions::render_versions_layer(self.ast, self.schema)?;
         self.attributed_script(&sql);
         Ok(())
+    }
+
+    /// The `auth` helpers `MemberOf` reads a members table through, two per model that declares
+    /// `membership`. Owned so removing the declaration drops them.
+    fn membership_functions(&mut self) {
+        let sql = membership_sql::generate(self.ast, self.schema);
+        self.attributed_script(&sql);
     }
 
     /// The `can_*` affordance functions (Phase 4.4), one per model and verb, each taking its
