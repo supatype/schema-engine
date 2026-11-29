@@ -66,9 +66,14 @@ impl Members<'_> {
         db_table_name(self.model)
     }
 
-    /// The roles in rank order, when the membership ranks any.
-    pub fn roles(&self) -> Option<&[String]> {
-        self.membership.roles.as_deref()
+    /// The columns of the index the lookups read through: the user first, since every lookup
+    /// starts from the caller's id, then the group, then the role when there is one, so the
+    /// answer comes from the index alone.
+    pub fn lookup_index_columns(&self) -> Vec<String> {
+        let m = self.membership;
+        let mut columns = vec![m.user.clone(), m.group.clone()];
+        columns.extend(m.role.clone());
+        columns
     }
 
     /// The type of the group column, which the lookup returns.
@@ -136,13 +141,7 @@ fn listed(all: &[Members<'_>]) -> String {
 /// the relation says otherwise. A relation to Supatype's own users is a uuid. `None` for a column
 /// the model does not have and for a type no id is made of.
 pub fn column_type(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<KeyType> {
-    let field = model.fields.iter().find_map(|(name, field)| {
-        column_names_for(name, field)
-            .iter()
-            .any(|declared| declared == column)
-            .then_some(field)
-    })?;
-    match field {
+    match field_for_column(model, column)? {
         FieldAst::Relation(rel) if matches!(rel.cardinality, RelationCardinality::BelongsTo) => {
             let Some(target) = ast.models.iter().find(|m| m.name == rel.target) else {
                 return super::resolver::resolve_system_ref(&rel.target).map(|_| KeyType::Uuid);
@@ -164,12 +163,13 @@ pub fn column_type(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<Ke
     }
 }
 
-/// Whether `model` has a column called `column`.
-fn has_column(model: &ModelAst, column: &str) -> bool {
-    model.fields.iter().any(|(name, field)| {
+/// The field of `model` that occupies the column called `column`.
+fn field_for_column<'a>(model: &'a ModelAst, column: &str) -> Option<&'a FieldAst> {
+    model.fields.iter().find_map(|(name, field)| {
         column_names_for(name, field)
             .iter()
             .any(|declared| declared == column)
+            .then_some(field)
     })
 }
 
@@ -196,7 +196,7 @@ fn validate_declaration(ast: &SchemaAst, members: &Members<'_>) -> Result<()> {
         ("role", m.role.as_ref()),
     ] {
         let Some(column) = column else { continue };
-        if !has_column(members.model, column) {
+        if field_for_column(members.model, column).is_none() {
             bail!(
                 "Model '{model}': membership.{what} names the column \"{column}\", which the \
                  model does not have."
@@ -254,20 +254,20 @@ fn validate_roles(model: &str, m: &MembershipAst) -> Result<()> {
 }
 
 /// Both functions are named after the table and live in `auth`, so the table's name has to leave
-/// room for the longer prefix. Truncating would make two tables' functions the same one.
+/// room for the longer prefix, `is_member_of_`. Truncating would make two tables' functions the
+/// same one.
 fn validate_name_length(members: &Members<'_>) -> Result<()> {
     let table = members.table();
-    for name in [check_function_name(table), groups_function_name(table)] {
-        if name.len() > MAX_IDENTIFIER_BYTES {
-            bail!(
-                "Model '{}': the table name \"{table}\" is too long for membership. The helper \
-                 auth.{name} would be {} bytes, and Postgres allows {MAX_IDENTIFIER_BYTES}. Use a \
-                 table name of at most {} bytes.",
-                members.model.name,
-                name.len(),
-                MAX_IDENTIFIER_BYTES - CHECK_FUNCTION_PREFIX.len()
-            );
-        }
+    let name = check_function_name(table);
+    if name.len() > MAX_IDENTIFIER_BYTES {
+        bail!(
+            "Model '{}': the table name \"{table}\" is too long for membership. The helper \
+             auth.{name} would be {} bytes, and Postgres allows {MAX_IDENTIFIER_BYTES}. Use a \
+             table name of at most {} bytes.",
+            members.model.name,
+            name.len(),
+            MAX_IDENTIFIER_BYTES - CHECK_FUNCTION_PREFIX.len()
+        );
     }
     Ok(())
 }
@@ -339,15 +339,12 @@ fn validate_use(
             group.map_or("not an id type", KeyType::sql)
         );
     }
-    match min_role {
-        Some(role) => validate_min_role(&use_, &members, role),
-        None => Ok(()),
-    }
+    min_role.map_or(Ok(()), |role| validate_min_role(&use_, &members, role))
 }
 
 /// The role a rule asks for is one the membership ranks.
 fn validate_min_role(use_: &str, members: &Members<'_>, min_role: &str) -> Result<()> {
-    match members.roles() {
+    match members.membership.roles.as_deref() {
         None => bail!(
             "{use_} it asks for the role \"{min_role}\" and {} declares no `roles`. Add `role` and \
              `roles` to its membership, or drop the role from the rule.",

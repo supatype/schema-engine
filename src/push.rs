@@ -35,7 +35,9 @@ use crate::flat_blocks::BlockMove;
 use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
 use crate::generator::sql::online::{AfterCommit, OnlineTables};
-use crate::generator::sql::{constraint_helpers, field_views, grants, rls, storage, versions};
+use crate::generator::sql::{
+    constraint_helpers, field_views, grants, membership, rls, storage, versions,
+};
 use crate::generator::typescript::admin;
 use crate::introspector::fingerprint::{
     fingerprints, holding_nothing, ObjectFingerprint, ObjectKind,
@@ -1314,6 +1316,7 @@ fn created_by_parent(
         rendered.push(migration::render_operation(op, schema, ast)?);
     }
     rendered.push(versions::render_versions_layer(ast, schema)?);
+    rendered.push(membership::generate(ast, schema));
     rendered.push(rls::generate_can_functions(ast, schema));
     rendered.push(field_views::render_field_views(
         ast,

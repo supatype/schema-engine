@@ -724,19 +724,21 @@ fn collect_membership_targets(rule: &AccessRule, out: &mut Vec<(String, String)>
 pub fn membership_index_sql(schema: &str, rule: &AccessRule) -> String {
     let mut sql = String::new();
     for (table, column) in membership_index_targets(rule) {
-        sql.push_str(&membership_index_create_sql(schema, &table, &column));
+        sql.push_str(&membership_index_create_sql(schema, &table, &[column]));
         sql.push('\n');
     }
     sql
 }
 
-/// The `CREATE INDEX IF NOT EXISTS` for one join column, under the name the ledger records it by.
-pub fn membership_index_create_sql(schema: &str, table: &str, column: &str) -> String {
+/// The `CREATE INDEX IF NOT EXISTS` for the join columns of `table`, under the name the ledger
+/// records it by.
+pub fn membership_index_create_sql(schema: &str, table: &str, columns: &[String]) -> String {
+    let keys: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} ({});",
-        quote_ident(&crate::managed::membership_index_name(table, column)),
+        quote_ident(&crate::managed::membership_index_name(table, columns)),
         quote_qualified(schema, table),
-        quote_ident(column)
+        keys.join(", ")
     )
 }
 
@@ -1020,12 +1022,8 @@ fn owner_column_on_model(model: &ModelAst) -> Option<String> {
 /// verbatim: inside the body `posts.author_id` resolves against the composite
 /// argument. Bare column references are qualified for the same reason: a function
 /// body has no `FROM` clause for them to resolve against.
-///
-/// The `auth` helpers `MemberOf` calls are emitted first, so every path that re-asserts these
-/// functions (the migration, the ledger's attribution, the desired set) carries them too.
 pub fn generate_can_functions(ast: &SchemaAst, schema: &str) -> String {
-    // The membership functions first: a `can_*` predicate that renders `MemberOf` calls them.
-    let mut out = super::membership::generate(ast, schema);
+    let mut out = String::new();
     let names = crate::managed::ObjectNames::for_schema(ast);
 
     for model in &ast.models {

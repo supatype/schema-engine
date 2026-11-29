@@ -280,14 +280,24 @@ fn member_of_beside_public_keeps_anon_able_to_read() {
 }
 
 #[test]
-fn a_membership_declaration_asks_for_one_index_on_user_then_group() {
-    let ast = standard();
-    let members = parser::membership::declared(&ast)
-        .into_iter()
-        .next()
-        .expect("one members model");
+fn a_membership_declaration_asks_for_one_index_on_user_group_and_role() {
+    let index = |ast: &SchemaAst| {
+        let members = parser::membership::declared(ast)
+            .into_iter()
+            .next()
+            .expect("one members model");
+        rls::membership_index_create_sql("public", members.table(), &members.lookup_index_columns())
+    };
     assert_eq!(
-        membership::index_sql("public", &members),
+        index(&standard()),
+        r#"CREATE INDEX IF NOT EXISTS "idx_org_members_user_id_org_id_role_rls" ON "public"."org_members" ("user_id", "org_id", "role");"#
+    );
+    let plain = parsed(vec![
+        org_members(json!({ "user": "user_id", "group": "org_id" }), json!({})),
+        docs(json!({ "read": member_of(None) })),
+    ]);
+    assert_eq!(
+        index(&plain),
         r#"CREATE INDEX IF NOT EXISTS "idx_org_members_user_id_org_id_rls" ON "public"."org_members" ("user_id", "org_id");"#
     );
 }
@@ -871,7 +881,7 @@ async fn index_exists(pool: &PgPool, name: &str) -> bool {
 
 const GROUPS: &str = "auth.groups_of_org_members(text)";
 const CHECK: &str = "auth.is_member_of_org_members(uuid, text)";
-const LOOKUP_INDEX: &str = "idx_org_members_user_id_org_id_rls";
+const LOOKUP_INDEX: &str = "idx_org_members_user_id_org_id_role_rls";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn push_creates_the_functions_and_index_and_a_second_push_changes_nothing() {
