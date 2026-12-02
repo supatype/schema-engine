@@ -29,6 +29,9 @@ pub struct SchemaAst {
     pub channels: Vec<ChannelAst>,
     /// The project's realtime settings. `None` means `open`.
     pub realtime: Option<RealtimeAst>,
+    /// SQL tools (`McpTool` with `sql`): each becomes a function Supatype owns in `supatype_mcp`.
+    /// Empty when the project declares none.
+    pub mcp_tools: Vec<McpToolAst>,
     /// Warnings from parse/validation.
     pub warnings: Vec<String>,
     /// The project's rename journal (`supatype/renames.json`): each entry a declared rename, read
@@ -1127,6 +1130,26 @@ pub struct ChannelAst {
     #[serde(default)]
     pub params: Vec<ChannelParamAst>,
     pub access: ChannelAccessAst,
+}
+
+/// A SQL tool the app MCP serves, as the CLI sends it in `mcp_tools`: a name, typed arguments and
+/// one `SELECT`. The engine turns it into `supatype_mcp.<name>(<args>)` (`generator::sql::mcp_tools`)
+/// and validates it again (`parser::mcp_tools`), because the body becomes SQL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpToolAst {
+    pub name: String,
+    #[serde(default)]
+    pub args: Vec<McpToolArgAst>,
+    pub sql: String,
+}
+
+/// One argument of a SQL tool, with the Postgres type it takes (`text`, `uuid`, `integer`,
+/// `bigint`, `numeric`, `boolean`, `date`, `timestamptz` or `jsonb`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpToolArgAst {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
 }
 
 /// A `{name}` in a channel pattern, with the type its segment must fit before it is cast.

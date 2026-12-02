@@ -122,9 +122,16 @@ fn claimed_by_name(kind: ObjectKind) -> bool {
 /// exact set, and RLS enablement, a replica identity and schemas, whose statements simply assert
 /// them. Not views: `CREATE OR REPLACE VIEW` refuses anything but appending columns, so a
 /// changed view is dropped and made again.
-fn replaced_in_place(kind: ObjectKind) -> bool {
+///
+/// Not a SQL tool's function (`supatype_mcp`): its `BEGIN ATOMIC` body is bound to the columns it
+/// reads, so a tool whose query changed is dropped before the operations that change those columns
+/// and made again after them.
+fn replaced_in_place(key: &ObjectKey) -> bool {
+    if is_sql_tool(key) {
+        return false;
+    }
     matches!(
-        kind,
+        key.kind,
         ObjectKind::Function
             | ObjectKind::Trigger
             | ObjectKind::TableGrant
@@ -415,9 +422,7 @@ impl Action {
     pub fn removal_sql(&self) -> Option<String> {
         match self {
             Action::Replace { inline: true, .. } | Action::Drift { inline: true, .. } => None,
-            Action::Replace { key, .. } | Action::Drift { key, .. }
-                if replaced_in_place(key.kind) =>
-            {
+            Action::Replace { key, .. } | Action::Drift { key, .. } if replaced_in_place(key) => {
                 None
             }
             Action::Replace { key, .. } | Action::Drift { key, .. } | Action::Drop { key, .. } => {
@@ -544,6 +549,7 @@ impl Action {
     pub fn removal_is_late(&self, dropped_tables: &[String]) -> bool {
         let key = self.key();
         key.kind == ObjectKind::Function
+            && !is_sql_tool(key)
             && !dropped_tables.iter().any(|table| {
                 key.name.contains(&format!(".{table})")) || key.name.contains(&format!(".{table},"))
             })
@@ -583,9 +589,7 @@ impl Action {
             action if never_removed(action.key().kind) => None,
             // The differ's rollback undoes what the differ did.
             action if altered_by_the_differ(action.key().kind) => None,
-            Action::Replace { key, .. } | Action::Drift { key, .. }
-                if replaced_in_place(key.kind) =>
-            {
+            Action::Replace { key, .. } | Action::Drift { key, .. } if replaced_in_place(key) => {
                 None
             }
             Action::Create { key, .. }
@@ -766,6 +770,11 @@ fn rename_sql(on: &ObjectKey, from: &str, to: &str) -> Option<String> {
         ..on.clone()
     }
     .rename_sql(to)
+}
+
+/// Whether `key` is the function of a SQL tool.
+fn is_sql_tool(key: &ObjectKey) -> bool {
+    key.kind == ObjectKind::Function && key.schema == crate::generator::sql::mcp_tools::SCHEMA
 }
 
 fn drop_for(key: &ObjectKey) -> String {

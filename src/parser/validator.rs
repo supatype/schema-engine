@@ -48,6 +48,9 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
     // them can both match is refused here rather than ranked.
     super::channels::validate(&ast)?;
 
+    // SQL tools become functions whose bodies are the author's SQL: one query, or refused.
+    super::mcp_tools::validate(&ast)?;
+
     Ok(ast)
 }
 

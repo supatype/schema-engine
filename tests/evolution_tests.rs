@@ -2079,6 +2079,7 @@ fn test_rls_any_rule_generates_or_expression() {
         warnings: vec![],
         rename_journal: Vec::new(),
         recorded_names: Default::default(),
+        mcp_tools: Vec::new(),
     };
     let expr = access_rule_to_expr(&ast, &model, &rule, "public");
     assert!(expr.contains("OR"), "any() rule must produce OR expression");

@@ -1635,6 +1635,7 @@ impl crate::online::Attempt for Refresh<'_> {
             restate_rows(tx, &plan.reconcile, &now.fingerprints).await?;
             // A project an older engine pushed is handed to its owner by any push, changes or not.
             crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
+            crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;
             self.run_scripts(tx).await?;
             migration_history::refresh_metadata_on_up_to_date_push(
                 tx,
@@ -1902,7 +1903,7 @@ async fn within_transaction(
     // Counted in this transaction, before the move, so what is reported is what it moved.
     let mut converted = crate::flat_blocks::converted(tx, &plan.block_moves, &plan.schema).await?;
     converted.extend(crate::baseline_versions::created(tx, &plan.baselines, &plan.schema).await?);
-    apply_statements(tx, plan, rendered).await?;
+    let tool_warnings = apply_statements(tx, plan, rendered).await?;
     let after = live(tx, &plan.schema)
         .await
         .context("Failed to introspect after migration")?;
@@ -1910,7 +1911,8 @@ async fn within_transaction(
     let admin_cfg = admin::generate(&plan.ast).ok();
     let metadata = (admin_cfg.clone(), schema_snap.clone());
     let migration_id = record_push(tx, plan, (rendered, &converted), &after, metadata).await?;
-    let drift_warnings = check_after_push(tx, (plan, rendered), after, strict).await?;
+    let mut drift_warnings = tool_warnings;
+    drift_warnings.extend(check_after_push(tx, (plan, rendered), after, strict).await?);
     Ok(Applied {
         drift_warnings,
         studio_metadata: admin_cfg.zip(schema_snap),
@@ -2013,7 +2015,7 @@ async fn apply_statements(
     tx: &mut PgConnection,
     plan: &Plan<'_>,
     rendered: &Rendered,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     // The reconcile's inputs, read again inside this transaction: what it decided is applied only
     // to the database it decided it against.
     let now = read_state(tx, &plan.schema)
@@ -2034,11 +2036,15 @@ async fn apply_statements(
         .execute(sqlx::raw_sql(&rendered.apply_body))
         .await
     {
-        let msg = migration_errors::enrich_migration_error(
-            &e.to_string(),
-            Some(&plan.diff),
-            &check_sites(&plan.reconcile),
-        );
+        // A SQL tool that did not parse, or one that a change to a table or column it reads would
+        // break, is named: the database's own error says only which function.
+        let msg = crate::mcp_check::name_the_tool(&e, &rendered.apply_body).unwrap_or_else(|| {
+            migration_errors::enrich_migration_error(
+                &e.to_string(),
+                Some(&plan.diff),
+                &check_sites(&plan.reconcile),
+            )
+        });
         // A lock not taken is retried: its cause stays a database error the retry can tell.
         if crate::online::lock_timed_out(&anyhow::Error::from(e)) {
             return Err(LockTimeout(msg).into());
@@ -2046,7 +2052,31 @@ async fn apply_statements(
         return Err(anyhow::anyhow!(msg).context("Failed to apply migration"));
     }
     // Before the push reads back what it made, so the ledger records the owner it will keep.
-    crate::database_owner::hand_to_owner(tx, &plan.schema).await
+    crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
+    crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;
+    check_sql_tools(tx, plan).await
+}
+
+/// The SQL tools this push made or changed, read back from the catalog: refused when one calls
+/// something that writes or leaves the database, and a warning for each view a tool reads that
+/// runs as its owner.
+async fn check_sql_tools(tx: &mut PgConnection, plan: &Plan<'_>) -> Result<Vec<String>> {
+    let placed: Vec<&str> = plan
+        .reconcile
+        .actions
+        .iter()
+        .filter(|a| a.is_change() && !a.addition_sql().is_empty())
+        .map(|a| a.key())
+        .filter(|k| {
+            k.kind == ObjectKind::Function && k.schema == crate::generator::sql::mcp_tools::SCHEMA
+        })
+        .map(|k| k.name.as_str())
+        .collect();
+    if placed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tools = crate::mcp_check::placed(&plan.ast.mcp_tools, &placed);
+    crate::mcp_check::check(tx, &tools).await
 }
 
 /// An attempt that gave up waiting for a lock, said as the migration error it was.

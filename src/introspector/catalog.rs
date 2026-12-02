@@ -27,6 +27,7 @@ pub const ENGINE_SCHEMAS: &[&str] = &[
     "draft",
     "api",
     "supatype",
+    "supatype_mcp",
     "auth",
     "storage",
 ];
@@ -34,7 +35,14 @@ pub const ENGINE_SCHEMAS: &[&str] = &[
 /// The schemas the engine creates for itself and nothing else writes to. An object the schema
 /// wants that already exists in one of these with no ledger row is ours by location, whatever an
 /// older engine made of it (plan 3.4): taken over and brought up to date, never refused.
-pub const OWNED_SCHEMAS: &[&str] = &["_supatype", "_platform", "draft", "api", "supatype"];
+pub const OWNED_SCHEMAS: &[&str] = &[
+    "_supatype",
+    "_platform",
+    "draft",
+    "api",
+    "supatype",
+    "supatype_mcp",
+];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
