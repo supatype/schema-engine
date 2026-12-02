@@ -28,7 +28,7 @@
 use anyhow::{Context, Result};
 use sqlx::{Executor, PgConnection};
 
-use crate::sql_quote::do_block;
+use crate::sql_quote::{do_block, quote_literal};
 
 const RECORD: &str = "_supatype.remote_call_revokes";
 
@@ -36,7 +36,7 @@ const RECORD: &str = "_supatype.remote_call_revokes";
 const SERVICE_GRANT: &str = "+service_role";
 
 /// What an earlier engine hid that is no longer hidden: `net.*`, given back on the next push.
-const RETIRED: &str = "function LIKE ''net.%''";
+const RETIRED: &str = "function LIKE 'net.%'";
 
 /// Revokes while `has_tools`, restores when there are none and something was revoked.
 pub async fn reassert(conn: &mut PgConnection, has_tools: bool) -> Result<()> {
@@ -56,9 +56,10 @@ pub async fn reassert(conn: &mut PgConnection, has_tools: bool) -> Result<()> {
 /// role `anon` or `authenticated` is, or inherits from, that is neither the owner nor a superuser.
 fn signed_in(g: &str, owner: &str) -> String {
     let inherits = |role: &str| {
+        let role = quote_literal(role);
         format!(
-            "CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}')
-                  THEN pg_has_role('{role}', {g}, 'USAGE') ELSE false END"
+            "CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {role})
+                  THEN pg_has_role({role}, {g}, 'USAGE') ELSE false END"
         )
     };
     format!(
@@ -89,6 +90,7 @@ pub fn revoke_sql() -> String {
     let functions = signed_in("g.grantee", "p.proowner");
     let servers = signed_in("g.grantee", "s.srvowner");
     let tables = signed_in("g.grantee", "c.relowner");
+    let service = quote_literal(SERVICE_GRANT);
     let body = format!(
         "
 DECLARE r record;
@@ -117,7 +119,7 @@ BEGIN
        AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
        AND NOT has_function_privilege('service_role', r.obj, 'EXECUTE') THEN
       EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', r.obj);
-      INSERT INTO {RECORD} (function, grantee) VALUES (r.obj, '{SERVICE_GRANT}')
+      INSERT INTO {RECORD} (function, grantee) VALUES (r.obj, {service})
         ON CONFLICT DO NOTHING;
     END IF;
   END LOOP;
@@ -169,15 +171,21 @@ fn restore_block(filter: &str, only_without_tools: bool) -> String {
     } else {
         ""
     };
+    let record_lit = quote_literal(RECORD);
+    let service = quote_literal(SERVICE_GRANT);
+    let select = quote_literal(&format!(
+        "SELECT function, grantee FROM {RECORD} WHERE {filter} ORDER BY grantee DESC"
+    ));
+    let delete = quote_literal(&format!("DELETE FROM {RECORD} WHERE {filter}"));
     let body = format!(
         "
 DECLARE r record;
 BEGIN{guard}
-  IF to_regclass('{RECORD}') IS NULL THEN
+  IF to_regclass({record_lit}) IS NULL THEN
     RETURN;
   END IF;
-  FOR r IN EXECUTE 'SELECT function, grantee FROM {RECORD} WHERE {filter} ORDER BY grantee DESC' LOOP
-    IF r.grantee <> '{SERVICE_GRANT}' AND r.grantee <> 'PUBLIC'
+  FOR r IN EXECUTE {select} LOOP
+    IF r.grantee <> {service} AND r.grantee <> 'PUBLIC'
        AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.grantee) THEN
       CONTINUE;
     END IF;
@@ -190,14 +198,14 @@ BEGIN{guard}
         EXECUTE format('GRANT SELECT ON TABLE %s TO %s', substr(r.function, 7), {GRANTEE_SQL});
       END IF;
     ELSIF to_regprocedure(r.function) IS NOT NULL THEN
-      IF r.grantee = '{SERVICE_GRANT}' THEN
+      IF r.grantee = {service} THEN
         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM service_role', r.function);
       ELSE
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s', r.function, {GRANTEE_SQL});
       END IF;
     END IF;
   END LOOP;
-  EXECUTE 'DELETE FROM {RECORD} WHERE {filter}';
+  EXECUTE {delete};
 END;
 "
     );
