@@ -1036,7 +1036,7 @@ async fn remote_calls_are_revoked_while_a_tool_exists_and_restored_after() {
             "service_role was let in and failed on the connection: {reached}"
         );
         if net {
-            assert!(!may_execute(&pool, "authenticated", "net.http_get(text, jsonb, jsonb, integer)").await);
+            assert!(may_execute(&pool, "authenticated", "net.http_get(text, jsonb, jsonb, integer)").await, "pg_net is left alone: a customer trigger may call it as the invoker");
         }
         let denied = call_as(&pool, "authenticated", "SELECT public.sneaky()::jsonb")
             .await
@@ -1065,9 +1065,6 @@ async fn remote_calls_are_revoked_while_a_tool_exists_and_restored_after() {
         .await
         .unwrap();
         assert_eq!(left, 0, "nothing is left on record");
-        if net {
-            assert!(may_execute(&pool, "authenticated", "net.http_get(text, jsonb, jsonb, integer)").await);
-        }
     })
     .await;
 }
@@ -1115,6 +1112,234 @@ async fn rolling_back_the_first_tool_gives_remote_calls_back_and_the_last_hides_
             "hidden again"
         );
         assert!(may_execute(&pool, "service_role", exec_fn).await);
+    })
+    .await;
+}
+
+const NET_GET: &str = "net.http_get(text, jsonb, jsonb, integer)";
+
+/// L8: an engine that hid `net.*` left rows saying so; the next push gives it back.
+#[tokio::test]
+async fn net_functions_an_earlier_engine_hid_come_back_on_the_next_push() {
+    common::with_integration_pool(|pool| async move {
+        if !extension(&pool, "pg_net").await {
+            return;
+        }
+        exec(
+            &pool,
+            "CREATE SCHEMA IF NOT EXISTS _supatype;
+             CREATE TABLE IF NOT EXISTS _supatype.remote_call_revokes (
+               function text NOT NULL, grantee text NOT NULL, PRIMARY KEY (function, grantee));
+             INSERT INTO _supatype.remote_call_revokes VALUES
+               ('net.http_get(text, jsonb, jsonb, integer)', 'PUBLIC'),
+               ('net.http_get(text, jsonb, jsonb, integer)', 'anon'),
+               ('net.http_get(text, jsonb, jsonb, integer)', '+service_role');
+             REVOKE EXECUTE ON FUNCTION net.http_get(text, jsonb, jsonb, integer)
+               FROM PUBLIC, anon, authenticated;",
+        )
+        .await
+        .unwrap();
+        assert!(!may_execute(&pool, "authenticated", NET_GET).await);
+
+        push(&pool, &with_tool(READS_TITLES)).await.unwrap();
+        assert!(
+            may_execute(&pool, "anon", NET_GET).await,
+            "anon has it back"
+        );
+        assert!(
+            may_execute(&pool, "authenticated", NET_GET).await,
+            "so has authenticated"
+        );
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM _supatype.remote_call_revokes WHERE function LIKE 'net.%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 0, "and the record forgot it");
+    })
+    .await;
+}
+
+/// A wrapper no extension owns, with a server and a foreign table on it: the whole of an FDW a
+/// project can declare without any installed.
+async fn declare_foreign_table(pool: &PgPool) {
+    exec(
+        pool,
+        "CREATE FOREIGN DATA WRAPPER odd_fdw;
+         CREATE SERVER odd_server FOREIGN DATA WRAPPER odd_fdw;
+         CREATE FOREIGN TABLE public.odd_rows (id int) SERVER odd_server;",
+    )
+    .await
+    .unwrap();
+}
+
+/// M2: any foreign table is refused, whatever its wrapper.
+#[tokio::test]
+async fn a_body_reading_any_foreign_table_is_refused() {
+    common::with_integration_pool(|pool| async move {
+        declare_foreign_table(&pool).await;
+        let e = refused(&pool, &with_tool("select r.id from public.odd_rows r")).await;
+        assert!(
+            e.contains("McpTool \"t\": it calls public.odd_rows from odd_fdw, which reaches outside this database"),
+            "{e}"
+        );
+    })
+    .await;
+}
+
+/// M2: pgsql-http's functions are refused whatever their volatility.
+#[tokio::test]
+async fn a_body_calling_pgsql_http_is_refused() {
+    common::with_integration_pool(|pool| async move {
+        if !extension(&pool, "http").await {
+            return;
+        }
+        let e = refused(
+            &pool,
+            &with_tool("select h.status from http_get('http://example.invalid') h"),
+        )
+        .await;
+        assert!(
+            e.contains("McpTool \"t\": it calls public.http_get from http, which reaches outside this database"),
+            "{e}"
+        );
+    })
+    .await;
+}
+
+/// M2: foreign servers and foreign tables are closed to the signed-in roles, and group roles they
+/// inherit from are covered; all of it comes back with the last tool.
+#[tokio::test]
+async fn foreign_servers_tables_and_inherited_grants_are_closed_while_a_tool_exists() {
+    common::with_integration_pool(|pool| async move {
+        if !extension(&pool, "dblink").await {
+            return;
+        }
+        declare_foreign_table(&pool).await;
+        let _ = exec(&pool, "DROP ROLE IF EXISTS p3_group").await;
+        exec(
+            &pool,
+            "CREATE ROLE p3_group;
+             GRANT p3_group TO authenticated;
+             GRANT EXECUTE ON FUNCTION public.dblink_exec(text, text) TO p3_group;
+             GRANT USAGE ON FOREIGN SERVER odd_server TO authenticated, p3_group;
+             GRANT SELECT ON public.odd_rows TO anon, authenticated;",
+        )
+        .await
+        .unwrap();
+        let server =
+            |role: &str| format!("SELECT has_server_privilege('{role}', 'odd_server', 'USAGE')");
+        let table = |role: &str| {
+            format!("SELECT has_table_privilege('{role}', 'public.odd_rows', 'SELECT')")
+        };
+        assert!(one_flag(&pool, &server("authenticated")).await);
+
+        push(&pool, &with_tool(READS_TITLES)).await.unwrap();
+        assert!(
+            !may_execute(&pool, "authenticated", "public.dblink_exec(text, text)").await,
+            "a grant to a group authenticated belongs to is closed too"
+        );
+        assert!(!one_flag(&pool, &server("authenticated")).await);
+        assert!(!one_flag(&pool, &server("p3_group")).await);
+        assert!(!one_flag(&pool, &table("authenticated")).await);
+        assert!(!one_flag(&pool, &table("anon")).await);
+
+        push(&pool, &schema(vec![task(json!({}))], vec![]))
+            .await
+            .unwrap();
+        assert!(may_execute(&pool, "authenticated", "public.dblink_exec(text, text)").await);
+        assert!(one_flag(&pool, &server("authenticated")).await);
+        assert!(one_flag(&pool, &server("p3_group")).await);
+        assert!(one_flag(&pool, &table("authenticated")).await);
+        assert!(one_flag(&pool, &table("anon")).await);
+
+        exec(
+            &pool,
+            "REVOKE ALL ON FUNCTION public.dblink_exec(text, text) FROM p3_group;
+             REVOKE USAGE ON FOREIGN SERVER odd_server FROM p3_group;
+             REVOKE p3_group FROM authenticated;
+             DROP ROLE p3_group",
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+}
+
+/// M3: a function a tool calls, replaced later, is caught by the next push even when nothing else
+/// changed.
+#[tokio::test]
+async fn what_a_tool_calls_is_checked_again_on_every_push() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &schema(vec![task(json!({}))], vec![]))
+            .await
+            .unwrap();
+        exec(
+            &pool,
+            "CREATE FUNCTION public.helper() RETURNS int LANGUAGE sql STABLE AS $$ select 1 $$",
+        )
+        .await
+        .unwrap();
+        let ast = with_tool("select public.helper() as n");
+        push(&pool, &ast).await.unwrap();
+        let again = push(&pool, &ast).await.unwrap();
+        assert!(matches!(again, push::Outcome::UpToDate { .. }), "{again:?}");
+
+        exec(
+            &pool,
+            "CREATE OR REPLACE FUNCTION public.helper() RETURNS int LANGUAGE sql VOLATILE AS $$ select 1 $$",
+        )
+        .await
+        .unwrap();
+        let e = refused(&pool, &ast).await;
+        assert!(
+            e.contains("McpTool \"t\": it calls public.helper, which can change data"),
+            "{e}"
+        );
+
+        exec(
+            &pool,
+            "CREATE OR REPLACE FUNCTION public.helper() RETURNS int LANGUAGE sql STABLE AS $$ select 1 $$",
+        )
+        .await
+        .unwrap();
+        push(&pool, &ast)
+            .await
+            .expect("a tool that is fine again is accepted");
+
+        exec(&pool, "ALTER FUNCTION public.helper() SECURITY DEFINER")
+            .await
+            .unwrap();
+        let e = refused(&pool, &ast).await;
+        assert!(
+            e.contains("McpTool \"t\": it calls public.helper, which runs as its owner (SECURITY DEFINER)"),
+            "{e}"
+        );
+    })
+    .await;
+}
+
+/// M3: a `SECURITY DEFINER` function in a body at creation.
+#[tokio::test]
+async fn a_body_calling_a_security_definer_function_is_refused() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &schema(vec![task(json!({}))], vec![]))
+            .await
+            .unwrap();
+        exec(
+            &pool,
+            "CREATE FUNCTION public.reads_all() RETURNS int LANGUAGE sql STABLE SECURITY DEFINER
+               AS $$ select count(*)::int from public.task $$",
+        )
+        .await
+        .unwrap();
+        let e = refused(&pool, &with_tool("select public.reads_all() as n")).await;
+        assert!(
+            e.contains("it calls public.reads_all, which runs as its owner (SECURITY DEFINER)"),
+            "{e}"
+        );
+        assert!(function_names(&pool).await.is_empty());
     })
     .await;
 }

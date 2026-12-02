@@ -1535,15 +1535,19 @@ async fn up_to_date(
     for key in &plan.online.unvalidated {
         after.validate(key.clone());
     }
+    let mut tool_warnings = Vec::new();
     let done = match crate::online::with_retries(pool, &mut session, &refresh).await {
-        Ok(()) => crate::online::run_after_commit(&mut session, &after, &plan.schema, None).await,
+        Ok(warnings) => {
+            tool_warnings = warnings;
+            crate::online::run_after_commit(&mut session, &after, &plan.schema, None).await
+        }
         Err(e) => Err(e),
     };
     session.close().await;
     crate::online::finished(done?, None)?;
-    Ok(Outcome::UpToDate {
-        warnings: plan.diff.warnings,
-    })
+    let mut warnings = plan.diff.warnings;
+    warnings.extend(tool_warnings);
+    Ok(Outcome::UpToDate { warnings })
 }
 
 /// One attempt of an up-to-date push's writes.
@@ -1622,9 +1626,10 @@ impl<'p> Refresh<'p> {
 }
 
 impl crate::online::Attempt for Refresh<'_> {
-    type Out = ();
+    /// What the SQL tools' check has to say, which does not refuse.
+    type Out = Vec<String>;
 
-    fn run<'t>(&'t self, tx: &'t mut PgConnection) -> crate::online::Running<'t, ()> {
+    fn run<'t>(&'t self, tx: &'t mut PgConnection) -> crate::online::Running<'t, Vec<String>> {
         Box::pin(async move {
             let plan = self.plan;
             let now = read_state(tx, &plan.schema)
@@ -1645,7 +1650,9 @@ impl crate::online::Attempt for Refresh<'_> {
             )
             .await
             .context("Failed to refresh Studio metadata on up-to-date push")?;
-            Ok(())
+            // Last, so a refusal rolls back everything above; and on a push with nothing to apply
+            // too, since what a tool calls can change under it without any push.
+            check_sql_tools(tx, &plan.ast).await
         })
     }
 }
@@ -2054,28 +2061,17 @@ async fn apply_statements(
     // Before the push reads back what it made, so the ledger records the owner it will keep.
     crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
     crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;
-    check_sql_tools(tx, plan).await
+    check_sql_tools(tx, &plan.ast).await
 }
 
-/// The SQL tools this push made or changed, read back from the catalog: refused when one calls
-/// something that writes or leaves the database, and a warning for each view a tool reads that
-/// runs as its owner.
-async fn check_sql_tools(tx: &mut PgConnection, plan: &Plan<'_>) -> Result<Vec<String>> {
-    let placed: Vec<&str> = plan
-        .reconcile
-        .actions
-        .iter()
-        .filter(|a| a.is_change() && !a.addition_sql().is_empty())
-        .map(|a| a.key())
-        .filter(|k| {
-            k.kind == ObjectKind::Function && k.schema == crate::generator::sql::mcp_tools::SCHEMA
-        })
-        .map(|k| k.name.as_str())
-        .collect();
-    if placed.is_empty() {
+/// Every SQL tool, read back from the catalog on every push (a function a tool calls can be
+/// replaced under it): refused when one calls something that writes, leaves the database or runs
+/// as its owner, and a warning for each view a tool reads that runs as its owner.
+pub(crate) async fn check_sql_tools(tx: &mut PgConnection, ast: &SchemaAst) -> Result<Vec<String>> {
+    if ast.mcp_tools.is_empty() {
         return Ok(Vec::new());
     }
-    let tools = crate::mcp_check::placed(&plan.ast.mcp_tools, &placed);
+    let tools: Vec<&crate::parser::ast::McpToolAst> = ast.mcp_tools.iter().collect();
     crate::mcp_check::check(tx, &tools).await
 }
 
