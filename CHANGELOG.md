@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.13.0](https://github.com/supatype/schema-engine/compare/v0.12.0...v0.13.0) (2026-12-02)
+
+
+### Features
+
+* leave service_role its remote calls, and undo the revoke with a rollback ([608d621](https://github.com/supatype/schema-engine/commit/608d621147222a717c3ee95ca012b6fd144b4178))
+* own SQL tools as functions in supatype_mcp, and hide remote calls while any exist ([71e7b09](https://github.com/supatype/schema-engine/commit/71e7b09a1cbab8f3adc2bb14a775b144025742f0))
+* SQL tools for the app MCP as functions the engine owns ([946d71c](https://github.com/supatype/schema-engine/commit/946d71c468a124cc1e17574d76a534124622443b))
+
+
+### Bug Fixes
+
+* close more ways out of the database, and check every tool on every push ([79220b4](https://github.com/supatype/schema-engine/commit/79220b4ad810541eb53ce3603124c0fdf7780e38))
+* keep the revoke's SQL clear of hand-quoted placeholders ([784bb71](https://github.com/supatype/schema-engine/commit/784bb71ade1e172168f3455c04f0c7e7fffe874a))
+* leave foreign servers and foreign tables open to the signed-in roles ([ac0dfd7](https://github.com/supatype/schema-engine/commit/ac0dfd7dd6407b0743e81ada5f061828d425e48d))
+
 ## [0.12.0](https://github.com/supatype/schema-engine/compare/v0.11.2...v0.12.0) (2026-11-28)
 
 
