@@ -29,6 +29,9 @@ pub const ARG_TYPES: &[&str] = &[
 /// Postgres cuts an identifier at 63 bytes, so a longer name would silently become another one.
 const MAX_NAME: usize = 63;
 
+/// What a tool's body must be, said at the end of a refusal.
+const ONE_QUERY: &str = "A SQL tool is exactly one SELECT (or WITH ... SELECT)";
+
 /// Postgres takes at most 100 arguments in a function.
 const MAX_ARGS: usize = 100;
 
@@ -102,7 +105,7 @@ fn validate_args(tool: &McpToolAst) -> Result<()> {
 pub fn body_of(tool: &McpToolAst) -> Result<String> {
     let refuse = |why: &str| {
         anyhow::anyhow!(
-            "McpTool \"{}\": {why}. A SQL tool is exactly one SELECT (or WITH ... SELECT)",
+            "McpTool \"{}\": {why}. {ONE_QUERY}",
             tool.name
         )
     };
