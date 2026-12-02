@@ -103,12 +103,7 @@ fn validate_args(tool: &McpToolAst) -> Result<()> {
 /// Refused when it is empty, holds more than one statement, closes a parenthesis it did not open,
 /// or leaves a string, comment or parenthesis open.
 pub fn body_of(tool: &McpToolAst) -> Result<String> {
-    let refuse = |why: &str| {
-        anyhow::anyhow!(
-            "McpTool \"{}\": {why}. {ONE_QUERY}",
-            tool.name
-        )
-    };
+    let refuse = |why: &str| anyhow::anyhow!("McpTool \"{}\": {why}. {ONE_QUERY}", tool.name);
     let scan = scan(&tool.sql).map_err(refuse)?;
     match scan.statements {
         0 => Err(refuse("the SQL is empty")),
