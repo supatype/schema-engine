@@ -296,6 +296,7 @@ jobs:
             --test index_ledger_tests \
             --test versions_ledger_tests \
             --test view_ledger_tests \
+            --test mcp_tools \
             --test label_ledger_tests \
             --test policy_ledger_tests \
             --test grant_ledger_tests \

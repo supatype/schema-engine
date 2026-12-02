@@ -50,6 +50,10 @@ pub const FEATURES: &[&str] = &[
     // `_supatype.realtime_channel_access` and its companions, with `realtime_send` and the outbox.
     // An engine without it reads neither key, so a CLI refuses to send them.
     "private_channels",
+    // `mcp_tools` in the AST: each SQL tool becomes a function the engine owns in `supatype_mcp`,
+    // checked for anything that could write or leave the database. An engine without it ignores
+    // the key and creates nothing, so a CLI refuses to send SQL tools to one.
+    "mcp_sql_tools",
 ];
 
 /// The capabilities document. `version` is the build's own (`build.rs`): the crate version for a
@@ -65,7 +69,7 @@ mod tests {
         assert_eq!(
             super::capabilities().to_string(),
             format!(
-                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels"]}}"#,
+                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools"]}}"#,
                 env!("ENGINE_VERSION")
             )
         );

@@ -64,8 +64,23 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     let mut start = 0;
     let mut i = 0;
     let n = bytes.len();
+    // Inside a `BEGIN ATOMIC ... END` function body, whose own statements end in `;` too.
+    let mut atomic = false;
     while i < n {
         match bytes[i] {
+            b'A' | b'a' if !atomic && begins_atomic_body(sql, i) => {
+                atomic = true;
+                i += "ATOMIC".len();
+            }
+            b';' if atomic => match atomic_body_end(sql, i) {
+                Some(end) => {
+                    out.push(sql[start..=end].to_string());
+                    start = end + 1;
+                    i = end + 1;
+                    atomic = false;
+                }
+                None => i += 1,
+            },
             b'\'' => {
                 i += 1;
                 while i < n {
@@ -126,6 +141,40 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether `ATOMIC` at byte `at` is the word that follows `BEGIN`, opening a function's SQL-standard
+/// body.
+fn begins_atomic_body(sql: &str, at: usize) -> bool {
+    let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let bytes = sql.as_bytes();
+    let after = at + "ATOMIC".len();
+    let Some(word) = sql.get(at..after) else {
+        return false;
+    };
+    if !word.eq_ignore_ascii_case("ATOMIC")
+        || (at > 0 && is_word_byte(bytes[at - 1]))
+        || bytes.get(after).copied().is_some_and(is_word_byte)
+    {
+        return false;
+    }
+    let before = sql[..at].trim_end();
+    let Some(begin_at) = before.len().checked_sub("BEGIN".len()) else {
+        return false;
+    };
+    before
+        .get(begin_at..)
+        .is_some_and(|w| w.eq_ignore_ascii_case("BEGIN"))
+        && (begin_at == 0 || !is_word_byte(before.as_bytes()[begin_at - 1]))
+}
+
+/// The byte of the `;` that ends a `BEGIN ATOMIC` body, when the `;` at `at` is followed by the
+/// body's `END;`, and `None` when it only ends one of the body's own statements.
+fn atomic_body_end(sql: &str, at: usize) -> Option<usize> {
+    let trimmed = sql[at + 1..].trim_start();
+    let word = trimmed.get(..3).filter(|w| w.eq_ignore_ascii_case("END"))?;
+    let tail = trimmed[word.len()..].trim_start();
+    tail.starts_with(';').then(|| sql.len() - tail.len())
 }
 
 /// What the attribution has learned so far from earlier statements: which table an index or a

@@ -1535,15 +1535,19 @@ async fn up_to_date(
     for key in &plan.online.unvalidated {
         after.validate(key.clone());
     }
+    let mut tool_warnings = Vec::new();
     let done = match crate::online::with_retries(pool, &mut session, &refresh).await {
-        Ok(()) => crate::online::run_after_commit(&mut session, &after, &plan.schema, None).await,
+        Ok(warnings) => {
+            tool_warnings = warnings;
+            crate::online::run_after_commit(&mut session, &after, &plan.schema, None).await
+        }
         Err(e) => Err(e),
     };
     session.close().await;
     crate::online::finished(done?, None)?;
-    Ok(Outcome::UpToDate {
-        warnings: plan.diff.warnings,
-    })
+    let mut warnings = plan.diff.warnings;
+    warnings.extend(tool_warnings);
+    Ok(Outcome::UpToDate { warnings })
 }
 
 /// One attempt of an up-to-date push's writes.
@@ -1622,9 +1626,10 @@ impl<'p> Refresh<'p> {
 }
 
 impl crate::online::Attempt for Refresh<'_> {
-    type Out = ();
+    /// What the SQL tools' check has to say, which does not refuse.
+    type Out = Vec<String>;
 
-    fn run<'t>(&'t self, tx: &'t mut PgConnection) -> crate::online::Running<'t, ()> {
+    fn run<'t>(&'t self, tx: &'t mut PgConnection) -> crate::online::Running<'t, Vec<String>> {
         Box::pin(async move {
             let plan = self.plan;
             let now = read_state(tx, &plan.schema)
@@ -1635,6 +1640,7 @@ impl crate::online::Attempt for Refresh<'_> {
             restate_rows(tx, &plan.reconcile, &now.fingerprints).await?;
             // A project an older engine pushed is handed to its owner by any push, changes or not.
             crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
+            crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;
             self.run_scripts(tx).await?;
             migration_history::refresh_metadata_on_up_to_date_push(
                 tx,
@@ -1644,7 +1650,9 @@ impl crate::online::Attempt for Refresh<'_> {
             )
             .await
             .context("Failed to refresh Studio metadata on up-to-date push")?;
-            Ok(())
+            // Last, so a refusal rolls back everything above; and on a push with nothing to apply
+            // too, since what a tool calls can change under it without any push.
+            check_sql_tools(tx, &plan.ast).await
         })
     }
 }
@@ -1902,7 +1910,7 @@ async fn within_transaction(
     // Counted in this transaction, before the move, so what is reported is what it moved.
     let mut converted = crate::flat_blocks::converted(tx, &plan.block_moves, &plan.schema).await?;
     converted.extend(crate::baseline_versions::created(tx, &plan.baselines, &plan.schema).await?);
-    apply_statements(tx, plan, rendered).await?;
+    let tool_warnings = apply_statements(tx, plan, rendered).await?;
     let after = live(tx, &plan.schema)
         .await
         .context("Failed to introspect after migration")?;
@@ -1910,7 +1918,8 @@ async fn within_transaction(
     let admin_cfg = admin::generate(&plan.ast).ok();
     let metadata = (admin_cfg.clone(), schema_snap.clone());
     let migration_id = record_push(tx, plan, (rendered, &converted), &after, metadata).await?;
-    let drift_warnings = check_after_push(tx, (plan, rendered), after, strict).await?;
+    let mut drift_warnings = tool_warnings;
+    drift_warnings.extend(check_after_push(tx, (plan, rendered), after, strict).await?);
     Ok(Applied {
         drift_warnings,
         studio_metadata: admin_cfg.zip(schema_snap),
@@ -2013,7 +2022,7 @@ async fn apply_statements(
     tx: &mut PgConnection,
     plan: &Plan<'_>,
     rendered: &Rendered,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     // The reconcile's inputs, read again inside this transaction: what it decided is applied only
     // to the database it decided it against.
     let now = read_state(tx, &plan.schema)
@@ -2034,11 +2043,15 @@ async fn apply_statements(
         .execute(sqlx::raw_sql(&rendered.apply_body))
         .await
     {
-        let msg = migration_errors::enrich_migration_error(
-            &e.to_string(),
-            Some(&plan.diff),
-            &check_sites(&plan.reconcile),
-        );
+        // A SQL tool that did not parse, or one that a change to a table or column it reads would
+        // break, is named: the database's own error says only which function.
+        let msg = crate::mcp_check::name_the_tool(&e, &rendered.apply_body).unwrap_or_else(|| {
+            migration_errors::enrich_migration_error(
+                &e.to_string(),
+                Some(&plan.diff),
+                &check_sites(&plan.reconcile),
+            )
+        });
         // A lock not taken is retried: its cause stays a database error the retry can tell.
         if crate::online::lock_timed_out(&anyhow::Error::from(e)) {
             return Err(LockTimeout(msg).into());
@@ -2046,7 +2059,20 @@ async fn apply_statements(
         return Err(anyhow::anyhow!(msg).context("Failed to apply migration"));
     }
     // Before the push reads back what it made, so the ledger records the owner it will keep.
-    crate::database_owner::hand_to_owner(tx, &plan.schema).await
+    crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
+    crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;
+    check_sql_tools(tx, &plan.ast).await
+}
+
+/// Every SQL tool, read back from the catalog on every push (a function a tool calls can be
+/// replaced under it): refused when one calls something that writes, leaves the database or runs
+/// as its owner, and a warning for each view a tool reads that runs as its owner.
+pub(crate) async fn check_sql_tools(tx: &mut PgConnection, ast: &SchemaAst) -> Result<Vec<String>> {
+    if ast.mcp_tools.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tools: Vec<&crate::parser::ast::McpToolAst> = ast.mcp_tools.iter().collect();
+    crate::mcp_check::check(tx, &tools).await
 }
 
 /// An attempt that gave up waiting for a lock, said as the migration error it was.

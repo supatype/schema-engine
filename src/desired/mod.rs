@@ -311,7 +311,9 @@ pub fn security_relevant(key: &ObjectKey) -> bool {
         | ObjectKind::RlsAttributes
         | ObjectKind::View => true,
         ObjectKind::Function => {
-            key.name.starts_with("can_")
+            // A SQL tool runs as its caller, so what it reads and who may call it decide access.
+            key.schema == crate::generator::sql::mcp_tools::SCHEMA
+                || key.name.starts_with("can_")
                 || (key.schema == crate::generator::sql::auth_functions::CLAIMS_SCHEMA
                     && key.name.starts_with("jwt_"))
                 || (key.schema == crate::generator::sql::field_rules::RULE_SCHEMA
@@ -384,6 +386,7 @@ pub fn desired_objects_for(
     b.versions_layer()?;
     b.affordance_functions();
     b.api_views();
+    b.mcp_tools()?;
     b.bucket_policies()?;
     for junction in &ast.junction_tables {
         b.junction(junction)?;
@@ -989,6 +992,52 @@ impl<'a> Builder<'a> {
         let create = replica_identity_sql(self.schema, table, REPLICA_IDENTITY_FULL)
             .expect("FULL has a statement");
         self.push(key, structure, create, vec![self.table_key(table)]);
+    }
+
+    /// The SQL tools (Phase 15.6, section 4.3): the `supatype_mcp` schema, which exists while any
+    /// tool does and is kept when the last one goes, and one function per tool. A function is
+    /// dropped and made again when its query changes, early, before the operations: the tables it
+    /// reads cannot be changed under it, and Postgres says which tool stands in the way.
+    fn mcp_tools(&mut self) -> Result<()> {
+        use crate::generator::sql::mcp_tools as tools;
+        if self.ast.mcp_tools.is_empty() {
+            return Ok(());
+        }
+        let schema_key = ObjectKey {
+            kind: ObjectKind::Schema,
+            schema: tools::SCHEMA.to_string(),
+            parent: String::new(),
+            name: tools::SCHEMA.to_string(),
+        };
+        self.push(
+            schema_key.clone(),
+            BTreeMap::new(),
+            tools::schema_sql(),
+            Vec::new(),
+        );
+        let ast = self.ast;
+        for tool in &ast.mcp_tools {
+            let key = ObjectKey {
+                kind: ObjectKind::Function,
+                schema: tools::SCHEMA.to_string(),
+                parent: String::new(),
+                name: tools::key_name(tool),
+            };
+            let mut structure = BTreeMap::from([
+                ("returns", "SETOF jsonb".to_string()),
+                ("language", "sql".to_string()),
+                ("volatility", "s".to_string()),
+                ("security_definer", flag(false)),
+            ]);
+            structure.extend(attributed::function_options(&tools::header_sql(tool)));
+            self.push(
+                key,
+                structure,
+                tools::function_sql(tool)?,
+                vec![schema_key.clone()],
+            );
+        }
+        Ok(())
     }
 
     /// The engine's own schemas a push creates (Phase 4.10): the platform and helper schemas and

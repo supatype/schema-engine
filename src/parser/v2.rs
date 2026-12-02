@@ -61,6 +61,7 @@ pub fn deserialize_schema(value: &Value) -> Result<SchemaAst> {
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
             .context("invalid \"realtime\" settings")?,
+        mcp_tools: deserialize_optional_vec(value, "mcp_tools")?,
         warnings: deserialize_optional_string_vec(value, "warnings"),
         rename_journal: deserialize_optional_vec(value, "renameJournal")?,
         recorded_names: Default::default(),
@@ -980,6 +981,9 @@ pub fn serialize_schema(ast: &SchemaAst) -> Value {
     }
     if let Some(ref realtime) = ast.realtime {
         root["realtime"] = serde_json::to_value(realtime).unwrap_or(Value::Null);
+    }
+    if !ast.mcp_tools.is_empty() {
+        root["mcp_tools"] = serde_json::to_value(&ast.mcp_tools).unwrap_or(Value::Null);
     }
     root
 }
