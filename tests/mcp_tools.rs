@@ -766,6 +766,7 @@ async fn a_tool_reading_a_security_invoker_view_does_not_warn() {
         let outcome = push(&pool, &with_tool("select v.id from public.task_titles v"))
             .await
             .unwrap();
+        assert_eq!(function_names(&pool).await, ["t()"], "the tool was made");
         assert!(
             !warnings(&outcome).iter().any(|w| w.contains("McpTool")),
             "{:?}",
