@@ -1208,10 +1208,11 @@ async fn a_body_calling_pgsql_http_is_refused() {
     .await;
 }
 
-/// M2: foreign servers and foreign tables are closed to the signed-in roles, and group roles they
-/// inherit from are covered; all of it comes back with the last tool.
+/// M2: a grant on a remote-call function that a group role gives is closed too, since the group's
+/// members use it; foreign servers and foreign tables are left alone, because projects serve them
+/// through the data API. The function comes back with the last tool.
 #[tokio::test]
-async fn foreign_servers_tables_and_inherited_grants_are_closed_while_a_tool_exists() {
+async fn inherited_grants_are_closed_while_a_tool_exists_and_foreign_tables_are_left() {
     common::with_integration_pool(|pool| async move {
         if !extension(&pool, "dblink").await {
             return;
@@ -1223,7 +1224,7 @@ async fn foreign_servers_tables_and_inherited_grants_are_closed_while_a_tool_exi
             "CREATE ROLE p3_group;
              GRANT p3_group TO authenticated;
              GRANT EXECUTE ON FUNCTION public.dblink_exec(text, text) TO p3_group;
-             GRANT USAGE ON FOREIGN SERVER odd_server TO authenticated, p3_group;
+             GRANT USAGE ON FOREIGN SERVER odd_server TO authenticated;
              GRANT SELECT ON public.odd_rows TO anon, authenticated;",
         )
         .await
@@ -1233,36 +1234,73 @@ async fn foreign_servers_tables_and_inherited_grants_are_closed_while_a_tool_exi
         let table = |role: &str| {
             format!("SELECT has_table_privilege('{role}', 'public.odd_rows', 'SELECT')")
         };
-        assert!(one_flag(&pool, &server("authenticated")).await);
 
         push(&pool, &with_tool(READS_TITLES)).await.unwrap();
         assert!(
             !may_execute(&pool, "authenticated", "public.dblink_exec(text, text)").await,
             "a grant to a group authenticated belongs to is closed too"
         );
-        assert!(!one_flag(&pool, &server("authenticated")).await);
-        assert!(!one_flag(&pool, &server("p3_group")).await);
-        assert!(!one_flag(&pool, &table("authenticated")).await);
-        assert!(!one_flag(&pool, &table("anon")).await);
+        assert!(
+            one_flag(&pool, &server("authenticated")).await,
+            "servers are left"
+        );
+        assert!(
+            one_flag(&pool, &table("authenticated")).await,
+            "so are tables"
+        );
+        assert!(one_flag(&pool, &table("anon")).await);
 
         push(&pool, &schema(vec![task(json!({}))], vec![]))
             .await
             .unwrap();
         assert!(may_execute(&pool, "authenticated", "public.dblink_exec(text, text)").await);
-        assert!(one_flag(&pool, &server("authenticated")).await);
-        assert!(one_flag(&pool, &server("p3_group")).await);
-        assert!(one_flag(&pool, &table("authenticated")).await);
-        assert!(one_flag(&pool, &table("anon")).await);
 
         exec(
             &pool,
             "REVOKE ALL ON FUNCTION public.dblink_exec(text, text) FROM p3_group;
-             REVOKE USAGE ON FOREIGN SERVER odd_server FROM p3_group;
              REVOKE p3_group FROM authenticated;
              DROP ROLE p3_group",
         )
         .await
         .unwrap();
+    })
+    .await;
+}
+
+/// A build that also hid foreign servers and tables left rows saying so; the next push gives them
+/// back and forgets them.
+#[tokio::test]
+async fn foreign_servers_and_tables_an_earlier_build_hid_come_back_on_the_next_push() {
+    common::with_integration_pool(|pool| async move {
+        declare_foreign_table(&pool).await;
+        exec(
+            &pool,
+            "CREATE SCHEMA IF NOT EXISTS _supatype;
+             CREATE TABLE IF NOT EXISTS _supatype.remote_call_revokes (
+               function text NOT NULL, grantee text NOT NULL, PRIMARY KEY (function, grantee));
+             INSERT INTO _supatype.remote_call_revokes VALUES
+               ('server:odd_server', 'authenticated'),
+               ('table:public.odd_rows', 'anon'),
+               ('table:public.odd_rows', 'authenticated');",
+        )
+        .await
+        .unwrap();
+        let server = "SELECT has_server_privilege('authenticated', 'odd_server', 'USAGE')";
+        let table = |role: &str| {
+            format!("SELECT has_table_privilege('{role}', 'public.odd_rows', 'SELECT')")
+        };
+        assert!(!one_flag(&pool, server).await);
+        assert!(!one_flag(&pool, &table("anon")).await);
+
+        push(&pool, &with_tool(READS_TITLES)).await.unwrap();
+        assert!(one_flag(&pool, server).await, "the server is usable again");
+        assert!(one_flag(&pool, &table("anon")).await);
+        assert!(one_flag(&pool, &table("authenticated")).await);
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM _supatype.remote_call_revokes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 0, "and the record forgot them");
     })
     .await;
 }

@@ -3,11 +3,10 @@
 //!
 //! The push's dependency check (`mcp_check`) cannot see a remote call made through dynamic SQL
 //! inside a `STABLE` function a tool calls, and a read-only transaction covers only this database.
-//! So while any SQL tool exists the engine takes away from the signed-in roles:
-//!
-//! - `EXECUTE` on the functions of `dblink`, `http` (pgsql-http) and `wrappers`, and on the
-//!   `postgres_fdw` handler and validator;
-//! - `USAGE` on every foreign server, and `SELECT` on every foreign table.
+//! So while any SQL tool exists the engine takes `EXECUTE` away from the signed-in roles on the
+//! functions of `dblink`, `http` (pgsql-http) and `wrappers`, and on the `postgres_fdw` handler and
+//! validator. Foreign servers and tables are left alone: projects serve them through the data API,
+//! and a tool that reads one is refused by the push check instead.
 //!
 //! "The signed-in roles" are `anon`, `authenticated` and `PUBLIC` (Postgres grants `EXECUTE` to it
 //! by default, so a revoke from the two roles alone would leave the call open), and any group role
@@ -35,8 +34,10 @@ const RECORD: &str = "_supatype.remote_call_revokes";
 /// The record's own grantee for a grant to `service_role` the engine added.
 const SERVICE_GRANT: &str = "+service_role";
 
-/// What an earlier engine hid that is no longer hidden: `net.*`, given back on the next push.
-const RETIRED: &str = "function LIKE 'net.%'";
+/// What an earlier build hid that is no longer hidden (`net.*`, foreign servers and foreign
+/// tables), given back on the next push.
+const RETIRED: &str =
+    "function LIKE 'net.%' OR function LIKE 'server:%' OR function LIKE 'table:%'";
 
 /// Revokes while `has_tools`, restores when there are none and something was revoked.
 pub async fn reassert(conn: &mut PgConnection, has_tools: bool) -> Result<()> {
@@ -88,8 +89,6 @@ pub fn revoke_sql() -> String {
            function text NOT NULL, grantee text NOT NULL, PRIMARY KEY (function, grantee));"
     );
     let functions = signed_in("g.grantee", "p.proowner");
-    let servers = signed_in("g.grantee", "s.srvowner");
-    let tables = signed_in("g.grantee", "c.relowner");
     let service = quote_literal(SERVICE_GRANT);
     let body = format!(
         "
@@ -122,25 +121,6 @@ BEGIN
       INSERT INTO {RECORD} (function, grantee) VALUES (r.obj, {service})
         ON CONFLICT DO NOTHING;
     END IF;
-  END LOOP;
-  FOR r IN
-    SELECT 'server:' || s.srvname AS obj, s.srvname::text AS name, {GRANTEE_NAME} AS grantee
-      FROM pg_foreign_server s
-      JOIN LATERAL aclexplode(s.srvacl) g ON true
-     WHERE g.privilege_type = 'USAGE' AND {servers}
-  LOOP
-    INSERT INTO {RECORD} (function, grantee) VALUES (r.obj, r.grantee) ON CONFLICT DO NOTHING;
-    EXECUTE format('REVOKE USAGE ON FOREIGN SERVER %I FROM %s', r.name, {GRANTEE_SQL});
-  END LOOP;
-  FOR r IN
-    SELECT 'table:' || format('%I.%I', n.nspname, c.relname) AS obj, {GRANTEE_NAME} AS grantee
-      FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN LATERAL aclexplode(c.relacl) g ON true
-     WHERE c.relkind = 'f' AND g.privilege_type = 'SELECT' AND {tables}
-  LOOP
-    INSERT INTO {RECORD} (function, grantee) VALUES (r.obj, r.grantee) ON CONFLICT DO NOTHING;
-    EXECUTE format('REVOKE SELECT ON TABLE %s FROM %s', substr(r.obj, 7), {GRANTEE_SQL});
   END LOOP;
 END;
 "
