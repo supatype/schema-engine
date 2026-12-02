@@ -371,6 +371,17 @@ async fn extension(pool: &PgPool, name: &str) -> bool {
     }
 }
 
+/// An extension the image may not ship: skipped when it cannot be created, forced run or not.
+async fn optional_extension(pool: &PgPool, name: &str) -> bool {
+    match exec(pool, &format!("CREATE EXTENSION IF NOT EXISTS {name}")).await {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("SKIP {name} (not in this image): {e}");
+            false
+        }
+    }
+}
+
 /// 1.5: `pg_net` leaves the database.
 #[tokio::test]
 async fn a_body_calling_pg_net_is_refused() {
@@ -1188,11 +1199,12 @@ async fn a_body_reading_any_foreign_table_is_refused() {
     .await;
 }
 
-/// M2: pgsql-http's functions are refused whatever their volatility.
+/// M2: pgsql-http's functions are refused whatever their volatility. The supatype/postgres image
+/// does not ship `http`, so this runs only against an image that does, even in a forced CI run.
 #[tokio::test]
 async fn a_body_calling_pgsql_http_is_refused() {
     common::with_integration_pool(|pool| async move {
-        if !extension(&pool, "http").await {
+        if !optional_extension(&pool, "http").await {
             return;
         }
         let e = refused(
