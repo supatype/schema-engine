@@ -501,6 +501,36 @@ fn search_path_section() -> Vec<String> {
 }
 
 /// The reconcile's statements under their own heading, or nothing when it has none.
+/// What a rollback does about the functions that reach outside the database, which a push hides
+/// while a project has SQL tools (`remote_calls`): undoing the push that removed a tool puts the
+/// tool back, so they are hidden again; undoing the push that added one takes the tool away, so
+/// they are put back when it was the last.
+fn remote_call_lines(reconcile: &[reconcile::Action]) -> Vec<String> {
+    let tool = |a: &&reconcile::Action| {
+        let key = a.key();
+        key.kind == ObjectKind::Function && key.schema == super::mcp_tools::SCHEMA
+    };
+    let tools: Vec<&reconcile::Action> = reconcile.iter().filter(tool).collect();
+    let removed = tools
+        .iter()
+        .any(|a| matches!(a, reconcile::Action::Drop { .. }));
+    let added = tools
+        .iter()
+        .any(|a| a.is_change() && !a.addition_sql().is_empty());
+    let sql = if removed {
+        crate::remote_calls::revoke_sql()
+    } else if added {
+        crate::remote_calls::restore_sql(true)
+    } else {
+        return Vec::new();
+    };
+    let mut lines =
+        vec!["-- Calls that reach outside the database, as the tools leave them".to_string()];
+    lines.push(sql);
+    lines.push(String::new());
+    lines
+}
+
 fn reconciled_section(statements: Vec<String>) -> Vec<String> {
     if statements.is_empty() {
         return Vec::new();
@@ -676,6 +706,7 @@ impl Migration {
                 .filter_map(|a| a.undo_removal())
                 .collect(),
         ));
+        down.extend(remote_call_lines(reconcile));
 
         let storage = if ast.storage_buckets.is_empty() {
             String::new()

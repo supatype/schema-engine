@@ -969,6 +969,19 @@ fn the_engine_says_it_has_sql_tools() {
 
 // --- D5: remote calls hidden while a project has SQL tools --------------------------------------
 
+/// The privileges on a function, with the default (a null `proacl`) written out: Postgres stores
+/// a grant that restores the default as the default spelled out, which is the same privileges.
+async fn acl_of(pool: &PgPool, function: &str) -> Option<String> {
+    sqlx::query_scalar(&format!(
+        "SELECT (SELECT string_agg(e::text, ',' ORDER BY e::text)
+                  FROM unnest(COALESCE(proacl, acldefault('f', proowner))) e) FROM pg_proc
+          WHERE proname = '{function}'"
+    ))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn may_execute(pool: &PgPool, role: &str, function: &str) -> bool {
     one_flag(
         pool,
@@ -996,6 +1009,7 @@ async fn remote_calls_are_revoked_while_a_tool_exists_and_restored_after() {
         .await
         .unwrap();
         let exec_fn = "public.dblink_exec(text, text)";
+        let acl_before = acl_of(&pool, "dblink_exec").await;
         for role in ["anon", "authenticated"] {
             assert!(may_execute(&pool, role, exec_fn).await, "{role} holds it by default");
         }
@@ -1005,6 +1019,22 @@ async fn remote_calls_are_revoked_while_a_tool_exists_and_restored_after() {
             assert!(!may_execute(&pool, role, exec_fn).await, "{role} lost dblink_exec");
             assert!(!may_execute(&pool, role, "public.dblink(text, text)").await);
         }
+        assert!(
+            may_execute(&pool, "service_role", exec_fn).await,
+            "service_role keeps it, by name"
+        );
+        assert!(may_execute(&pool, "supatype_admin", exec_fn).await, "so does the owner");
+        let reached = call_as(
+            &pool,
+            "service_role",
+            "SELECT to_jsonb(dblink_exec('host=nowhere', 'select 1'))",
+        )
+        .await
+        .expect_err("nothing listens there");
+        assert!(
+            !reached.to_string().contains("permission denied"),
+            "service_role was let in and failed on the connection: {reached}"
+        );
         if net {
             assert!(!may_execute(&pool, "authenticated", "net.http_get(text, jsonb, jsonb, integer)").await);
         }
@@ -1023,9 +1053,68 @@ async fn remote_calls_are_revoked_while_a_tool_exists_and_restored_after() {
         for role in ["anon", "authenticated"] {
             assert!(may_execute(&pool, role, exec_fn).await, "{role} got dblink_exec back");
         }
+        assert_eq!(
+            acl_of(&pool, "dblink_exec").await,
+            acl_before,
+            "the privileges are as they were"
+        );
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM _supatype.remote_call_revokes",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "nothing is left on record");
         if net {
             assert!(may_execute(&pool, "authenticated", "net.http_get(text, jsonb, jsonb, integer)").await);
         }
+    })
+    .await;
+}
+
+/// A rollback undoes the revoke with the push that added the first tool, and does it again when it
+/// undoes the push that removed the last.
+#[tokio::test]
+async fn rolling_back_the_first_tool_gives_remote_calls_back_and_the_last_hides_them_again() {
+    common::with_integration_pool(|pool| async move {
+        if !extension(&pool, "dblink").await {
+            return;
+        }
+        let exec_fn = "public.dblink_exec(text, text)";
+        let acl_before = acl_of(&pool, "dblink_exec").await;
+        push(&pool, &schema(vec![task(json!({}))], vec![]))
+            .await
+            .unwrap();
+        push(&pool, &with_tool(READS_TITLES)).await.unwrap();
+        assert!(!may_execute(&pool, "authenticated", exec_fn).await);
+
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .unwrap();
+        assert!(function_names(&pool).await.is_empty());
+        for role in ["anon", "authenticated", "service_role"] {
+            assert!(
+                may_execute(&pool, role, exec_fn).await,
+                "{role} has it back"
+            );
+        }
+        assert_eq!(acl_of(&pool, "dblink_exec").await, acl_before);
+
+        // Add the tool again, remove it (restored), then undo the removal: hidden again.
+        push(&pool, &with_tool(READS_TITLES)).await.unwrap();
+        push(&pool, &schema(vec![task(json!({}))], vec![]))
+            .await
+            .unwrap();
+        assert!(may_execute(&pool, "authenticated", exec_fn).await);
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .unwrap();
+        assert_eq!(function_names(&pool).await, ["t()"]);
+        assert!(
+            !may_execute(&pool, "authenticated", exec_fn).await,
+            "hidden again"
+        );
+        assert!(may_execute(&pool, "service_role", exec_fn).await);
     })
     .await;
 }
