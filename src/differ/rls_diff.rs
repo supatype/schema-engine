@@ -259,6 +259,7 @@ pub(crate) fn intersect_rule(a: Option<&AccessRule>, b: Option<&AccessRule>) -> 
             | AccessRule::Matches { .. }
             | AccessRule::In { .. }
             | AccessRule::Exists { .. }
+            | AccessRule::MemberOf { .. }
             | AccessRule::Event { .. }
             | AccessRule::Payload { .. },
             _,
@@ -274,6 +275,7 @@ pub(crate) fn intersect_rule(a: Option<&AccessRule>, b: Option<&AccessRule>) -> 
             | AccessRule::Matches { .. }
             | AccessRule::In { .. }
             | AccessRule::Exists { .. }
+            | AccessRule::MemberOf { .. }
             | AccessRule::Event { .. }
             | AccessRule::Payload { .. },
         ) => None,
