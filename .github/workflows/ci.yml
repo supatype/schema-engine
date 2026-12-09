@@ -241,6 +241,7 @@ jobs:
             --test slug_trigger_tests \
             --test schema_isolation_tests \
             --test studio_members_tests \
+            --test remove_user_studio_membership_tests \
             --test dollar_tag_tests \
             --test owner_rows_filter_tests \
             --test studio_identity_links_tests \
