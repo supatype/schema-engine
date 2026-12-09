@@ -653,7 +653,7 @@ DECLARE
 BEGIN
   FOR stray IN SELECT polname, polcmd, polpermissive FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass LOOP
     IF stray.polname <> 'counted_models_reachable' OR stray.polcmd <> 'r' OR NOT stray.polpermissive THEN
-      EXECUTE format('DROP POLICY %I ON "_supatype"."counted_models"', stray.polname);
+      EXECUTE format('DROP POLICY %I ON %s', stray.polname, '"_supatype"."counted_models"'::regclass);
     END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass AND polname = 'counted_models_reachable') THEN

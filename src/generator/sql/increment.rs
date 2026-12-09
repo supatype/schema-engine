@@ -313,7 +313,7 @@ fn policy_block(table: &str) -> String {
          FOR stray IN SELECT polname, polcmd, polpermissive FROM pg_catalog.pg_policy \
          WHERE polrelid = {rel}::regclass LOOP\n    \
          IF stray.polname <> {name_lit} OR stray.polcmd <> 'r' OR NOT stray.polpermissive THEN\n      \
-         EXECUTE format('DROP POLICY %I ON {table}', stray.polname);\n    \
+         EXECUTE format('DROP POLICY %I ON %s', stray.polname, {rel}::regclass);\n    \
          END IF;\n  END LOOP;\n  \
          IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = {rel}::regclass \
          AND polname = {name_lit}) THEN\n    ALTER POLICY {name} ON {table} TO {CALLERS} USING ({using});\n  \
@@ -419,7 +419,7 @@ fn function_column_checks() -> String {
                 HINT = 'Name a number column of the model, other than its primary key.';
       END IF;
       -- The type is spliced into the statement below, so it must be one the engine writes.
-      IF kind !~ '{kind_pattern}' THEN
+      IF kind !~ {kind_pattern} THEN
         RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind
           USING ERRCODE = 'XX000';
       END IF;
@@ -441,7 +441,7 @@ fn function_column_checks() -> String {
     END LOOP;
 
 "#,
-        kind_pattern = kind_pattern(),
+        kind_pattern = quote_literal(&kind_pattern()),
     )
 }
 
