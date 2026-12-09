@@ -312,6 +312,14 @@ async fn create_record_makes_the_row_and_its_first_draft_for_a_composite_model()
         assert_eq!(created["status"], "draft");
         let live = count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9").await;
         assert_eq!(live, 1);
+        let saved = count(
+            db,
+            "SELECT count(*) FROM public.memberships_versions \
+             WHERE record_org = 'zeta' AND record_seat = 9 AND version = 1 AND status = 'draft' \
+             AND data ->> 'role' = 'Founder'",
+        )
+        .await;
+        assert_eq!(saved, 1, "the first draft holds the data the record was created with");
 
         let many = rpc(db, r#"supatype.create_records('memberships', '[{"org": "zeta", "seat": 10}, {"org": "zeta", "seat": 11}]')"#)
             .await
