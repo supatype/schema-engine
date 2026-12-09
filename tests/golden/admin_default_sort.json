@@ -240,5 +240,19 @@
       "field": "label",
       "direction": "asc"
     }
+  },
+  "versioned_composite": {
+    "memberships": {
+      "field": "created_at",
+      "direction": "desc"
+    },
+    "bookings": {
+      "field": "note",
+      "direction": "asc"
+    },
+    "posts": {
+      "field": "title",
+      "direction": "asc"
+    }
   }
 }
