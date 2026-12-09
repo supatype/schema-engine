@@ -6,6 +6,7 @@ pub mod column_names;
 pub mod mcp_tools;
 pub mod normaliser;
 pub mod owner_rules;
+pub mod relation_columns;
 pub mod resolver;
 pub mod table_names;
 pub mod v2;
@@ -20,5 +21,7 @@ pub fn parse(input: &str) -> Result<SchemaAst> {
     let raw = v2::deserialize_schema(&value)?;
     let validated = validator::validate(raw)?;
     let resolved = resolver::resolve(validated)?;
-    table_names::keep_as_postgres_does(normaliser::normalise(resolved))
+    let keyed = normaliser::give_every_model_a_key(resolved);
+    let linked = relation_columns::resolve(keyed)?;
+    table_names::keep_as_postgres_does(normaliser::keep_names_and_defaults(linked))
 }

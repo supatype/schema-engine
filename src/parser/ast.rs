@@ -592,9 +592,26 @@ pub struct RelationFieldAst {
     pub read_only: bool,
     #[serde(default)]
     pub annotations: FieldAnnotations,
+    /// Every link column, in the target's key order. Filled by the parser, and only when the
+    /// target's primary key has more than one field; empty otherwise (see `foreign_key`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<String>,
+    /// The target's key columns the link columns hold, same order as `foreign_keys`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_columns: Vec<String>,
+    /// The members of `foreign_keys` another field of this model declares, which this relation
+    /// reuses rather than creates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_columns: Vec<String>,
 }
 
 impl RelationFieldAst {
+    /// True when the target has a composite key, so the link is `foreign_keys` and not
+    /// `foreign_key`.
+    pub fn is_composite(&self) -> bool {
+        !self.foreign_keys.is_empty()
+    }
+
     /// True when this side holds the key: `belongsTo` keeps the foreign key on this model and
     /// `manyToMany` owns the junction. `hasMany` and `hasOne` keep it on the other model.
     pub fn is_owning(&self) -> bool {
@@ -1318,6 +1335,13 @@ pub struct JunctionTableAst {
     pub model_b: String,
     pub fk_a: String,
     pub fk_b: String,
+    /// The junction columns that hold model A's key, in its key order. Filled only when model A
+    /// has a composite key; empty means the one column `fk_a`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys_a: Vec<String>,
+    /// As `keys_a`, for model B.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys_b: Vec<String>,
     /// The models whose own `ManyToMany` field names this junction, in schema order. One entry
     /// means that model owns the link (only its update right writes it); both means either end's
     /// update right does. Empty, as in an AST built without the resolver, is treated as both.

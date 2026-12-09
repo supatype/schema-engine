@@ -1,4 +1,3 @@
-use super::accessors::db_foreign_key;
 use super::ast::{AccessRule, FieldAst, LiteralValue, MembershipSource, Operand, SchemaAst};
 use anyhow::{bail, Result};
 use std::collections::HashSet;
@@ -124,15 +123,78 @@ pub fn relation_fk_columns(model: &super::ast::ModelAst) -> HashSet<String> {
     for (field_name, field) in &model.fields {
         if let FieldAst::Relation(rel) = field {
             if rel.is_owning() {
-                cols.insert(
-                    db_foreign_key(field, field_name).unwrap_or_else(|| {
-                        super::accessors::default_foreign_key_column(field_name)
-                    }),
+                cols.extend(
+                    super::accessors::relation_columns(field_name, rel)
+                        .into_iter()
+                        .map(|(column, _)| column),
                 );
             }
         }
     }
     cols
+}
+
+/// V9 and V10, over a schema whose composite relations are resolved.
+pub fn validate_relation_columns(ast: &SchemaAst) -> Result<()> {
+    for model in &ast.models {
+        for (name, field) in &model.fields {
+            let FieldAst::Relation(rel) = field else {
+                continue;
+            };
+            if !rel.is_composite() {
+                continue;
+            }
+            refuse_name_that_is_a_column(model, name)?;
+            refuse_owner_through(model, name, &rel.target)?;
+        }
+    }
+    Ok(())
+}
+
+/// V10: a relation that links through several columns has no column of its own, so its name must
+/// not be one.
+fn refuse_name_that_is_a_column(model: &super::ast::ModelAst, name: &str) -> Result<()> {
+    let taken = model.fields.iter().any(|(other, field)| {
+        super::accessors::column_names_for(other, field)
+            .iter()
+            .any(|column| column == name)
+    });
+    if taken {
+        bail!(
+            "Model '{}': relation '{name}' links through several columns, so its name cannot also \
+             be a column of the model. Rename the field or the column.",
+            model.name
+        );
+    }
+    Ok(())
+}
+
+/// V9: `Owner<"relation">` reads ownership through one column of the target.
+fn refuse_owner_through(model: &super::ast::ModelAst, name: &str, target: &str) -> Result<()> {
+    let mut owners = Vec::new();
+    for (_, rule) in model_access_rules(model) {
+        owners_in(rule, &mut owners);
+    }
+    if owners.iter().any(|owner| owner == name) {
+        bail!(
+            "Model '{}': Owner<\"{name}\"> reads ownership through a relation to {target}, which \
+             has a composite key. That is not supported yet: name the owner column directly.",
+            model.name
+        );
+    }
+    Ok(())
+}
+
+/// Every field an `Owner` in `rule` names, looking inside `any`, `all` and `not`.
+fn owners_in(rule: &AccessRule, out: &mut Vec<String>) {
+    match rule {
+        AccessRule::Owner { field } => out.push(field.clone()),
+        AccessRule::Any { rules } | AccessRule::All { rules } => {
+            rules.iter().for_each(|inner| owners_in(inner, out))
+        }
+        AccessRule::Not { rule } => owners_in(rule, out),
+        _ => {}
+    }
 }
 
 /// Every rule attached to a model, so a check runs once against all of them rather than

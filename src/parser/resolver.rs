@@ -1,3 +1,4 @@
+use super::accessors::primary_key_columns;
 use super::ast::{
     FieldAst, JunctionTableAst, ModelAst, RelationCardinality, RelationFieldAst, SchemaAst,
     StorageBucketAst,
@@ -93,7 +94,7 @@ fn resolve_junction_tables(ast: &mut SchemaAst) {
     for model in &ast.models {
         for rel in many_to_many(model) {
             let junction = match &rel.through {
-                Some(name) => declared_junction(name, &model.name, &rel.target),
+                Some(name) => declared_junction(ast, name, &model.name, &rel.target),
                 None => derived_junction(ast, &model.name, &rel.target),
             };
             found.push((junction, model.name.clone()));
@@ -128,15 +129,39 @@ fn many_to_many(model: &ModelAst) -> impl Iterator<Item = &RelationFieldAst> {
     })
 }
 
-fn declared_junction(name: &str, model_a: &str, model_b: &str) -> JunctionTableAst {
+fn declared_junction(
+    ast: &SchemaAst,
+    name: &str,
+    model_a: &str,
+    model_b: &str,
+) -> JunctionTableAst {
     JunctionTableAst {
         name: name.to_string(),
         model_a: model_a.to_string(),
         model_b: model_b.to_string(),
         fk_a: format!("{}_id", to_snake_case(model_a)),
         fk_b: format!("{}_id", to_snake_case(model_b)),
+        keys_a: composite_side_keys(ast, model_a),
+        keys_b: composite_side_keys(ast, model_b),
         declared_by: Vec::new(),
     }
+}
+
+/// The junction columns that hold a composite-keyed model's key, `<model>_<key column>` for each
+/// key column in the model's key order. Empty for a model with a one-field key (or none found), so
+/// that side keeps its one `<model>_id` column.
+fn composite_side_keys(ast: &SchemaAst, model: &str) -> Vec<String> {
+    let Some(found) = ast.models.iter().find(|m| m.name == model) else {
+        return Vec::new();
+    };
+    let key = primary_key_columns(found);
+    if key.len() < 2 {
+        return Vec::new();
+    }
+    let prefix = to_snake_case(model);
+    key.iter()
+        .map(|column| format!("{prefix}_{column}"))
+        .collect()
 }
 
 /// The junction between two models named by their tables, sorted: `post_tag` from either side.
@@ -147,7 +172,7 @@ fn derived_junction(ast: &SchemaAst, model: &str, target: &str) -> JunctionTable
     ];
     ends.sort();
     let name = format!("{}_{}", ends[0].0, ends[1].0);
-    declared_junction(&name, ends[0].1, ends[1].1)
+    declared_junction(ast, &name, ends[0].1, ends[1].1)
 }
 
 /// The table a model is stored in: its declared name, else the one the normaliser will give it.

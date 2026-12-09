@@ -579,6 +579,9 @@ fn deserialize_field(value: &Value) -> Result<FieldAst> {
                 required,
                 read_only,
                 annotations,
+                foreign_keys: Vec::new(),
+                referenced_columns: Vec::new(),
+                shared_columns: Vec::new(),
             }))
         }
         "custom" => Ok(FieldAst::Custom(custom_from_v2(
