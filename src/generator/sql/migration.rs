@@ -237,6 +237,20 @@ fn render_forward_preamble(diff: &DiffOutput) -> Vec<String> {
     lines
 }
 
+/// The `auth` helpers `MemberOf` reads a members table through, after the tables exist (a `LANGUAGE
+/// sql` body is checked when it is created) and before the `can_*` functions whose bodies call them.
+fn render_membership_lines(ast: &SchemaAst, schema: &str) -> Vec<String> {
+    let sql = crate::generator::sql::membership::generate(ast, schema);
+    if sql.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![
+        "-- Membership helpers (MemberOf)".into(),
+        sql.trim().into(),
+        String::new(),
+    ]
+}
+
 /// `can_*` affordance functions, appended after the tables they read exist.
 ///
 /// Emitted at the end rather than in the preamble: each takes its table's composite
@@ -318,7 +332,8 @@ fn render_reasserted_lines(
     settled: &Settled,
 ) -> Vec<String> {
     // `can_*` functions live in the managed schema and read the table, they do not change it.
-    let mut lines = render_can_function_lines(ast, schema);
+    let mut lines = render_membership_lines(ast, schema);
+    lines.extend(render_can_function_lines(ast, schema));
     lines.extend(render_realtime_lines(ast, schema));
 
     // One tier or the other, never both. Labels *and* views would give every deployment the views'
@@ -490,6 +505,7 @@ fn render_forward_core(f: &Forward<'_>, after: &mut AfterCommit) -> Result<Vec<S
     // Last, because it reads the snapshot tables the operations above create and the model tables
     // they reference. Errors rather than warns when the push failed to state who may see a draft.
     lines.extend(render_versions_lines(ast, schema, settled)?);
+    lines.extend(render_increment_lines(diff, ast, schema, settled));
     lines.extend(render_owner_reach_lines(diff, schema));
     Ok(lines)
 }
@@ -924,6 +940,25 @@ fn render_versions_lines(ast: &SchemaAst, schema: &str, settled: &Settled) -> Re
         sql.trim_end().into(),
         String::new(),
     ])
+}
+
+/// The registry and function behind `supatype.increment`, which every project has, whether or not
+/// it has a versioned model.
+fn render_increment_lines(
+    diff: &DiffOutput,
+    ast: &SchemaAst,
+    schema: &str,
+    settled: &Settled,
+) -> Vec<String> {
+    let sql = settled.leave_out(
+        &crate::generator::sql::increment::render_increment_layer(ast, schema, diff.field_masking),
+        schema,
+    );
+    vec![
+        "-- Adding to a number in one step".into(),
+        sql.trim_end().into(),
+        String::new(),
+    ]
 }
 
 fn op_description(op: &Operation) -> String {

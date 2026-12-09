@@ -212,6 +212,10 @@ pub fn reads_table(ast: &SchemaAst, model: &ModelAst, rule: &AccessRule) -> bool
             matches!(source, MembershipSource::Rows { .. })
         }
         AccessRule::Owner { field } => owner_join(ast, model, field).is_some(),
+        // The lookup reads the members table as its owner, which no policy applies to, but a
+        // rule that reads one is asked under the setting all the same: it costs nothing, and a
+        // Studio policy must never widen who counts as a member.
+        AccessRule::MemberOf { .. } => true,
         _ => false,
     }
 }

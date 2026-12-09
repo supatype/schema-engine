@@ -32,6 +32,7 @@ use crate::differ::{
     rls_diff::expected_policies, table_diff::versions_record_id, Operation, Risk,
 };
 use crate::generator::sql::composite_links;
+use crate::generator::sql::membership as membership_sql;
 use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
@@ -66,6 +67,7 @@ use crate::parser::accessors::{
     versions_of, versions_table_name, JunctionSide,
 };
 use crate::parser::ast::{AccessAst, FieldAst, IndexAst, ModelAst, RelationCardinality, SchemaAst};
+use crate::parser::membership::{Members, CHECK_FUNCTION_PREFIX, GROUPS_FUNCTION_PREFIX};
 use crate::parser::resolver::resolve_system_ref;
 use crate::sql_quote::{do_block, quote_ident, quote_literal, quote_qualified};
 
@@ -303,7 +305,8 @@ pub fn never_removed(kind: ObjectKind) -> bool {
 /// field masking labels, the tier 2 views and every caller asking "may I" run, and the claim
 /// readers in the engine's helper schema that every generated rule reads the caller through
 /// (F15 (f)), and the tier 2 set helpers (`rule_set_*`) a field rule reads another table
-/// through. A hand edit to `can_read_note__secret` is as much a change to who may read a column
+/// through, and the `auth` helpers `MemberOf` reads a members table through. A hand edit to
+/// `can_read_note__secret` is as much a change to who may read a column
 /// as an edit to its label. Any other function's callers are security relevant too when they
 /// change (`ledger::reconcile`, F14), though its body is not. A table's replica identity is not:
 /// it decides what the WAL carries, not who may read it.
@@ -319,7 +322,9 @@ pub fn security_relevant(key: &ObjectKey) -> bool {
             key.schema == crate::generator::sql::mcp_tools::SCHEMA
                 || key.name.starts_with("can_")
                 || (key.schema == crate::generator::sql::auth_functions::CLAIMS_SCHEMA
-                    && key.name.starts_with("jwt_"))
+                    && (key.name.starts_with("jwt_")
+                        || key.name.starts_with(GROUPS_FUNCTION_PREFIX)
+                        || key.name.starts_with(CHECK_FUNCTION_PREFIX)))
                 || (key.schema == crate::generator::sql::field_rules::RULE_SCHEMA
                     && key.name.starts_with("rule_set_"))
         }
@@ -388,6 +393,8 @@ pub fn desired_objects_for(
         }
     }
     b.versions_layer()?;
+    b.increment_layer();
+    b.membership_functions();
     b.affordance_functions();
     b.api_views();
     b.mcp_tools()?;
@@ -863,7 +870,23 @@ impl<'a> Builder<'a> {
                 vec![self.table_key(table)],
             );
         }
+        self.membership_index(model);
         Ok(())
+    }
+
+    /// The index on a members table that `MemberOf`'s lookups read through, wanted for as long as
+    /// the model declares `membership`, whether or not a rule uses it yet. The two functions it
+    /// serves are [`Self::membership_functions`].
+    fn membership_index(&mut self, model: &ModelAst) {
+        let Some(membership) = model.options.membership.as_ref() else {
+            return;
+        };
+        let members = Members { model, membership };
+        let table = members.table();
+        let columns = members.lookup_index_columns();
+        let name = membership_index_name(table, &columns);
+        let create = membership_index_create_sql(self.schema, table, &columns);
+        self.index(table, &name, &columns, "btree", false, create);
     }
 
     // --- policies -----------------------------------------------------------------------------
@@ -876,9 +899,10 @@ impl<'a> Builder<'a> {
         for (suffix, rule) in expected_policies(access) {
             if let Some(rule) = rule {
                 for (target_table, column) in membership_index_targets(rule) {
-                    let name = membership_index_name(&target_table, &column);
-                    let create = membership_index_create_sql(self.schema, &target_table, &column);
-                    self.index(&target_table, &name, &[column], "btree", false, create);
+                    let columns = [column];
+                    let name = membership_index_name(&target_table, &columns);
+                    let create = membership_index_create_sql(self.schema, &target_table, &columns);
+                    self.index(&target_table, &name, &columns, "btree", false, create);
                 }
             }
             suffixes.push(suffix);
@@ -926,6 +950,27 @@ impl<'a> Builder<'a> {
         let sql = crate::generator::sql::versions::render_versions_layer(self.ast, self.schema)?;
         self.attributed_script(&sql);
         Ok(())
+    }
+
+    /// The registry and function behind `supatype.increment`, which every project has. Under
+    /// tier 2 masking the registry names the `api` view to write through, so the tier is known
+    /// here as it is for the views.
+    fn increment_layer(&mut self) {
+        let tier = if self.field_views.is_empty() {
+            crate::differ::FieldMaskingTier::None
+        } else {
+            crate::differ::FieldMaskingTier::Views
+        };
+        let sql =
+            crate::generator::sql::increment::render_increment_layer(self.ast, self.schema, tier);
+        self.attributed_script(&sql);
+    }
+
+    /// The `auth` helpers `MemberOf` reads a members table through, two per model that declares
+    /// `membership`. Owned so removing the declaration drops them.
+    fn membership_functions(&mut self) {
+        let sql = membership_sql::generate(self.ast, self.schema);
+        self.attributed_script(&sql);
     }
 
     /// The `can_*` affordance functions (Phase 4.4), one per model and verb, each taking its

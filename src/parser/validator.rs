@@ -38,6 +38,7 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
     }
 
     validate_bucket_rules(&ast)?;
+    super::membership::validate(&ast)?;
 
     // Over the whole schema at once: an `Owner` inside a membership filter is checked against
     // the model that filter reads, not the one the rule is attached to.
@@ -203,7 +204,7 @@ fn owners_in(rule: &AccessRule, out: &mut Vec<String>) {
 /// `update_check` and the per-field rules are included deliberately: they are the two
 /// that a walker written from memory forgets, and a rule that skips validation still
 /// reaches Postgres.
-fn model_access_rules(model: &super::ast::ModelAst) -> Vec<(&'static str, &AccessRule)> {
+pub(super) fn model_access_rules(model: &super::ast::ModelAst) -> Vec<(&'static str, &AccessRule)> {
     let access = &model.annotations.platform.access;
     let mut rules: Vec<(&'static str, &AccessRule)> = Vec::new();
     for (clause, rule) in [
@@ -283,6 +284,10 @@ pub(crate) fn bucket_refusal(rule: &AccessRule) -> Option<String> {
         AccessRule::Exists { .. } => {
             Some("`Exists<...>` reads a set, which a bucket rule cannot".to_string())
         }
+        AccessRule::MemberOf { column, .. } => Some(format!(
+            "`MemberOf<\"{column}\">` tests a column and reads a members table, and objects have \
+             neither"
+        )),
         AccessRule::Compare { left, right, .. } => bucket_operand_refusal(left)
             .or_else(|| bucket_operand_refusal(right))
             .or_else(|| folder_pairing_refusal(left, right)),

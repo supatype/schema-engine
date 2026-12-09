@@ -195,6 +195,9 @@ fn validate_rule(
     match rule {
         AccessRule::Owner { .. } => fail("uses `Owner`, and a channel has no row to own".into()),
         AccessRule::Matches { .. } => fail("uses `Matches`, which is for constraints".into()),
+        AccessRule::MemberOf { .. } => fail(
+            "uses `MemberOf`, which tests a column of a model's row, and a channel has none".into(),
+        ),
         AccessRule::Any { rules } | AccessRule::All { rules } => rules
             .iter()
             .try_for_each(|r| validate_rule(channel, op, r, params)),

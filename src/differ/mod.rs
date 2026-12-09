@@ -63,6 +63,21 @@ pub struct DiffOutput {
     pub realtime_mode: Option<channel_diff::ModeChange>,
 }
 
+/// Which mechanism enforces `ast`'s field rules on a database with these `extensions`: nothing when
+/// no column has a rule, the extension where it is installed, and the generated views where it is not.
+pub fn masking_tier(ast: &SchemaAst, extensions: &[String]) -> FieldMaskingTier {
+    if !crate::generator::sql::field_views::has_field_rules(ast) {
+        FieldMaskingTier::None
+    } else if extensions
+        .iter()
+        .any(|e| e == crate::generator::sql::rls::MASK_EXTENSION)
+    {
+        FieldMaskingTier::Extension
+    } else {
+        FieldMaskingTier::Views
+    }
+}
+
 /// How a database enforces per-column rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -293,17 +308,7 @@ pub fn diff_with_previous(
 
     // Which mechanism will enforce the field rules here. `Views` is not a preference: it is what is
     // left when the extension is absent, and the alternative was refusing the push outright.
-    let field_masking = if !crate::generator::sql::field_views::has_field_rules(ast) {
-        FieldMaskingTier::None
-    } else if db
-        .extensions
-        .iter()
-        .any(|e| e == crate::generator::sql::rls::MASK_EXTENSION)
-    {
-        FieldMaskingTier::Extension
-    } else {
-        FieldMaskingTier::Views
-    };
+    let field_masking = masking_tier(ast, &db.extensions);
     let field_view_plan = match field_masking {
         FieldMaskingTier::Views => {
             use crate::generator::sql::field_views::{after_operations, field_view_plan};

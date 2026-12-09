@@ -5,6 +5,15 @@ one-line entries say. Newest first.
 
 ## Unreleased
 
+### Every project gets `supatype.increment`
+
+The next push to an existing project makes `supatype.increment(model_table, record_id, deltas,
+returning)` and its registry `_supatype.counted_models`, whether or not the project has a versioned
+model. It adds to number columns in one statement, as the caller, so the table's own policies,
+column privileges and field write rules decide. `anon`, `authenticated` and `service_role` may call
+it; `PUBLIC` may not. A project with a column a field read rule hides from a role gets a refusal
+(`42501`) when that role adds to the column, instead of a silent success that changed nothing.
+
 ### Draft and version helper functions and the studio audit trigger are no longer executable by PUBLIC
 
 Postgres grants `EXECUTE` on every new function to `PUBLIC`. These `SECURITY DEFINER` functions in

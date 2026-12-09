@@ -4,6 +4,7 @@ pub mod ast;
 pub mod channels;
 pub mod column_names;
 pub mod mcp_tools;
+pub mod membership;
 pub mod normaliser;
 pub mod owner_rules;
 pub mod relation_columns;
