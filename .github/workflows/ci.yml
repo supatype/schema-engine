@@ -86,6 +86,7 @@ jobs:
             --test field_access_validation_tests \
             --test field_write_privileges_tests \
             --test versions_tests \
+            --test composite_versions_tests \
             --test admin_labels_tests \
             --test admin_list_columns_tests \
             --test admin_primary_key_tests \

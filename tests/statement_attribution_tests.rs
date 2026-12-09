@@ -49,6 +49,7 @@ const RENDERABLE: &[&str] = &[
     "standup_relations",
     "vector_search",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 /// The fixtures a real database accepts (see `golden_tests.rs` for why the rest do not).
@@ -64,6 +65,7 @@ const PUSHABLE: &[&str] = &[
     "self_referential",
     "standup_relations",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 fn fixture(name: &str) -> SchemaAst {

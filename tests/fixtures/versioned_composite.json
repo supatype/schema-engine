@@ -1,0 +1,131 @@
+{
+  "astVersion": 2,
+  "locales": ["en", "fr"],
+  "defaultLocale": "en",
+  "publishing": {
+    "draftVisibility": ["admin", "developer", "editor"],
+    "previewDefaultTtl": 900,
+    "previewMaxRecordTtl": 604800,
+    "previewMaxProjectTtl": 86400,
+    "previewAllowProjectScope": true
+  },
+  "models": [
+    {
+      "name": "Membership",
+      "fields": {
+        "org": {
+          "kind": "text",
+          "primaryKey": true,
+          "naturalKey": true,
+          "required": true,
+          "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+        },
+        "seat": {
+          "kind": "integer",
+          "primaryKey": true,
+          "naturalKey": true,
+          "required": true,
+          "annotations": { "db": { "pgType": "INTEGER", "unique": false, "index": false } }
+        },
+        "role": {
+          "kind": "text",
+          "required": false,
+          "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+        },
+        "bio": {
+          "kind": "richText",
+          "required": false,
+          "localized": true,
+          "annotations": { "db": { "pgType": "JSONB", "unique": false, "index": false } }
+        },
+        "published_at": {
+          "kind": "timestamp",
+          "required": false,
+          "annotations": { "db": { "pgType": "TIMESTAMPTZ", "unique": false, "index": false } }
+        }
+      },
+      "options": {
+        "timestamps": true,
+        "softDelete": false,
+        "versions": { "drafts": true, "keep": 5 }
+      },
+      "annotations": {
+        "db": { "tableName": "memberships", "indexes": [] },
+        "platform": {
+          "access": {
+            "read": { "type": "public" },
+            "update": { "type": "role", "roles": ["editor"] }
+          }
+        }
+      }
+    },
+    {
+      "name": "Booking",
+      "fields": {
+        "venue": {
+          "kind": "uuid",
+          "primaryKey": true,
+          "naturalKey": true,
+          "required": true,
+          "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false } }
+        },
+        "slot": {
+          "kind": "smallInt",
+          "primaryKey": true,
+          "naturalKey": true,
+          "required": true,
+          "annotations": { "db": { "pgType": "SMALLINT", "unique": false, "index": false } }
+        },
+        "note": {
+          "kind": "text",
+          "required": false,
+          "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false,
+        "versions": { "drafts": false, "keep": 20 }
+      },
+      "annotations": {
+        "db": { "tableName": "bookings", "indexes": [] },
+        "platform": {
+          "access": {
+            "read": { "type": "authenticated" }
+          }
+        }
+      }
+    },
+    {
+      "name": "Post",
+      "fields": {
+        "id": {
+          "kind": "uuid",
+          "required": true,
+          "primaryKey": true,
+          "default": { "kind": "genRandomUuid" },
+          "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false } }
+        },
+        "title": {
+          "kind": "text",
+          "required": true,
+          "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false,
+        "versions": { "drafts": true, "keep": 5 }
+      },
+      "annotations": {
+        "db": { "tableName": "posts", "indexes": [] },
+        "platform": {
+          "access": {
+            "read": { "type": "public" },
+            "update": { "type": "role", "roles": ["editor"] }
+          }
+        }
+      }
+    }
+  ]
+}

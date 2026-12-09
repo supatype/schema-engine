@@ -39,6 +39,7 @@ const PUSHABLE: &[&str] = &[
     "self_referential",
     "standup_relations",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 fn fixture(name: &str) -> SchemaAst {
@@ -266,6 +267,7 @@ async fn every_function_and_foreign_key_a_push_creates_matches_its_prediction() 
         "self_referential",
         "standup_relations",
         "versioned_blog",
+        "versioned_composite",
     ] {
         common::with_integration_pool(|pool| async move {
             let ast = fixture(name);

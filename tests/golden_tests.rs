@@ -40,6 +40,7 @@ const FIXTURES: &[&str] = &[
     "standup_relations",
     "vector_search",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 /// The fixtures whose SQL is kept as a golden too: between them they exercise every inline
@@ -53,6 +54,7 @@ const SQL_GOLDEN_FIXTURES: &[&str] = &[
     "many_to_many",
     "composite_relations",
     "versioned_blog",
+    "versioned_composite",
     "kitchen_sink_example",
     "vector_search",
 ];
@@ -384,4 +386,5 @@ golden_fixtures!(
     standup_relations,
     vector_search,
     versioned_blog,
+    versioned_composite,
 );
