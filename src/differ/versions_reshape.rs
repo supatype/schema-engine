@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{DiffOutput, Operation, Risk};
+use crate::generator::sql::composite_versions::composite_record_columns;
 use crate::introspector::tables::DbTable;
 use crate::managed::{key_column_name, record_column_name, RECORD_PREFIX};
 use crate::parser::ast::ModelAst;
@@ -101,15 +102,15 @@ impl VersionsReshape {
 
 /// The record columns `model`'s snapshot table should have, as `(column, type)`.
 pub fn expected_record_columns(model: &ModelAst) -> Vec<(String, String)> {
-    use crate::generator::sql::composite_versions::{composite_key, record_pairs};
-    if crate::parser::accessors::primary_key_columns(model).len() > 1 {
-        return record_pairs(&composite_key(model))
-            .into_iter()
-            .map(|(c, t)| (record_column_name(&c), t))
-            .collect();
+    let composite = composite_record_columns(model);
+    if composite.is_empty() {
+        let (_, record_id_type) = super::table_diff::versions_record_id(model);
+        return vec![("record_id".to_string(), record_id_type)];
     }
-    let (_, record_id_type) = super::table_diff::versions_record_id(model);
-    vec![("record_id".to_string(), record_id_type)]
+    composite
+        .into_iter()
+        .map(|c| (record_column_name(&c.name), c.pg_type))
+        .collect()
 }
 
 /// A key type as a person writes it: `integer` for a catalog's `int4` and a declared `INTEGER`.

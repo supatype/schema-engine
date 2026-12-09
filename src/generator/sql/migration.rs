@@ -1284,7 +1284,7 @@ fn render_operation_reconciled(
             record_id_type,
             primary_key,
             record_columns,
-            foreign_key_later,
+            foreign_key,
             ..
         } if record_columns.is_empty() => {
             Ok(crate::generator::sql::versions::create_versions_table_sql(
@@ -1293,14 +1293,14 @@ fn render_operation_reconciled(
                 versions_table,
                 record_id_type,
                 primary_key,
-                !foreign_key_later,
+                *foreign_key,
             ))
         }
         Operation::CreateVersionsTable {
             table,
             versions_table,
             record_columns,
-            foreign_key_later,
+            foreign_key,
             ..
         } => Ok(
             crate::generator::sql::composite_versions::create_composite_versions_table_sql(
@@ -1309,7 +1309,7 @@ fn render_operation_reconciled(
                 versions_table,
                 record_columns,
                 names,
-                !foreign_key_later,
+                *foreign_key,
             ),
         ),
         Operation::EnableExtension { name, .. } => Ok(super::extensions::create_sql(name)),

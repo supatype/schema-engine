@@ -85,6 +85,40 @@ pub enum FieldMaskingTier {
     Views,
 }
 
+/// Where a snapshot table's foreign key to its model's key is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum ForeignKeyPlacement {
+    /// In the `CREATE TABLE`, as for a table made with its model.
+    #[default]
+    Inline,
+    /// By the reconcile, afterwards: the table is made again for a key the model's own table does
+    /// not have yet, and the reconcile puts that in place after the operations.
+    Reconciled,
+}
+
+impl ForeignKeyPlacement {
+    pub fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline)
+    }
+}
+
+impl From<bool> for ForeignKeyPlacement {
+    fn from(later: bool) -> Self {
+        if later {
+            Self::Reconciled
+        } else {
+            Self::Inline
+        }
+    }
+}
+
+impl From<ForeignKeyPlacement> for bool {
+    fn from(placement: ForeignKeyPlacement) -> bool {
+        placement == ForeignKeyPlacement::Reconciled
+    }
+}
+
 /// Each operation carries enough data for the SQL generator to produce DDL
 /// without needing to re-query the AST.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,11 +233,15 @@ pub enum Operation {
         /// table then has one `record_<column>` per entry, and `record_id_type` and `primary_key`
         /// are not used. Empty for a one-field key.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        record_columns: Vec<(String, String)>,
-        /// The table is made again for a key the model's own table does not have yet (the reconcile
-        /// puts that in place after the operations), so its foreign key is left to the reconcile.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        foreign_key_later: bool,
+        record_columns: Vec<crate::generator::sql::composite_versions::RecordColumn>,
+        /// Where the table's foreign key to the model comes from. Serialised as the boolean it was,
+        /// `foreign_key_later`, so a plan reads as it always has.
+        #[serde(
+            default,
+            rename = "foreign_key_later",
+            skip_serializing_if = "ForeignKeyPlacement::is_inline"
+        )]
+        foreign_key: ForeignKeyPlacement,
         risk: Risk,
     },
     /// A snapshot table dropped so [`Operation::CreateVersionsTable`] can make it again for a key

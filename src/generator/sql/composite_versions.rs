@@ -17,6 +17,7 @@
 
 use super::migration::quote_ident_list;
 use super::versions::HELPER_SCHEMA;
+use crate::differ::ForeignKeyPlacement;
 use crate::managed::{record_column_name, ObjectNames};
 use crate::parser::accessors::{
     column_names_for, is_localized, is_primary_key, primary_key_columns, versions_of,
@@ -24,6 +25,7 @@ use crate::parser::accessors::{
 use crate::parser::ast::{FieldAst, ModelAst, SchemaAst};
 use crate::sql_quote::{dollar_tag_among, quote_ident, quote_literal};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 
 /// The longest a Postgres identifier may be, in bytes.
 const MAX_IDENTIFIER_BYTES: usize = 63;
@@ -188,30 +190,64 @@ fn refuse_long_key_name(model: &ModelAst) -> Result<()> {
     Ok(())
 }
 
-/// The `(column, type)` pairs a `CreateVersionsTable` operation carries for `key`.
-pub fn record_pairs(key: &[KeyColumn]) -> Vec<(String, String)> {
+/// A key column of a composite key and its type, as a snapshot table repeats it. The snapshot's own
+/// column is `record_<name>`. Serialised as the `[name, type]` pair it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(String, String)", into = "(String, String)")]
+pub struct RecordColumn {
+    pub name: String,
+    pub pg_type: String,
+}
+
+impl From<(String, String)> for RecordColumn {
+    fn from((name, pg_type): (String, String)) -> Self {
+        Self { name, pg_type }
+    }
+}
+
+impl From<RecordColumn> for (String, String) {
+    fn from(column: RecordColumn) -> Self {
+        (column.name, column.pg_type)
+    }
+}
+
+/// The record columns a `CreateVersionsTable` operation carries for `key`.
+pub fn record_columns(key: &[KeyColumn]) -> Vec<RecordColumn> {
     key.iter()
-        .map(|k| (k.column.clone(), k.pg_type.clone()))
+        .map(|k| RecordColumn {
+            name: k.column.clone(),
+            pg_type: k.pg_type.clone(),
+        })
         .collect()
 }
 
+/// The record columns of a model keyed on several fields, and none for a one-field key, whose
+/// snapshot names its record by `record_id` alone.
+pub fn composite_record_columns(model: &ModelAst) -> Vec<RecordColumn> {
+    if primary_key_columns(model).len() > 1 {
+        record_columns(&composite_key(model))
+    } else {
+        Vec::new()
+    }
+}
+
 /// The snapshot columns of a composite key, `record_<column>`, in key order.
-pub fn record_column_names<S: AsRef<str>>(columns: &[(S, S)]) -> Vec<String> {
+pub fn record_column_names(columns: &[RecordColumn]) -> Vec<String> {
     columns
         .iter()
-        .map(|(column, _)| record_column_name(column.as_ref()))
+        .map(|column| record_column_name(&column.name))
         .collect()
 }
 
 // ─── The snapshot table ───────────────────────────────────────────────────────
 
 /// The `record_*` columns of a snapshot table, one per key column, in key order.
-fn record_column_defs(columns: &[(String, String)]) -> String {
+fn record_column_defs(columns: &[RecordColumn]) -> String {
     columns
         .iter()
-        .map(|(column, pg_type)| {
-            let record = quote_ident(&record_column_name(column));
-            format!("{record} {pg_type} NOT NULL,\n    ")
+        .map(|column| {
+            let record = quote_ident(&record_column_name(&column.name));
+            format!("{record} {} NOT NULL,\n    ", column.pg_type)
         })
         .collect()
 }
@@ -225,12 +261,12 @@ pub fn create_composite_versions_table_sql(
     schema: &str,
     table: &str,
     versions_table: &str,
-    columns: &[(String, String)],
+    columns: &[RecordColumn],
     names: &ObjectNames,
-    with_foreign_key: bool,
+    foreign_key: ForeignKeyPlacement,
 ) -> String {
     let records = record_column_names(columns);
-    let keys: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
+    let keys: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
     let fk_name = names.foreign_key_over(versions_table, &records);
     let mut unique_over: Vec<&str> = records.iter().map(String::as_str).collect();
     unique_over.push("version");
@@ -238,7 +274,7 @@ pub fn create_composite_versions_table_sql(
     let pk_name = crate::managed::primary_key_name(versions_table);
     let (schema_q, versions_q) = (quote_ident(schema), quote_ident(versions_table));
     // Left to the reconcile when the model's key is not in place yet: see the one-field form.
-    let foreign_key = if with_foreign_key {
+    let foreign_key = if foreign_key.is_inline() {
         format!(
             "CONSTRAINT {}\n      FOREIGN KEY ({}) REFERENCES {schema_q}.{} ({}) ON DELETE CASCADE,\n    ",
             quote_ident(&fk_name),
@@ -272,7 +308,7 @@ pub fn create_composite_versions_table_sql(
 pub fn composite_record_index_sql(
     schema: &str,
     versions_table: &str,
-    columns: &[(String, String)],
+    columns: &[RecordColumn],
 ) -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {}.{} ({}, \"version\" DESC);",

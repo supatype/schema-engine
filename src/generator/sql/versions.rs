@@ -28,6 +28,7 @@ use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
 use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
 use super::composite_versions::{self, KeyColumn};
+use crate::differ::ForeignKeyPlacement;
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::{ModelAst, PublishingAst, SchemaAst};
 use crate::sql_quote::{do_block, dollar_tag_among, quote_ident, quote_literal, quote_qualified};
@@ -138,7 +139,7 @@ pub fn create_versions_table_sql(
     versions_table: &str,
     record_id_type: &str,
     primary_key: &str,
-    with_foreign_key: bool,
+    foreign_key: ForeignKeyPlacement,
 ) -> String {
     let index = versions_record_index_name(versions_table);
     let pk_name = crate::managed::primary_key_name(versions_table);
@@ -146,7 +147,7 @@ pub fn create_versions_table_sql(
     let record_version_key = versions_record_key_name(versions_table);
     // Left to the reconcile when the model's key is not in place yet (a table made again because
     // its key changed shape): it adds the key once the model's table has it.
-    let reference = if with_foreign_key {
+    let reference = if foreign_key.is_inline() {
         format!(
             " CONSTRAINT {} REFERENCES {}.{} ({}) ON DELETE CASCADE",
             quote_ident(&fk_name),

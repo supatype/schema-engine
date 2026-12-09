@@ -1,6 +1,8 @@
 use super::{column_diff, renames};
-use super::{Operation, Risk};
+use super::{ForeignKeyPlacement, Operation, Risk};
+use crate::generator::sql::composite_versions::composite_record_columns;
 use crate::introspector::constraints::DbConstraintType;
+use crate::managed::record_column_name;
 use crate::parser::accessors;
 use crate::parser::ast::{JunctionTableAst, ModelAst, SchemaAst};
 use crate::sql_quote::quote_ident;
@@ -226,18 +228,19 @@ pub fn diff(
                     versions_table: versions_table.clone(),
                     risk: Risk::Destructive,
                 });
-                let mut create = create_versions_table_op(model, versions_table);
-                if let Operation::CreateVersionsTable {
-                    foreign_key_later, ..
-                } = &mut create
-                {
-                    *foreign_key_later = true;
-                }
-                ops.push(create);
+                ops.push(create_versions_table_op(
+                    model,
+                    versions_table,
+                    ForeignKeyPlacement::Reconciled,
+                ));
             }
             continue;
         }
-        ops.push(create_versions_table_op(model, versions_table));
+        ops.push(create_versions_table_op(
+            model,
+            versions_table,
+            ForeignKeyPlacement::Inline,
+        ));
     }
 
     Ok(())
@@ -245,21 +248,20 @@ pub fn diff(
 
 /// The operation that creates `model`'s snapshot table: with a `record_id` for a one-field key,
 /// and a `record_<column>` for each column of a composite one.
-pub(crate) fn create_versions_table_op(model: &ModelAst, versions_table: String) -> Operation {
-    use crate::generator::sql::composite_versions::{composite_key, record_pairs};
+pub(crate) fn create_versions_table_op(
+    model: &ModelAst,
+    versions_table: String,
+    foreign_key: ForeignKeyPlacement,
+) -> Operation {
     let (primary_key, record_id_type) = versions_record_id(model);
-    let record_columns = if accessors::primary_key_columns(model).len() > 1 {
-        record_pairs(&composite_key(model))
-    } else {
-        Vec::new()
-    };
+    let record_columns = composite_record_columns(model);
     Operation::CreateVersionsTable {
         table: model.table_name().to_string(),
         versions_table,
         record_id_type,
         primary_key,
         record_columns,
-        foreign_key_later: false,
+        foreign_key,
         risk: Risk::Safe,
     }
 }
@@ -332,6 +334,19 @@ fn two_junctions_message(jt: &JunctionTableAst, found: &[&str]) -> String {
 /// Falls back to `id UUID`, which is what every scaffolded model has, rather than failing: a model
 /// with no primary key at all cannot be versioned meaningfully and will have failed earlier for
 /// reasons that name the real problem.
+/// A snapshot's column for a record and the model column it references, in key order: one pair
+/// (`record_id` and the key) for a one-field key, one per key column for a composite one.
+pub(crate) fn record_key_pairs(model: &ModelAst) -> Vec<(String, String)> {
+    let composite = composite_record_columns(model);
+    if composite.is_empty() {
+        return vec![("record_id".to_string(), versions_record_id(model).0)];
+    }
+    composite
+        .into_iter()
+        .map(|c| (record_column_name(&c.name), c.name))
+        .collect()
+}
+
 pub(crate) fn versions_record_id(model: &crate::parser::ast::ModelAst) -> (String, String) {
     model
         .fields
