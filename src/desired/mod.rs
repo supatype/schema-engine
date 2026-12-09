@@ -384,6 +384,7 @@ pub fn desired_objects_for(
         }
     }
     b.versions_layer()?;
+    b.increment_layer();
     b.affordance_functions();
     b.api_views();
     b.mcp_tools()?;
@@ -911,6 +912,20 @@ impl<'a> Builder<'a> {
         let sql = crate::generator::sql::versions::render_versions_layer(self.ast, self.schema)?;
         self.attributed_script(&sql);
         Ok(())
+    }
+
+    /// The registry and function behind `supatype.increment`, which every project has. Under
+    /// tier 2 masking the registry names the `api` view to write through, so the tier is known
+    /// here as it is for the views.
+    fn increment_layer(&mut self) {
+        let tier = if self.field_views.is_empty() {
+            crate::differ::FieldMaskingTier::None
+        } else {
+            crate::differ::FieldMaskingTier::Views
+        };
+        let sql =
+            crate::generator::sql::increment::render_increment_layer(self.ast, self.schema, tier);
+        self.attributed_script(&sql);
     }
 
     /// The `can_*` affordance functions (Phase 4.4), one per model and verb, each taking its

@@ -1235,7 +1235,7 @@ CREATE TRIGGER {audit_q} AFTER INSERT OR UPDATE ON {schema_q}.{table_q}
 ///
 /// A write made on the caller's behalf has to run in the environment their own write would, so this
 /// is what PostgREST gives an ordinary request, with the managed schema named explicitly.
-fn write_search_path(schema: &str) -> String {
+pub(super) fn write_search_path(schema: &str) -> String {
     if schema == "public" {
         return "pg_catalog, public, extensions".to_string();
     }

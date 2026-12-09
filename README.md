@@ -251,6 +251,35 @@ in the same call), and goes live through `supatype.publish`. A direct `UPDATE` o
 by the table's `<table>_drafts_only` trigger with `42501`. The publishing functions, the service
 role, the table's owner and a Studio editor still write it.
 
+## Adding to a number in one step
+
+Every project, versioned model or not, gets `supatype.increment(model_table, record_id, deltas,
+returning)`. A read followed by a write loses an add whenever two callers meet, so this is one
+`UPDATE` that sets each named column to `COALESCE(col, 0) + delta`, for the one row with that key.
+`deltas` is a JSON object of column to number, `returning` (default `false`) asks for the new values
+of exactly those columns back, and otherwise the answer is SQL `NULL`.
+
+It runs as the caller (`SECURITY INVOKER`), so the table's own policies, column privileges and field
+write rules decide. The table and its columns are checked against `_supatype.counted_models`, a
+registry the push replaces wholesale: the model's number columns (`smallint`, `integer`, `bigint`,
+`double precision` and `numeric`, other than the key), whether it has drafts, and the relation to
+write through. That relation is the table, or under tier 2 field masking the generated `api` view,
+because there the API roles hold nothing on the base tables.
+
+| Case | SQLSTATE |
+|---|---|
+| No model for that table, `deltas` not a non-empty object, a delta that is not a number (or not a whole number for an integer column), a column that is not a number column | `22023` |
+| A model with drafts: its numbers change through a draft | `22023` |
+| No such row the caller can see | `02000` |
+| A row the caller can see but may not change, or a field write rule | `42501` |
+| A named column a field read rule hides from the caller | `42501` |
+| Overflow of any column: nothing is written | `22003` |
+
+A column masked from the caller is refused rather than answered with success: both masking tiers
+discard a write to a column the caller cannot read, so the add would have changed nothing the caller
+could see. The new value of an add is never `NULL`, so a column that comes back `NULL` from the
+statement's own `RETURNING` is one the caller cannot read. See `src/generator/sql/increment.rs`.
+
 ## Server binary
 
 `supatype-engine-server` exposes the same operations over HTTP.
