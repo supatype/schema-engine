@@ -9,8 +9,8 @@
 mod common;
 
 use serde_json::{json, Value};
-use sqlx::postgres::PgDatabaseError;
 use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgDatabaseError;
 use sqlx::{PgConnection, Postgres};
 use supatype_engine::parser::{self, ast::SchemaAst};
 
@@ -146,21 +146,32 @@ async fn a_draft_is_saved_and_published_by_record_key() {
         )
         .await
         .expect("create_draft");
-        assert_eq!(saved["record_key"], json!({"org": "acme", "seat": 3}), "{saved}");
+        assert_eq!(
+            saved["record_key"],
+            json!({"org": "acme", "seat": 3}),
+            "{saved}"
+        );
         assert_eq!(saved["version"], 2, "the seed is version 1");
         assert_eq!(saved["status"], "draft");
         assert_eq!(live_role(db, 3).await.as_deref(), Some("First role"));
         assert_eq!(draft_role(db, 3).await.as_deref(), Some("Edited"));
         assert_eq!(draft_role(db, 4).await.as_deref(), Some("Second"));
 
-        let published = rpc(db, &format!("supatype.publish('memberships', '{KEY}'::jsonb)"))
-            .await
-            .expect("publish");
+        let published = rpc(
+            db,
+            &format!("supatype.publish('memberships', '{KEY}'::jsonb)"),
+        )
+        .await
+        .expect("publish");
         assert_eq!(published["record_key"], json!({"org": "acme", "seat": 3}));
         assert_eq!(published["status"], "published");
         assert_eq!(published["version"], 2);
         assert_eq!(live_role(db, 3).await.as_deref(), Some("Edited"));
-        assert_eq!(live_role(db, 4).await.as_deref(), Some("Second"), "the other record is untouched");
+        assert_eq!(
+            live_role(db, 4).await.as_deref(),
+            Some("Second"),
+            "the other record is untouched"
+        );
         let stamped = count(
             db,
             "SELECT count(*) FROM public.memberships WHERE seat = 3 AND published_at IS NOT NULL",
@@ -173,10 +184,15 @@ async fn a_draft_is_saved_and_published_by_record_key() {
 #[tokio::test]
 async fn a_key_value_may_be_a_string_or_a_number() {
     test_on!(fixture(), |db| {
-        for key in [r#"{"org": "acme", "seat": "3"}"#, r#"{"org": "acme", "seat": 3}"#] {
+        for key in [
+            r#"{"org": "acme", "seat": "3"}"#,
+            r#"{"org": "acme", "seat": 3}"#,
+        ] {
             let saved = rpc(
                 db,
-                &format!(r#"supatype.create_draft('memberships', '{key}'::jsonb, '{{"role": "R"}}')"#),
+                &format!(
+                    r#"supatype.create_draft('memberships', '{key}'::jsonb, '{{"role": "R"}}')"#
+                ),
             )
             .await
             .expect("create_draft");
@@ -192,23 +208,46 @@ async fn a_key_value_may_be_a_string_or_a_number() {
 #[tokio::test]
 async fn unpublishing_restoring_and_scheduling_work_by_record_key() {
     test_on!(fixture(), |db| {
-        rpc(db, &format!(r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Live"}}')"#))
-            .await
-            .unwrap();
-        rpc(db, &format!("supatype.publish('memberships', '{KEY}'::jsonb)")).await.unwrap();
+        rpc(
+            db,
+            &format!(
+                r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Live"}}')"#
+            ),
+        )
+        .await
+        .unwrap();
+        rpc(
+            db,
+            &format!("supatype.publish('memberships', '{KEY}'::jsonb)"),
+        )
+        .await
+        .unwrap();
 
-        let unpublished = rpc(db, &format!("supatype.unpublish('memberships', '{KEY}'::jsonb)"))
-            .await
-            .expect("unpublish");
+        let unpublished = rpc(
+            db,
+            &format!("supatype.unpublish('memberships', '{KEY}'::jsonb)"),
+        )
+        .await
+        .expect("unpublish");
         assert_eq!(unpublished["record_key"], json!({"org": "acme", "seat": 3}));
         assert_eq!(unpublished["status"], "unpublished");
-        assert_eq!(live_role(db, 3).await.as_deref(), Some("Live"), "content stays in place");
+        assert_eq!(
+            live_role(db, 3).await.as_deref(),
+            Some("Live"),
+            "content stays in place"
+        );
 
-        let restored = rpc(db, &format!("supatype.restore_version('memberships', '{KEY}'::jsonb, 1)"))
-            .await
-            .expect("restore_version");
+        let restored = rpc(
+            db,
+            &format!("supatype.restore_version('memberships', '{KEY}'::jsonb, 1)"),
+        )
+        .await
+        .expect("restore_version");
         assert_eq!(restored["record_key"], json!({"org": "acme", "seat": 3}));
-        assert_eq!(restored["status"], "draft", "a restore never goes live by itself");
+        assert_eq!(
+            restored["status"], "draft",
+            "a restore never goes live by itself"
+        );
         assert_eq!(draft_role(db, 3).await.as_deref(), Some("First role"));
 
         let scheduled = rpc(
@@ -219,9 +258,12 @@ async fn unpublishing_restoring_and_scheduling_work_by_record_key() {
         .expect("schedule_publish");
         assert_eq!(scheduled["record_key"], json!({"org": "acme", "seat": 3}));
         assert_eq!(scheduled["version"], 3);
-        let withdrawn = rpc(db, &format!("supatype.unschedule_publish('memberships', '{KEY}'::jsonb)"))
-            .await
-            .expect("unschedule_publish");
+        let withdrawn = rpc(
+            db,
+            &format!("supatype.unschedule_publish('memberships', '{KEY}'::jsonb)"),
+        )
+        .await
+        .expect("unschedule_publish");
         assert_eq!(withdrawn["record_key"], json!({"org": "acme", "seat": 3}));
         let waiting = count(
             db,
@@ -236,7 +278,14 @@ async fn unpublishing_restoring_and_scheduling_work_by_record_key() {
 async fn a_scheduled_publish_fires_for_a_composite_and_a_one_field_model_alike() {
     test_on!(fixture(), |db| {
         run(db, "INSERT INTO public.posts (id, title) VALUES ('22222222-2222-2222-2222-222222222222', 'Post');").await;
-        rpc(db, &format!(r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Timed"}}')"#)).await.unwrap();
+        rpc(
+            db,
+            &format!(
+                r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Timed"}}')"#
+            ),
+        )
+        .await
+        .unwrap();
         rpc(db, &format!("supatype.schedule_publish('memberships', '{KEY}'::jsonb, now() - interval '1 second')")).await.unwrap();
         rpc(db, r#"supatype.create_draft('posts', '22222222-2222-2222-2222-222222222222', '{"title": "Timed post"}')"#).await.unwrap();
         rpc(db, "supatype.schedule_publish('posts', '22222222-2222-2222-2222-222222222222', now() - interval '1 second')").await.unwrap();
@@ -273,7 +322,11 @@ async fn retention_prunes_a_composite_models_history_per_record() {
         .await
         .unwrap();
         assert_eq!(kept, [5, 6, 7, 8, 9], "the newest are what stays");
-        let other = count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 4").await;
+        let other = count(
+            db,
+            "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 4",
+        )
+        .await;
         assert_eq!(other, 1, "another record's history is its own");
     });
 }
@@ -284,17 +337,29 @@ async fn retention_prunes_a_composite_models_history_per_record() {
 async fn save_drafts_takes_key_objects_with_and_without_publishing() {
     test_on!(fixture(), |db| {
         let keys = r#"'[{"org": "acme", "seat": 3}, {"org": "acme", "seat": 4}]'::jsonb"#;
-        let saved = rpc(db, &format!(r#"supatype.save_drafts('memberships', {keys}, '{{"role": "Bulk"}}')"#))
-            .await
-            .expect("save_drafts");
-        assert_eq!(saved[0]["record_key"], json!({"org": "acme", "seat": 3}), "{saved}");
+        let saved = rpc(
+            db,
+            &format!(r#"supatype.save_drafts('memberships', {keys}, '{{"role": "Bulk"}}')"#),
+        )
+        .await
+        .expect("save_drafts");
+        assert_eq!(
+            saved[0]["record_key"],
+            json!({"org": "acme", "seat": 3}),
+            "{saved}"
+        );
         assert_eq!(saved[1]["record_key"], json!({"org": "acme", "seat": 4}));
         assert_eq!(saved[0]["status"], "draft");
         assert_eq!(live_role(db, 3).await.as_deref(), Some("First role"));
 
-        let published = rpc(db, &format!(r#"supatype.save_drafts('memberships', {keys}, '{{"role": "Gone live"}}', true)"#))
-            .await
-            .expect("save_drafts with publish");
+        let published = rpc(
+            db,
+            &format!(
+                r#"supatype.save_drafts('memberships', {keys}, '{{"role": "Gone live"}}', true)"#
+            ),
+        )
+        .await
+        .expect("save_drafts with publish");
         assert_eq!(published[1]["status"], "published", "{published}");
         assert_eq!(live_role(db, 3).await.as_deref(), Some("Gone live"));
         assert_eq!(live_role(db, 4).await.as_deref(), Some("Gone live"));
@@ -307,10 +372,18 @@ async fn create_record_makes_the_row_and_its_first_draft_for_a_composite_model()
         let created = rpc(db, r#"supatype.create_record('memberships', '{"org": "zeta", "seat": 9, "role": "Founder"}')"#)
             .await
             .expect("create_record");
-        assert_eq!(created["record_key"], json!({"org": "zeta", "seat": 9}), "{created}");
+        assert_eq!(
+            created["record_key"],
+            json!({"org": "zeta", "seat": 9}),
+            "{created}"
+        );
         assert_eq!(created["version"], 1);
         assert_eq!(created["status"], "draft");
-        let live = count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9").await;
+        let live = count(
+            db,
+            "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9",
+        )
+        .await;
         assert_eq!(live, 1);
         let saved = count(
             db,
@@ -319,12 +392,19 @@ async fn create_record_makes_the_row_and_its_first_draft_for_a_composite_model()
              AND data ->> 'role' = 'Founder'",
         )
         .await;
-        assert_eq!(saved, 1, "the first draft holds the data the record was created with");
+        assert_eq!(
+            saved, 1,
+            "the first draft holds the data the record was created with"
+        );
 
         let many = rpc(db, r#"supatype.create_records('memberships', '[{"org": "zeta", "seat": 10}, {"org": "zeta", "seat": 11}]')"#)
             .await
             .expect("create_records");
-        assert_eq!(many[1]["record_key"], json!({"org": "zeta", "seat": 11}), "{many}");
+        assert_eq!(
+            many[1]["record_key"],
+            json!({"org": "zeta", "seat": 11}),
+            "{many}"
+        );
     });
 }
 
@@ -335,19 +415,39 @@ async fn an_editor_creates_a_composite_record_they_cannot_yet_read_as_published(
         let created = rpc(db, r#"supatype.create_record('memberships', '{"org": "zeta", "seat": 9, "role": "Mine"}')"#)
             .await
             .expect("an editor creates a record as a draft, though its read rule hides it");
-        assert_eq!(created["record_key"], json!({"org": "zeta", "seat": 9}), "{created}");
+        assert_eq!(
+            created["record_key"],
+            json!({"org": "zeta", "seat": 9}),
+            "{created}"
+        );
         assert_eq!(created["version"], 1);
 
         // In a later transaction the creator still sees their draft, through the version they wrote.
-        let drafted = count(db, "SELECT count(*) FROM draft.memberships WHERE org = 'zeta' AND seat = 9").await;
+        let drafted = count(
+            db,
+            "SELECT count(*) FROM draft.memberships WHERE org = 'zeta' AND seat = 9",
+        )
+        .await;
         assert_eq!(drafted, 1);
-        let seen = count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9").await;
+        let seen = count(
+            db,
+            "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9",
+        )
+        .await;
         assert_eq!(seen, 1, "the author sees their own unpublished row");
 
         become_editor(db, OTHER_EDITOR).await;
-        let seen = count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9").await;
+        let seen = count(
+            db,
+            "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9",
+        )
+        .await;
         assert_eq!(seen, 0, "another editor is shown nothing");
-        let versions = count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'").await;
+        let versions = count(
+            db,
+            "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'",
+        )
+        .await;
         assert_eq!(versions, 0, "nor the version history");
     });
 }
@@ -357,17 +457,41 @@ async fn an_editor_creates_a_composite_record_they_cannot_yet_read_as_published(
 #[tokio::test]
 async fn deleting_the_live_row_takes_its_versions_and_an_orphan_cannot_be_written() {
     test_on!(fixture(), |db| {
-        rpc(db, &format!(r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "R"}}')"#)).await.unwrap();
-        assert_eq!(count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 3").await, 2);
-
-        run(db, "DELETE FROM public.memberships WHERE org = 'acme' AND seat = 3;").await;
+        rpc(
+            db,
+            &format!(r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "R"}}')"#),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 3").await,
+            count(
+                db,
+                "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 3"
+            )
+            .await,
+            2
+        );
+
+        run(
+            db,
+            "DELETE FROM public.memberships WHERE org = 'acme' AND seat = 3;",
+        )
+        .await;
+        assert_eq!(
+            count(
+                db,
+                "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 3"
+            )
+            .await,
             0,
             "a version of a deleted record is not history worth keeping"
         );
         assert_eq!(
-            count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 4").await,
+            count(
+                db,
+                "SELECT count(*) FROM public.memberships_versions WHERE record_seat = 4"
+            )
+            .await,
             1,
             "the other record's history stays"
         );
@@ -412,18 +536,29 @@ async fn the_text_keyed_functions_cannot_act_on_a_composite_model() {
                 "model Membership is keyed on 2 fields (org, seat), so a record is named by record_key, not record_id",
                 "{call}"
             );
-            assert_eq!(hint.as_deref(), Some("Send record_key as an object of org and seat."), "{call}");
+            assert_eq!(
+                hint.as_deref(),
+                Some("Send record_key as an object of org and seat."),
+                "{call}"
+            );
         }
-        assert_eq!(live_role(db, 3).await.as_deref(), Some("First role"), "nothing was written");
+        assert_eq!(
+            live_role(db, 3).await.as_deref(),
+            Some("First role"),
+            "nothing was written"
+        );
     });
 }
 
 #[tokio::test]
 async fn a_one_field_model_refuses_a_record_key() {
     test_on!(fixture(), |db| {
-        let error = rpc(db, r#"supatype.create_draft('posts', '{"id": "x"}'::jsonb, '{}'::jsonb)"#)
-            .await
-            .expect_err("posts is keyed on id");
+        let error = rpc(
+            db,
+            r#"supatype.create_draft('posts', '{"id": "x"}'::jsonb, '{}'::jsonb)"#,
+        )
+        .await
+        .expect_err("posts is keyed on id");
         let (code, message, _) = refused(error);
         assert_eq!(code, "22023");
         assert_eq!(message, "model Post is keyed on one field (id), so a record is named by record_id, not record_key");
@@ -455,7 +590,11 @@ async fn a_key_that_does_not_name_a_record_is_refused_with_what_is_wrong() {
             let call = format!("supatype.create_draft('memberships', {key}, '{{}}'::jsonb)");
             let error = rpc(db, &call).await.expect_err(&call);
             let (got_code, got_message, got_hint) = refused(error);
-            assert_eq!((got_code.as_str(), got_message.as_str()), (code, message), "{call}");
+            assert_eq!(
+                (got_code.as_str(), got_message.as_str()),
+                (code, message),
+                "{call}"
+            );
             assert_eq!(got_hint.as_deref(), hint, "{call}");
         }
     });
@@ -473,7 +612,11 @@ async fn every_function_checks_the_key_before_it_does_anything() {
             format!("supatype.unschedule_publish('memberships', {bad})"),
         ] {
             let error = rpc(db, &call).await.expect_err(&call);
-            assert_eq!(refused(error).1, "record_key for Membership is missing seat", "{call}");
+            assert_eq!(
+                refused(error).1,
+                "record_key for Membership is missing seat",
+                "{call}"
+            );
         }
     });
 }
@@ -481,9 +624,12 @@ async fn every_function_checks_the_key_before_it_does_anything() {
 #[tokio::test]
 async fn save_drafts_refuses_an_element_that_is_not_a_key_object() {
     test_on!(fixture(), |db| {
-        let error = rpc(db, r#"supatype.save_drafts('memberships', '["acme"]'::jsonb, '{}'::jsonb)"#)
-            .await
-            .expect_err("a text id is not a composite key");
+        let error = rpc(
+            db,
+            r#"supatype.save_drafts('memberships', '["acme"]'::jsonb, '{}'::jsonb)"#,
+        )
+        .await
+        .expect_err("a text id is not a composite key");
         let (code, message, _) = refused(error);
         assert_eq!(code, "22023");
         assert_eq!(
@@ -497,8 +643,20 @@ async fn save_drafts_refuses_an_element_that_is_not_a_key_object() {
 async fn an_audit_model_refuses_drafts_and_records_every_write_by_its_key() {
     test_on!(fixture(), |db| {
         let venue = "55555555-5555-5555-5555-555555555555";
-        run(db, &format!("INSERT INTO public.bookings (venue, slot, note) VALUES ('{venue}', 2, 'first');")).await;
-        run(db, &format!("UPDATE public.bookings SET note = 'second' WHERE venue = '{venue}' AND slot = 2;")).await;
+        run(
+            db,
+            &format!(
+                "INSERT INTO public.bookings (venue, slot, note) VALUES ('{venue}', 2, 'first');"
+            ),
+        )
+        .await;
+        run(
+            db,
+            &format!(
+                "UPDATE public.bookings SET note = 'second' WHERE venue = '{venue}' AND slot = 2;"
+            ),
+        )
+        .await;
         let versions: Vec<(i32, String)> = sqlx::query_as(
             "SELECT version, data ->> 'note' FROM public.bookings_versions
               WHERE record_venue = $1::uuid AND record_slot = 2 ORDER BY version",
@@ -507,12 +665,17 @@ async fn an_audit_model_refuses_drafts_and_records_every_write_by_its_key() {
         .fetch_all(&mut *db)
         .await
         .expect("read the audit history");
-        assert_eq!(versions, [(1, "first".to_string()), (2, "second".to_string())]);
+        assert_eq!(
+            versions,
+            [(1, "first".to_string()), (2, "second".to_string())]
+        );
 
         let error = rpc(db, &format!(r#"supatype.create_draft('bookings', '{{"venue": "{venue}", "slot": 2}}'::jsonb, '{{}}'::jsonb)"#))
             .await
             .expect_err("an audit model has no drafts");
-        assert!(refused(error).1.contains("keeps history but does not withhold writes"));
+        assert!(refused(error)
+            .1
+            .contains("keeps history but does not withhold writes"));
     });
 }
 
@@ -528,10 +691,12 @@ fn claims(scope: &str, key: Value, epoch: i32) -> Value {
 }
 
 async fn allows(db: &mut PgConnection, key: &str) -> bool {
-    sqlx::query_scalar(&format!("SELECT _supatype.preview_allows_key('memberships', '{key}'::jsonb)"))
-        .fetch_one(db)
-        .await
-        .expect("evaluate the preview clause")
+    sqlx::query_scalar(&format!(
+        "SELECT _supatype.preview_allows_key('memberships', '{key}'::jsonb)"
+    ))
+    .fetch_one(db)
+    .await
+    .expect("evaluate the preview clause")
 }
 
 #[tokio::test]
@@ -541,19 +706,49 @@ async fn a_record_link_opens_the_record_it_names_by_every_key_field_and_no_other
             .fetch_one(&mut *db)
             .await
             .unwrap();
-        become_caller(db, claims("record", json!({"org": "acme", "seat": "3"}), epoch)).await;
+        become_caller(
+            db,
+            claims("record", json!({"org": "acme", "seat": "3"}), epoch),
+        )
+        .await;
         assert!(allows(db, KEY).await, "the link opens the record it names");
-        assert!(allows(db, r#"{"org": "acme", "seat": "3"}"#).await, "however the value is spelled");
-        assert!(!allows(db, r#"{"org": "acme", "seat": 4}"#).await, "not the same org's other seat");
-        assert!(!allows(db, r#"{"org": "other", "seat": 3}"#).await, "not the same seat of another org");
-        assert!(!allows(db, r#"{"org": "acme"}"#).await, "half a key matches nothing");
+        assert!(
+            allows(db, r#"{"org": "acme", "seat": "3"}"#).await,
+            "however the value is spelled"
+        );
+        assert!(
+            !allows(db, r#"{"org": "acme", "seat": 4}"#).await,
+            "not the same org's other seat"
+        );
+        assert!(
+            !allows(db, r#"{"org": "other", "seat": 3}"#).await,
+            "not the same seat of another org"
+        );
+        assert!(
+            !allows(db, r#"{"org": "acme"}"#).await,
+            "half a key matches nothing"
+        );
 
         become_caller(db, claims("record", json!({"org": "acme"}), epoch)).await;
-        assert!(!allows(db, KEY).await, "a link naming half the key opens nothing");
-        become_caller(db, claims("record", json!({"org": "acme", "seat": "3", "extra": "x"}), epoch)).await;
+        assert!(
+            !allows(db, KEY).await,
+            "a link naming half the key opens nothing"
+        );
+        become_caller(
+            db,
+            claims(
+                "record",
+                json!({"org": "acme", "seat": "3", "extra": "x"}),
+                epoch,
+            ),
+        )
+        .await;
         assert!(!allows(db, KEY).await, "nor one naming more than the key");
         become_caller(db, claims("record", json!("acme"), epoch)).await;
-        assert!(!allows(db, KEY).await, "nor one whose record_key is not an object");
+        assert!(
+            !allows(db, KEY).await,
+            "nor one whose record_key is not an object"
+        );
 
         become_caller(db, claims("project", Value::Null, epoch)).await;
         assert!(allows(db, KEY).await && allows(db, r#"{"org": "x", "seat": 1}"#).await);
@@ -567,10 +762,17 @@ async fn bumping_the_epoch_withdraws_a_composite_link() {
             .fetch_one(&mut *db)
             .await
             .unwrap();
-        become_caller(db, claims("record", json!({"org": "acme", "seat": "3"}), epoch)).await;
+        become_caller(
+            db,
+            claims("record", json!({"org": "acme", "seat": "3"}), epoch),
+        )
+        .await;
         assert!(allows(db, KEY).await);
         run(db, "UPDATE _supatype.publishing_settings SET preview_epoch = preview_epoch + 1 WHERE TRUE;").await;
-        assert!(!allows(db, KEY).await, "the link was minted under the old epoch");
+        assert!(
+            !allows(db, KEY).await,
+            "the link was minted under the old epoch"
+        );
     });
 }
 
@@ -587,15 +789,48 @@ async fn a_link_shows_a_draft_to_its_bearer_through_the_policies() {
             .unwrap();
 
         // A bearer: signed in as nobody in particular, holding a link to one record.
-        become_caller(db, claims("record", json!({"org": "zeta", "seat": "9"}), epoch)).await;
-        let shown = count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'").await;
-        assert_eq!(shown, 1, "the link opens the version history of the record it names");
-        let live = count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9").await;
+        become_caller(
+            db,
+            claims("record", json!({"org": "zeta", "seat": "9"}), epoch),
+        )
+        .await;
+        let shown = count(
+            db,
+            "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'",
+        )
+        .await;
+        assert_eq!(
+            shown, 1,
+            "the link opens the version history of the record it names"
+        );
+        let live = count(
+            db,
+            "SELECT count(*) FROM public.memberships WHERE org = 'zeta' AND seat = 9",
+        )
+        .await;
         assert_eq!(live, 1, "and the record, which is unpublished");
 
-        become_caller(db, claims("record", json!({"org": "zeta", "seat": "8"}), epoch)).await;
-        assert_eq!(count(db, "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'").await, 0);
-        assert_eq!(count(db, "SELECT count(*) FROM public.memberships WHERE org = 'zeta'").await, 0);
+        become_caller(
+            db,
+            claims("record", json!({"org": "zeta", "seat": "8"}), epoch),
+        )
+        .await;
+        assert_eq!(
+            count(
+                db,
+                "SELECT count(*) FROM public.memberships_versions WHERE record_org = 'zeta'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                db,
+                "SELECT count(*) FROM public.memberships WHERE org = 'zeta'"
+            )
+            .await,
+            0
+        );
     });
 }
 
@@ -607,7 +842,14 @@ async fn both_overloads_coexist_and_a_named_record_key_reaches_the_jsonb_one() {
     // here (this harness has no PostgREST), so this proves the two facts that choice rests on:
     // Postgres accepts both functions, and a call naming `record_key` can only be the jsonb one.
     test_on!(fixture(), |db| {
-        for function in ["create_draft", "publish", "unpublish", "restore_version", "schedule_publish", "unschedule_publish"] {
+        for function in [
+            "create_draft",
+            "publish",
+            "unpublish",
+            "restore_version",
+            "schedule_publish",
+            "unschedule_publish",
+        ] {
             let overloads = count(
                 db,
                 &format!(
@@ -616,7 +858,10 @@ async fn both_overloads_coexist_and_a_named_record_key_reaches_the_jsonb_one() {
                 ),
             )
             .await;
-            assert_eq!(overloads, 2, "{function}: the text-keyed one and the jsonb one");
+            assert_eq!(
+                overloads, 2,
+                "{function}: the text-keyed one and the jsonb one"
+            );
         }
 
         let by_name = rpc(
@@ -633,7 +878,9 @@ async fn both_overloads_coexist_and_a_named_record_key_reaches_the_jsonb_one() {
         )
         .await
         .expect_err("a call naming record_id reaches the text-keyed one, which finds no such post");
-        assert!(refused(one_field).1.contains("no such record 99999999-9999-9999-9999-999999999999 in posts"));
+        assert!(refused(one_field)
+            .1
+            .contains("no such record 99999999-9999-9999-9999-999999999999 in posts"));
     });
 }
 
@@ -643,20 +890,36 @@ async fn both_overloads_coexist_and_a_named_record_key_reaches_the_jsonb_one() {
 async fn a_one_field_model_works_beside_a_composite_one() {
     test_on!(fixture(), |db| {
         let id = "22222222-2222-2222-2222-222222222222";
-        let created = rpc(db, r#"supatype.create_record('posts', '{"title": "Mixed"}')"#)
-            .await
-            .expect("create_record on the one-field model still answers record_id");
-        assert!(created.get("record_id").is_some() && created.get("record_key").is_none(), "{created}");
-        run(db, &format!("INSERT INTO public.posts (id, title) VALUES ('{id}', 'Seeded');")).await;
-        let saved = rpc(db, &format!(r#"supatype.save_drafts('posts', '["{id}"]'::jsonb, '{{"title": "Edited"}}', true)"#))
-            .await
-            .expect("save_drafts on the one-field model");
+        let created = rpc(
+            db,
+            r#"supatype.create_record('posts', '{"title": "Mixed"}')"#,
+        )
+        .await
+        .expect("create_record on the one-field model still answers record_id");
+        assert!(
+            created.get("record_id").is_some() && created.get("record_key").is_none(),
+            "{created}"
+        );
+        run(
+            db,
+            &format!("INSERT INTO public.posts (id, title) VALUES ('{id}', 'Seeded');"),
+        )
+        .await;
+        let saved = rpc(
+            db,
+            &format!(
+                r#"supatype.save_drafts('posts', '["{id}"]'::jsonb, '{{"title": "Edited"}}', true)"#
+            ),
+        )
+        .await
+        .expect("save_drafts on the one-field model");
         assert_eq!(saved[0]["record_id"], id, "{saved}");
-        let title: String = sqlx::query_scalar("SELECT title FROM public.posts WHERE id = $1::uuid")
-            .bind(id)
-            .fetch_one(&mut *db)
-            .await
-            .unwrap();
+        let title: String =
+            sqlx::query_scalar("SELECT title FROM public.posts WHERE id = $1::uuid")
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await
+                .unwrap();
         assert_eq!(title, "Edited");
     });
 }

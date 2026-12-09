@@ -1,0 +1,38 @@
+{
+  "name": "Seat",
+  "fields": {
+    "org": {
+      "kind": "text",
+      "primaryKey": true,
+      "naturalKey": true,
+      "required": true,
+      "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+    },
+    "number": {
+      "kind": "integer",
+      "primaryKey": true,
+      "naturalKey": true,
+      "required": true,
+      "annotations": { "db": { "pgType": "INTEGER", "unique": false, "index": false } }
+    },
+    "label": {
+      "kind": "text",
+      "required": false,
+      "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } }
+    }
+  },
+  "options": {
+    "timestamps": false,
+    "softDelete": false,
+    "versions": { "drafts": true, "keep": 5 }
+  },
+  "annotations": {
+    "db": { "tableName": "seats", "indexes": [] },
+    "platform": {
+      "access": {
+        "read": { "type": "public" },
+        "update": { "type": "role", "roles": ["editor"] }
+      }
+    }
+  }
+}

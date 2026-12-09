@@ -263,6 +263,8 @@ jobs:
             --test studio_owner_guard_tests \
             --test field_bounds_enforcement_tests \
             --test versions_runtime_tests \
+            --test composite_versions_runtime_tests \
+            --test composite_versions_migration_tests \
             --test drafts_edit_tests \
             --test versions_doctor_tests \
             --test junction_access_tests \
@@ -344,3 +346,16 @@ jobs:
             --test sequence_grant_tests \
             --test registered_claim_rule_tests \
             --test database_owner_tests
+      # The shared functions carry composite-aware bodies only when a schema has a versioned model
+      # keyed on several fields. The suites written for one-field keys run again with one beside
+      # theirs, and have to mean the same thing.
+      - name: Run the one-field drafts suites against a mixed schema
+        env:
+          DATABASE_URL: postgres://supatype_admin:postgres@localhost:5432/postgres
+          SUPATYPE_FORCE_INTEGRATION_TESTS: "1"
+          SUPATYPE_TEST_MIXED_VERSIONS: "1"
+        run: |
+          cargo test \
+            --test versions_runtime_tests \
+            --test drafts_edit_tests \
+            --test baseline_versions_tests

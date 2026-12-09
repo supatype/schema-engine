@@ -30,6 +30,7 @@ fn blog() -> SchemaAst {
         "create": { "type": "role", "roles": ["editor"] },
         "update": { "type": "role", "roles": ["editor"] }
     });
+    let doc = common::composite::with_composite_companion(doc);
     parser::parse(&doc.to_string()).expect("the blog parses")
 }
 
