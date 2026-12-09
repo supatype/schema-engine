@@ -15,7 +15,9 @@
 //! so the text-keyed functions cannot reach it at all: `versioned_model()` refuses it, naming
 //! `record_key`, rather than acting on its first key column.
 
+use super::migration::quote_ident_list;
 use super::versions::HELPER_SCHEMA;
+use crate::managed::{record_column_name, ObjectNames};
 use crate::parser::accessors::{
     column_names_for, is_localized, is_primary_key, primary_key_columns, versions_of,
 };
@@ -25,9 +27,6 @@ use anyhow::{bail, Result};
 
 /// The longest a Postgres identifier may be, in bytes.
 const MAX_IDENTIFIER_BYTES: usize = 63;
-
-/// The prefix of the snapshot column that holds one key column of the record.
-pub const RECORD_PREFIX: &str = "record_";
 
 /// The types a composite key column may be cast to in the generated functions, as the registry
 /// spells them. The registry's `key_types` are spliced into statements with `%s`, so every function
@@ -55,11 +54,6 @@ impl KeyColumn {
     pub fn record_column(&self) -> String {
         quote_ident(&record_column_name(&self.column))
     }
-}
-
-/// `record_<column>`, unquoted.
-pub fn record_column_name(column: &str) -> String {
-    format!("{RECORD_PREFIX}{column}")
 }
 
 /// Whether a model keeps versions and is keyed on more than one field.
@@ -211,14 +205,6 @@ pub fn record_column_names<S: AsRef<str>>(columns: &[(S, S)]) -> Vec<String> {
 
 // ─── The snapshot table ───────────────────────────────────────────────────────
 
-fn quoted_list<S: AsRef<str>>(columns: &[S]) -> String {
-    columns
-        .iter()
-        .map(|c| quote_ident(c.as_ref()))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The `record_*` columns of a snapshot table, one per key column, in key order.
 fn record_column_defs(columns: &[(String, String)]) -> String {
     columns
@@ -240,12 +226,15 @@ pub fn create_composite_versions_table_sql(
     table: &str,
     versions_table: &str,
     columns: &[(String, String)],
+    names: &ObjectNames,
     with_foreign_key: bool,
 ) -> String {
     let records = record_column_names(columns);
     let keys: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
-    let fk_name = crate::managed::versions_record_fkey_name(versions_table, &records);
-    let unique_name = crate::managed::versions_record_key_name_for(versions_table, &records);
+    let fk_name = names.foreign_key_over(versions_table, &records);
+    let mut unique_over: Vec<&str> = records.iter().map(String::as_str).collect();
+    unique_over.push("version");
+    let unique_name = names.unique_over(versions_table, &unique_over);
     let pk_name = crate::managed::primary_key_name(versions_table);
     let (schema_q, versions_q) = (quote_ident(schema), quote_ident(versions_table));
     // Left to the reconcile when the model's key is not in place yet: see the one-field form.
@@ -253,9 +242,9 @@ pub fn create_composite_versions_table_sql(
         format!(
             "CONSTRAINT {}\n      FOREIGN KEY ({}) REFERENCES {schema_q}.{} ({}) ON DELETE CASCADE,\n    ",
             quote_ident(&fk_name),
-            quoted_list(&records),
+            quote_ident_list(&records),
             quote_ident(table),
-            quoted_list(&keys),
+            quote_ident_list(&keys),
         )
     } else {
         String::new()
@@ -273,7 +262,7 @@ pub fn create_composite_versions_table_sql(
         record_defs = record_column_defs(columns),
         state = super::versions::snapshot_state_columns_sql(versions_table),
         unique_q = quote_ident(&unique_name),
-        records_q = quoted_list(&records),
+        records_q = quote_ident_list(&records),
         index = composite_record_index_sql(schema, versions_table, columns),
     )
 }
@@ -290,7 +279,7 @@ pub fn composite_record_index_sql(
         quote_ident(&super::versions::versions_record_index_name(versions_table)),
         quote_ident(schema),
         quote_ident(versions_table),
-        quoted_list(&record_column_names(columns)),
+        quote_ident_list(&record_column_names(columns)),
     )
 }
 
@@ -318,12 +307,12 @@ fn param_types(key: &[KeyColumn]) -> String {
 
 /// `"org", "seat"`: the model's own key columns.
 fn key_columns_q(key: &[KeyColumn]) -> String {
-    quoted_list(&key.iter().map(|k| k.column.as_str()).collect::<Vec<_>>())
+    quote_ident_list(&key.iter().map(|k| k.column.as_str()).collect::<Vec<_>>())
 }
 
 /// `"record_org", "record_seat"`: the snapshot's record columns.
 fn record_columns_q(key: &[KeyColumn]) -> String {
-    quoted_list(&record_column_names_of(key))
+    quote_ident_list(&record_column_names_of(key))
 }
 
 fn record_column_names_of(key: &[KeyColumn]) -> Vec<String> {

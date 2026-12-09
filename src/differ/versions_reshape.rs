@@ -12,10 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{DiffOutput, Operation, Risk};
 use crate::introspector::tables::DbTable;
+use crate::managed::{key_column_name, record_column_name, RECORD_PREFIX};
 use crate::parser::ast::ModelAst;
-
-/// The prefix every snapshot column that names a record carries.
-const RECORD_PREFIX: &str = "record_";
 
 /// What a snapshot table holds, counted when the push is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,14 +67,14 @@ impl VersionsReshape {
     /// The old and the new key as text: names alone, or names with types when only a type moved.
     fn key_texts(&self) -> (String, String) {
         let names = |cols: &[(String, String)]| -> Vec<String> {
-            cols.iter().map(|(c, _)| key_name(c)).collect()
+            cols.iter().map(|(c, _)| key_column_name(c)).collect()
         };
         if names(&self.from) != names(&self.to) {
             return (names(&self.from).join(", "), names(&self.to).join(", "));
         }
         let typed = |cols: &[(String, String)]| -> String {
             cols.iter()
-                .map(|(c, t)| format!("{} {}", key_name(c), spelled(t)))
+                .map(|(c, t)| format!("{} {}", key_column_name(c), spelled(t)))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -101,20 +99,13 @@ impl VersionsReshape {
     }
 }
 
-fn key_name(record_column: &str) -> String {
-    record_column
-        .strip_prefix(RECORD_PREFIX)
-        .unwrap_or(record_column)
-        .to_string()
-}
-
 /// The record columns `model`'s snapshot table should have, as `(column, type)`.
 pub fn expected_record_columns(model: &ModelAst) -> Vec<(String, String)> {
     use crate::generator::sql::composite_versions::{composite_key, record_pairs};
     if crate::parser::accessors::primary_key_columns(model).len() > 1 {
         return record_pairs(&composite_key(model))
             .into_iter()
-            .map(|(c, t)| (format!("{RECORD_PREFIX}{c}"), t))
+            .map(|(c, t)| (record_column_name(&c), t))
             .collect();
     }
     let (_, record_id_type) = super::table_diff::versions_record_id(model);

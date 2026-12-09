@@ -534,29 +534,25 @@ pub fn versions_record_columns<S: AsRef<str>>(key_columns: &[S]) -> Vec<String> 
         [] | [_] => vec!["record_id".to_string()],
         _ => key_columns
             .iter()
-            .map(|c| format!("record_{}", c.as_ref()))
+            .map(|c| record_column_name(c.as_ref()))
             .collect(),
     }
 }
 
-/// Name of the foreign key from a snapshot table's record columns to the model's key: Postgres's
-/// own for it. One column is `foreign_key_name(vt, "record_id")`.
-pub fn versions_record_fkey_name<S: AsRef<str>>(
-    versions_table: &str,
-    record_columns: &[S],
-) -> String {
-    foreign_key_name_over(versions_table, record_columns)
+/// The prefix of the snapshot column that holds one key column of a composite key's record.
+pub const RECORD_PREFIX: &str = "record_";
+
+/// `record_<column>`: the snapshot column that holds one key column, unquoted.
+pub fn record_column_name(column: &str) -> String {
+    format!("{RECORD_PREFIX}{column}")
 }
 
-/// Name of the unique constraint over a snapshot table's record columns and `version`: Postgres's
-/// own for it. One column is [`versions_record_key_name`].
-pub fn versions_record_key_name_for<S: AsRef<str>>(
-    versions_table: &str,
-    record_columns: &[S],
-) -> String {
-    let mut columns: Vec<&str> = record_columns.iter().map(AsRef::as_ref).collect();
-    columns.push("version");
-    unique_name_over(versions_table, &columns)
+/// The key column a snapshot's `record_<column>` holds: [`record_column_name`] undone.
+pub fn key_column_name(record_column: &str) -> String {
+    record_column
+        .strip_prefix(RECORD_PREFIX)
+        .unwrap_or(record_column)
+        .to_string()
 }
 
 /// Name of a policy on `table` (`{table}_{suffix}`), fitted to the limit as Postgres fits its own.
@@ -699,9 +695,11 @@ fn claim_stated_names(models: &[&ModelAst], junctions: &[&JunctionTableAst], ch:
             let key = crate::parser::accessors::primary_key_columns(model);
             let record = versions_record_columns(&key);
             let (key_name, fkey_name) = if record.len() > 1 {
+                let mut over: Vec<&str> = record.iter().map(String::as_str).collect();
+                over.push("version");
                 (
-                    versions_record_key_name_for(&vt, &record),
-                    versions_record_fkey_name(&vt, &record),
+                    unique_name_over(&vt, &over),
+                    foreign_key_name_over(&vt, &record),
                 )
             } else {
                 (

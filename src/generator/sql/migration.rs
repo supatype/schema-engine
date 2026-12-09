@@ -1308,6 +1308,7 @@ fn render_operation_reconciled(
                 table,
                 versions_table,
                 record_columns,
+                names,
                 !foreign_key_later,
             ),
         ),
@@ -2564,10 +2565,10 @@ fn generated_column_sql(
 }
 
 /// `"a", "b"`: each name quoted, comma-separated, for a column list.
-pub(crate) fn quote_ident_list(names: &[String]) -> String {
+pub(crate) fn quote_ident_list<S: AsRef<str>>(names: &[S]) -> String {
     names
         .iter()
-        .map(|n| quote_ident(n))
+        .map(|n| quote_ident(n.as_ref()))
         .collect::<Vec<_>>()
         .join(", ")
 }

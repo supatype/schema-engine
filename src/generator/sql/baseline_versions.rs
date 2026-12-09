@@ -139,7 +139,7 @@ impl BaselineModel {
         }
         self.composite_key
             .iter()
-            .map(|c| quote_ident(&format!("record_{c}")))
+            .map(|c| quote_ident(&crate::managed::record_column_name(c)))
             .collect()
     }
 
