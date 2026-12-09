@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 
 /// Files outside `src/parser` that still read one column by hand, until their piece moves over.
 const ALLOWED: &[&str] = &[
-    "src/desired/mod.rs",
     "src/generator/openapi/mod.rs",
     "src/generator/seed_model.rs",
     "src/generator/sql/graphql_names.rs",
@@ -22,12 +21,9 @@ const ALLOWED: &[&str] = &[
     "src/generator/studio/mod.rs",
     "src/generator/typescript/admin.rs",
     "src/generator/typescript/relationships.rs",
-    "src/generator/typescript/seed.rs",
     "src/legacy_names.rs",
-    "src/managed.rs",
     "src/seed/errors.rs",
     "src/seed/execute.rs",
-    "src/seed/plan.rs",
     "src/seed/validate.rs",
 ];
 
@@ -71,7 +67,8 @@ fn nothing_reads_one_foreign_key_column_outside_the_parser() {
     );
 }
 
-/// The scan itself: each read is caught, and a name that only starts like one is not.
+/// The scan itself: each read is caught, and a name that only starts like one is not. A method
+/// of that name (`ch.foreign_key(table, columns)`) is a call, not a read of the field.
 #[test]
 fn the_scan_tells_a_read_from_a_lookalike() {
     for read in [
@@ -86,6 +83,7 @@ fn the_scan_tells_a_read_from_a_lookalike() {
         "column.references_column",
         "// rel.foreign_key is the one column",
         "let foreign_key = 1;",
+        "ch.foreign_key(&junction.name, &columns)",
     ] {
         assert!(!reads_one_column(lookalike), "{lookalike} is not a read");
     }
@@ -99,7 +97,8 @@ fn reads_one_column(line: &str) -> bool {
     READS.iter().any(|read| {
         line.match_indices(read).any(|(at, _)| {
             let next = line[at + read.len()..].chars().next();
-            read.ends_with('(') || !next.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            read.ends_with('(')
+                || !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
         })
     })
 }

@@ -577,9 +577,14 @@ pub struct BlockDefinitionAst {
 pub struct RelationFieldAst {
     pub cardinality: RelationCardinality,
     pub target: String,
+    /// The one link column of a relation to a one-field key, as the schema or the CLI named it.
+    /// Not the answer for a relation to a composite key, which links through `foreign_keys`;
+    /// read the columns through `accessors::relation_columns`, which answers for both.
     pub foreign_key: Option<String>,
-    pub references: Option<String>, // referenced column, default "id"
-    pub through: Option<String>,    // junction table for manyToMany
+    /// The referenced column of a relation to a one-field key, default "id". Read through
+    /// `accessors::relation_columns`, as for `foreign_key`.
+    pub references: Option<String>,
+    pub through: Option<String>, // junction table for manyToMany
     pub on_delete: Option<String>,
     pub on_update: Option<String>,
     /// True when the corresponding hasOne on the other side requires the FK to be UNIQUE.

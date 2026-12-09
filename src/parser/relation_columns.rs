@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use anyhow::{bail, Result};
 
 use super::accessors::{
-    column_names_for, default_foreign_key_column, field_pg_type, is_required, primary_key_fields,
+    column_names_for, default_foreign_key_column, field_pg_type, is_required,
+    key_columns_with_types, primary_key_fields,
 };
 use super::ast::{FieldAst, ModelAst, RelationCardinality, RelationFieldAst, SchemaAst};
 use crate::managed::clip_identifier;
@@ -33,6 +34,9 @@ struct Target {
     types: Vec<String>,
 }
 
+/// The models by name, built once per resolution: every relation looks its target up here.
+type Models<'a> = BTreeMap<&'a str, &'a ModelAst>;
+
 /// What resolution found for one relation.
 struct Resolved {
     foreign_keys: Vec<String>,
@@ -44,8 +48,9 @@ struct Resolved {
 pub fn resolve(mut ast: SchemaAst) -> Result<SchemaAst> {
     refuse_columns_on_inverse_relations(&ast)?;
     let mut found = Vec::new();
+    let models = model_index(&ast);
     for (index, model) in ast.models.iter().enumerate() {
-        for (field, resolved) in resolve_model(&ast, model)? {
+        for (field, resolved) in resolve_model(&models, model)? {
             found.push((index, field, resolved));
         }
     }
@@ -60,6 +65,15 @@ pub fn resolve(mut ast: SchemaAst) -> Result<SchemaAst> {
     }
     super::validator::validate_relation_columns(&ast)?;
     Ok(ast)
+}
+
+/// Each model by name; the first of two with one name, as a search by name finds it.
+fn model_index(ast: &SchemaAst) -> Models<'_> {
+    let mut models = Models::new();
+    for model in &ast.models {
+        models.entry(model.name.as_str()).or_insert(model);
+    }
+    models
 }
 
 /// V5: only the model that holds a link names its columns.
@@ -84,22 +98,23 @@ fn refuse_columns_on_inverse_relations(ast: &SchemaAst) -> Result<()> {
 }
 
 /// The model `name` when it is keyed by more than one field.
-fn composite_target(ast: &SchemaAst, name: &str) -> Option<Target> {
-    let model = ast.models.iter().find(|m| m.name == name)?;
-    let fields = primary_key_fields(model);
-    if fields.len() < 2 {
+fn composite_target(models: &Models<'_>, name: &str) -> Option<Target> {
+    let model = models.get(name)?;
+    let (key, types): (Vec<String>, Vec<String>) =
+        key_columns_with_types(model).into_iter().unzip();
+    if key.len() < 2 {
         return None;
     }
     Some(Target {
         model: model.name.clone(),
-        key: fields.iter().map(|(column, _)| column.clone()).collect(),
-        types: fields.iter().map(|(_, f)| field_pg_type(f)).collect(),
+        key,
+        types,
     })
 }
 
 /// Each composite relation of `model`, resolved in declaration order.
-fn resolve_model(ast: &SchemaAst, model: &ModelAst) -> Result<Vec<(String, Resolved)>> {
-    let mut declared = declared_columns(ast, model);
+fn resolve_model(models: &Models<'_>, model: &ModelAst) -> Result<Vec<(String, Resolved)>> {
+    let mut declared = declared_columns(models, model);
     let mut found = Vec::new();
     for (name, field) in &model.fields {
         let FieldAst::Relation(rel) = field else {
@@ -108,11 +123,11 @@ fn resolve_model(ast: &SchemaAst, model: &ModelAst) -> Result<Vec<(String, Resol
         if !matches!(rel.cardinality, RelationCardinality::BelongsTo) {
             continue;
         }
-        if let Some(target) = composite_target(ast, &rel.target) {
+        if let Some(target) = composite_target(models, &rel.target) {
             let resolved = resolve_relation(model, name, rel, &target, &mut declared)?;
             found.push((name.clone(), resolved));
         } else {
-            refuse_surplus_columns(ast, model, name, rel)?;
+            refuse_surplus_columns(models, model, name, rel)?;
         }
     }
     Ok(found)
@@ -120,37 +135,39 @@ fn resolve_model(ast: &SchemaAst, model: &ModelAst) -> Result<Vec<(String, Resol
 
 /// V1 for a one-field target: it takes one column, however many were named.
 fn refuse_surplus_columns(
-    ast: &SchemaAst,
+    models: &Models<'_>,
     model: &ModelAst,
     name: &str,
     rel: &RelationFieldAst,
 ) -> Result<()> {
     let named = &rel.annotations.db.foreign_keys;
-    let Some(target) = ast.models.iter().find(|m| m.name == rel.target) else {
+    let Some(target) = models.get(rel.target.as_str()) else {
         return Ok(());
     };
     if named.len() < 2 {
         return Ok(());
     }
-    let key = primary_key_fields(target);
-    let key: Vec<String> = key.into_iter().map(|(column, _)| column).collect();
+    let key: Vec<String> = primary_key_fields(target)
+        .into_iter()
+        .map(|(column, _)| column)
+        .collect();
     bail!("{}", wrong_count(model, name, &target.name, named, &key));
 }
 
 /// The columns every field of `model` other than a composite relation declares.
-fn declared_columns(ast: &SchemaAst, model: &ModelAst) -> BTreeMap<String, ColumnOwner> {
+fn declared_columns(models: &Models<'_>, model: &ModelAst) -> BTreeMap<String, ColumnOwner> {
     let mut declared = BTreeMap::new();
     for (name, field) in &model.fields {
         if let FieldAst::Relation(rel) = field {
             if matches!(rel.cardinality, RelationCardinality::BelongsTo)
-                && composite_target(ast, &rel.target).is_some()
+                && composite_target(models, &rel.target).is_some()
             {
                 continue;
             }
         }
         for column in column_names_for(name, field) {
             let owner = ColumnOwner {
-                pg_type: declared_type(ast, field),
+                pg_type: declared_type(models, field),
                 required: is_required(field),
             };
             declared.entry(column).or_insert(owner);
@@ -160,13 +177,12 @@ fn declared_columns(ast: &SchemaAst, model: &ModelAst) -> BTreeMap<String, Colum
 }
 
 /// The type of the column a field holds. A one-field relation holds its target's key type.
-fn declared_type(ast: &SchemaAst, field: &FieldAst) -> String {
+fn declared_type(models: &Models<'_>, field: &FieldAst) -> String {
     let FieldAst::Relation(rel) = field else {
         return field_pg_type(field);
     };
-    ast.models
-        .iter()
-        .find(|m| m.name == rel.target)
+    models
+        .get(rel.target.as_str())
         .and_then(|target| {
             primary_key_fields(target)
                 .first()
@@ -236,7 +252,7 @@ fn states_default(name: &str, rel: &RelationFieldAst) -> bool {
         return true;
     };
     let squash = |s: &str| s.replace('_', "").to_lowercase();
-    squash(sent) == squash(&format!("{name}_id"))
+    squash(sent) == squash(&default_foreign_key_column(name))
 }
 
 fn default_columns(name: &str, rel: &RelationFieldAst, target: &Target) -> Vec<String> {

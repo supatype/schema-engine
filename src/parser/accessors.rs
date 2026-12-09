@@ -326,12 +326,7 @@ pub(crate) fn is_localized(field: &FieldAst) -> bool {
 pub fn column_names_for(field_name: &str, field: &FieldAst) -> Vec<String> {
     match field {
         FieldAst::Relation(rel) => match rel.cardinality {
-            RelationCardinality::BelongsTo if rel.is_composite() => rel
-                .foreign_keys
-                .iter()
-                .filter(|column| !rel.shared_columns.contains(column))
-                .cloned()
-                .collect(),
+            RelationCardinality::BelongsTo if rel.is_composite() => owned_link_columns(rel),
             RelationCardinality::BelongsTo => {
                 vec![rel
                     .foreign_key
@@ -349,6 +344,16 @@ pub fn column_names_for(field_name: &str, field: &FieldAst) -> Vec<String> {
         FieldAst::SoftDelete => vec!["deleted_at".into()],
         _ => vec![field_name.to_string()],
     }
+}
+
+/// The link columns a composite relation owns: all of them but those another field of the model
+/// declares.
+pub fn owned_link_columns(rel: &RelationFieldAst) -> Vec<String> {
+    rel.foreign_keys
+        .iter()
+        .filter(|column| !rel.shared_columns.contains(column))
+        .cloned()
+        .collect()
 }
 
 /// The link columns of a relation, each with the column of the target it holds, in key order.
@@ -412,6 +417,14 @@ pub fn primary_key_fields(model: &ModelAst) -> Vec<(String, &FieldAst)> {
                 .into_iter()
                 .map(move |column| (column, field))
         })
+        .collect()
+}
+
+/// The columns of a model's key with their Postgres types, in key order.
+pub fn key_columns_with_types(model: &ModelAst) -> Vec<(String, String)> {
+    primary_key_fields(model)
+        .into_iter()
+        .map(|(column, field)| (column, field_pg_type(field)))
         .collect()
 }
 
