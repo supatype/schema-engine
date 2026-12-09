@@ -167,9 +167,11 @@ pub enum Operation {
     },
     CreateJunctionTable {
         table: String,
-        fk_a: String,
+        /// The junction columns that hold model A's key: one, or one per field of a composite key.
+        fk_a: Vec<String>,
         table_a: String,
-        fk_b: String,
+        /// As `fk_a`, for model B.
+        fk_b: Vec<String>,
         table_b: String,
         risk: Risk,
     },

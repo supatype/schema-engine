@@ -26,6 +26,7 @@ use supatype_engine::{introspector, parser, push, state::migration_history};
 const FIXTURES: &[&str] = &[
     "basic_blog",
     "cms_content",
+    "composite_relations",
     "conformance_matrix",
     "ecommerce",
     "five_model_blog",
@@ -50,6 +51,7 @@ const SQL_GOLDEN_FIXTURES: &[&str] = &[
     "ecommerce",
     "five_model_blog",
     "many_to_many",
+    "composite_relations",
     "versioned_blog",
     "kitchen_sink_example",
     "vector_search",
@@ -368,6 +370,7 @@ macro_rules! golden_fixtures {
 golden_fixtures!(
     basic_blog,
     cms_content,
+    composite_relations,
     conformance_matrix,
     ecommerce,
     five_model_blog,

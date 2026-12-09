@@ -5,60 +5,12 @@
 
 use serde_json::{json, Value};
 use supatype_engine::parser;
+
+#[path = "common/composite.rs"]
+mod composite;
+use composite::*;
 use supatype_engine::parser::accessors::{column_names_for, junction_side_columns, JunctionSide};
 use supatype_engine::parser::ast::{FieldAst, RelationFieldAst, SchemaAst};
-
-fn text(required: bool) -> Value {
-    json!({ "kind": "text", "required": required,
-            "annotations": { "db": { "pgType": "TEXT", "unique": false } } })
-}
-
-fn text_key() -> Value {
-    json!({ "kind": "text", "primaryKey": true, "naturalKey": true, "required": true,
-            "annotations": { "db": { "pgType": "TEXT", "unique": false } } })
-}
-
-fn uuid(required: bool) -> Value {
-    json!({ "kind": "uuid", "required": required,
-            "annotations": { "db": { "pgType": "UUID", "unique": false } } })
-}
-
-fn model(name: &str, table: &str, fields: Value) -> Value {
-    json!({ "name": name, "fields": fields,
-            "options": { "timestamps": false, "softDelete": false, "singleton": false },
-            "annotations": { "db": { "tableName": table, "indexes": [] }, "platform": {} } })
-}
-
-/// A model keyed by (org, seat).
-fn membership() -> Value {
-    model(
-        "Membership",
-        "membership",
-        json!({ "org": text_key(), "seat": text_key(), "label": text(false) }),
-    )
-}
-
-/// A relation to `Membership`. `db` holds what the CLI puts under `annotations.db`.
-fn link(required: bool, db: Value) -> Value {
-    json!({ "kind": "relation", "cardinality": "belongsTo", "target": "Membership",
-            "required": required, "annotations": { "db": db } })
-}
-
-fn assignment(fields: Value) -> Value {
-    model("Assignment", "assignment", fields)
-}
-
-fn doc(models: Vec<Value>) -> String {
-    json!({ "astVersion": 2, "models": models }).to_string()
-}
-
-fn parse_with(fields: Value) -> Result<SchemaAst, String> {
-    parser::parse(&doc(vec![membership(), assignment(fields)])).map_err(|e| e.to_string())
-}
-
-fn parsed(fields: Value) -> SchemaAst {
-    parse_with(fields).expect("the schema parses")
-}
 
 fn refused(fields: Value) -> String {
     parse_with(fields).expect_err("the schema is refused")

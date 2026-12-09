@@ -79,6 +79,7 @@ type ConstraintRow = (
     String,
     bool,
     bool,
+    Option<Vec<String>>,
 );
 
 /// The `ON DELETE` (or `ON UPDATE`) action as `information_schema.referential_constraints` spells it,
@@ -93,6 +94,16 @@ fn delete_rule(confdeltype: &str) -> Option<String> {
         _ => return None,
     };
     Some(rule.to_string())
+}
+
+/// `rule`, with the columns a `SET NULL` is limited to when it names some.
+fn spell_delete(rule: String, set_null_columns: Option<Vec<String>>) -> String {
+    match set_null_columns {
+        Some(columns) if rule == "SET NULL" && !columns.is_empty() => {
+            crate::managed::set_null_columns_spelling(&columns)
+        }
+        _ => rule,
+    }
 }
 
 /// `MATCH` as SQL spells it, from `pg_constraint.confmatchtype`.
@@ -141,7 +152,12 @@ pub async fn read(conn: &mut PgConnection, schema: &str) -> Result<Vec<DbConstra
             NULLIF(con.confupdtype::text, ' '),
             con.confmatchtype::text,
             con.condeferrable,
-            con.condeferred
+            con.condeferred,
+            -- The columns a foreign key's `ON DELETE SET NULL (cols)` empties: null for every key
+            -- that empties all of its own, which is every key but one over a shared column.
+            (SELECT array_agg(a.attname::text ORDER BY k.ord)
+               FROM unnest(con.confdelsetcols) WITH ORDINALITY AS k(attnum, ord)
+               JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum)
         FROM pg_constraint con
         JOIN pg_class rel ON rel.oid = con.conrelid
         JOIN pg_namespace ns ON ns.oid = rel.relnamespace
@@ -178,6 +194,7 @@ pub async fn read(conn: &mut PgConnection, schema: &str) -> Result<Vec<DbConstra
         confmatchtype,
         condeferrable,
         condeferred,
+        set_null_columns,
     ) in rows
     {
         let constraint = match contype.as_str() {
@@ -218,7 +235,10 @@ pub async fn read(conn: &mut PgConnection, schema: &str) -> Result<Vec<DbConstra
                 foreign_schema,
                 foreign_columns: Some(foreign_columns.unwrap_or_default()),
                 check_expression: None,
-                on_delete: confdeltype.as_deref().and_then(delete_rule),
+                on_delete: confdeltype
+                    .as_deref()
+                    .and_then(delete_rule)
+                    .map(|rule| spell_delete(rule, set_null_columns)),
                 definition: Some(definition),
                 comment,
                 foreign_key_options: Some(ForeignKeyOptions {

@@ -296,6 +296,7 @@ jobs:
             --test trigger_ledger_tests \
             --test key_guard_tests \
             --test composite_key_tests \
+            --test composite_relation_tests \
             --test index_ledger_tests \
             --test versions_ledger_tests \
             --test view_ledger_tests \
