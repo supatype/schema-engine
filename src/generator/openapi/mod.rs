@@ -22,7 +22,7 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
         let schema_name = &model.name;
 
         // ─── Component schema ─────────────────────────────────────────────────
-        let schema = build_model_schema(&ast, model);
+        let schema = build_model_schema(ast, model);
         schemas.insert(schema_name.clone(), schema);
 
         // ─── List + create path ───────────────────────────────────────────────
