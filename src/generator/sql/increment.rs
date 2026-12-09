@@ -32,7 +32,9 @@
 
 use super::versions::{write_search_path, HELPER_SCHEMA, RPC_SCHEMA};
 use crate::differ::FieldMaskingTier;
-use crate::parser::accessors::{column_names_for, database_fills, db_foreign_key, db_table_name};
+use crate::parser::accessors::{
+    column_names_for, database_fills, db_table_name, relation_columns, scalar_marked_foreign_key,
+};
 use crate::parser::ast::{FieldAst, ModelAst, RelationCardinality, SchemaAst};
 use crate::sql_quote::{do_block, quote_ident, quote_literal};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,11 +136,18 @@ fn number_type(field: &FieldAst) -> Option<String> {
 fn foreign_key_columns(model: &ModelAst) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (name, field) in &model.fields {
-        if matches!(field, FieldAst::Relation(rel) if matches!(rel.cardinality, RelationCardinality::BelongsTo))
-        {
-            // The column the relation names, and the one the CLI's annotation names.
+        let FieldAst::Relation(rel) = field else {
+            continue;
+        };
+        if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+            // The columns the relation owns, then every column that links it: for a target with a
+            // composite key that includes a column the model shares with its own fields.
             out.extend(column_names_for(name, field));
-            out.extend(db_foreign_key(field, name));
+            out.extend(
+                relation_columns(name, rel)
+                    .into_iter()
+                    .map(|(column, _)| column),
+            );
         }
     }
     out
@@ -148,9 +157,9 @@ fn foreign_key_columns(model: &ModelAst) -> BTreeSet<String> {
 /// (serial, identity, generated), one the engine fills in itself (`server_generated`), or one that
 /// names a row of another table (`foreign_keys`, and a field annotated as a foreign key).
 fn is_countable(field: &FieldAst, columns: &[String], foreign_keys: &BTreeSet<String>) -> bool {
-    let annotated = crate::parser::ast::scalar_of(field).is_some_and(|f| {
-        f.annotations.db.server_generated || f.annotations.db.foreign_key.is_some()
-    });
+    let filled =
+        crate::parser::ast::scalar_of(field).is_some_and(|f| f.annotations.db.server_generated);
+    let annotated = filled || scalar_marked_foreign_key(field);
     !database_fills(field) && !annotated && !columns.iter().any(|c| foreign_keys.contains(c))
 }
 
