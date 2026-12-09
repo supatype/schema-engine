@@ -115,15 +115,15 @@ fn emit_table(ast: &SchemaAst, model: &ModelAst, out: &mut String) {
     out.push_str(&format!("      {table}: {{\n"));
 
     out.push_str("        Row: {\n");
-    emit_fields(model, Mode::Row, out, "          ");
+    emit_fields(ast, model, Mode::Row, out, "          ");
     out.push_str("        }\n");
 
     out.push_str("        Insert: {\n");
-    emit_fields(model, Mode::Insert, out, "          ");
+    emit_fields(ast, model, Mode::Insert, out, "          ");
     out.push_str("        }\n");
 
     out.push_str("        Update: {\n");
-    emit_fields(model, Mode::Update, out, "          ");
+    emit_fields(ast, model, Mode::Update, out, "          ");
     out.push_str("        }\n");
     emit_drafts_mark(model, out, "        ");
 
@@ -149,7 +149,13 @@ pub(crate) enum Mode {
 }
 
 /// One object body: every column of `model`, in `mode`, indented by `ind`.
-pub(crate) fn emit_fields(model: &ModelAst, mode: Mode, out: &mut String, ind: &str) {
+pub(crate) fn emit_fields(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    mode: Mode,
+    out: &mut String,
+    ind: &str,
+) {
     for (name, field) in &model.fields {
         match field {
             FieldAst::Relation(rel) => {
@@ -162,7 +168,12 @@ pub(crate) fn emit_fields(model: &ModelAst, mode: Mode, out: &mut String, ind: &
                 // `RelatedTo<X, { required: true }>` produced `x_id: string | null` over a column
                 // that rejects null: the generated type contradicted the schema it was generated
                 // from, and said the safer-looking thing while being the wrong one.
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.is_composite() {
+                    // One column per key field, each typed as that key field is.
+                    for (column, ts) in super::relationships::owned_link_columns(ast, rel) {
+                        emit_one(&column, &ts, !rel.required, false, mode, out, ind);
+                    }
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                     let fk_col = super::relationships::foreign_key_column(name, rel);
                     // When the FK column is also declared explicitly as a scalar
                     // field (the `author: RelatedTo<…>` + `author_id` pattern),

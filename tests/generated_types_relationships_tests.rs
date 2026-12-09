@@ -192,3 +192,113 @@ fn an_optional_json_object_shape_is_nullable_and_a_required_one_is_not() {
         );
     }
 }
+
+/// `Membership` is keyed by (`org`, `seat`); `Assignment` declares `org` itself and links to it, so
+/// the relation owns only `membership_seat`. `Tag` is many-to-many with `Membership`.
+fn composite_schema() -> &'static str {
+    r#"{
+  "astVersion": 2,
+  "models": [
+    {
+      "name": "Membership",
+      "annotations": { "db": { "tableName": "membership" } },
+      "fields": {
+        "org": { "kind": "text", "required": true, "primaryKey": true, "naturalKey": true },
+        "seat": { "kind": "text", "required": true, "primaryKey": true, "naturalKey": true },
+        "tags": { "kind": "relation", "cardinality": "manyToMany", "target": "Tag" }
+      }
+    },
+    {
+      "name": "Tag",
+      "annotations": { "db": { "tableName": "tag" } },
+      "fields": { "id": { "kind": "uuid", "required": true, "primaryKey": true } }
+    },
+    {
+      "name": "Assignment",
+      "annotations": { "db": { "tableName": "assignment" } },
+      "fields": {
+        "id": { "kind": "uuid", "required": true, "primaryKey": true },
+        "org": { "kind": "text", "required": true },
+        "membership": {
+          "kind": "relation", "cardinality": "belongsTo", "target": "Membership",
+          "required": true,
+          "annotations": { "db": { "foreignKeys": ["org", "membership_seat"] } }
+        }
+      }
+    }
+  ]
+}"#
+}
+
+fn composite_both() -> [String; 2] {
+    let ast = parser::parse(composite_schema()).expect("schema parses");
+    [
+        types::generate(&ast).expect("types generate"),
+        augmentation::generate(&ast).expect("augmentation generates"),
+    ]
+}
+
+#[test]
+fn a_belongs_to_a_two_field_key_is_one_relationship_over_both_columns() {
+    for src in composite_both() {
+        let assignment = table(&src, "assignment");
+        assert!(
+            assignment.contains("columns: [\"org\", \"membership_seat\"]"),
+            "{assignment}"
+        );
+        assert!(
+            assignment.contains("referencedColumns: [\"org\", \"seat\"]"),
+            "{assignment}"
+        );
+        assert!(
+            assignment.contains("referencedRelation: \"membership\""),
+            "{assignment}"
+        );
+        assert!(assignment.contains("isOneToOne: false"), "{assignment}");
+    }
+}
+
+/// The link column the relation creates is typed from the target's key field and is required
+/// because the relation is; `org` is the model's own field and appears once.
+#[test]
+fn the_link_column_is_typed_from_its_key_field_and_a_shared_one_appears_once() {
+    for src in composite_both() {
+        let assignment = table(&src, "assignment");
+        assert!(
+            assignment.contains("membership_seat: string"),
+            "{assignment}"
+        );
+        assert!(
+            assignment.contains("membership_seat?: string"),
+            "{assignment}"
+        );
+        let org_lines = assignment
+            .lines()
+            .filter(|l| l.trim_start().starts_with("org"))
+            .count();
+        assert_eq!(
+            org_lines, 3,
+            "once in Row, Insert and Update:
+{assignment}"
+        );
+    }
+}
+
+#[test]
+fn a_composite_side_of_a_junction_has_one_column_per_key_field() {
+    for src in composite_both() {
+        let junction = table(&src, "membership_tag");
+        assert!(junction.contains("membership_org: string"), "{junction}");
+        assert!(junction.contains("membership_seat: string"), "{junction}");
+        assert!(junction.contains("tag_id: string"), "{junction}");
+        assert!(
+            junction.contains("columns: [\"membership_org\", \"membership_seat\"]"),
+            "{junction}"
+        );
+        assert!(
+            junction.contains("referencedColumns: [\"org\", \"seat\"]"),
+            "{junction}"
+        );
+        assert!(junction.contains("columns: [\"tag_id\"]"), "{junction}");
+    }
+}

@@ -18,8 +18,16 @@ struct ForeignKey {
     delete_set_columns: Option<Vec<String>>,
 }
 
+type ForeignKeyRow = (
+    String,
+    Vec<String>,
+    Vec<String>,
+    String,
+    Option<Vec<String>>,
+);
+
 async fn foreign_keys(pool: &sqlx::PgPool, table: &str) -> Vec<ForeignKey> {
-    let rows: Vec<(String, Vec<String>, Vec<String>, String, Option<Vec<String>>)> = sqlx::query_as(
+    let rows: Vec<ForeignKeyRow> = sqlx::query_as(
         "SELECT c.conname::text, \
                 ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n, o) \
                       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.o), \
@@ -37,13 +45,15 @@ async fn foreign_keys(pool: &sqlx::PgPool, table: &str) -> Vec<ForeignKey> {
     .await
     .expect("read the foreign keys");
     rows.into_iter()
-        .map(|(name, columns, referenced, on_delete, delete_set_columns)| ForeignKey {
-            name,
-            columns,
-            referenced,
-            on_delete,
-            delete_set_columns,
-        })
+        .map(
+            |(name, columns, referenced, on_delete, delete_set_columns)| ForeignKey {
+                name,
+                columns,
+                referenced,
+                on_delete,
+                delete_set_columns,
+            },
+        )
         .collect()
 }
 
@@ -84,7 +94,11 @@ async fn uniques(pool: &sqlx::PgPool, table: &str) -> Vec<(String, Vec<String>)>
 }
 
 async fn column_names(pool: &sqlx::PgPool, table: &str) -> Vec<String> {
-    columns(pool, table).await.into_iter().map(|c| c.0).collect()
+    columns(pool, table)
+        .await
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
 }
 
 fn default_link() -> Value {
@@ -94,7 +108,10 @@ fn default_link() -> Value {
 #[tokio::test]
 async fn a_belongs_to_a_two_field_key_is_one_foreign_key_over_both_columns() {
     common::with_integration_pool(|pool| async move {
-        let ast = schema(vec![membership(), assignment(json!({ "membership": default_link() }))]);
+        let ast = schema(vec![
+            membership(),
+            assignment(json!({ "membership": default_link() })),
+        ]);
         push(&pool, &ast).await.expect("pushes");
 
         assert_eq!(
@@ -128,7 +145,10 @@ async fn a_column_the_model_declares_is_reused_not_made_twice() {
             strings(&["membership_org", "membership_seat", "id"])
         );
         let keys = foreign_keys(&pool, "assignment").await;
-        assert_eq!(keys[0].columns, strings(&["membership_org", "membership_seat"]));
+        assert_eq!(
+            keys[0].columns,
+            strings(&["membership_org", "membership_seat"])
+        );
         assert_up_to_date(&pool, &ast).await;
     })
     .await;
@@ -154,11 +174,10 @@ async fn deleting_a_parent_sets_only_the_columns_the_relation_owns_to_null() {
         )
         .await
         .expect("a delete that sets the owned column to null");
-        let row: (String, Option<String>) =
-            sqlx::query_as("SELECT org, seat_ref FROM assignment")
-                .fetch_one(&pool)
-                .await
-                .expect("the assignment stays");
+        let row: (String, Option<String>) = sqlx::query_as("SELECT org, seat_ref FROM assignment")
+            .fetch_one(&pool)
+            .await
+            .expect("the assignment stays");
         assert_eq!(row, ("acme".to_string(), None));
         assert_up_to_date(&pool, &ast).await;
     })
@@ -176,7 +195,9 @@ async fn a_many_to_many_with_a_composite_side_keys_its_junction_on_every_column(
         );
         let tag = model("Tag", "tag", json!({ "name": text(true) }));
         let ast = schema(vec![member, tag]);
-        push(&pool, &ast).await.expect("a composite junction pushes");
+        push(&pool, &ast)
+            .await
+            .expect("a composite junction pushes");
 
         assert_eq!(
             column_names(&pool, "membership_tag").await,

@@ -851,8 +851,14 @@ fn model_foreign_keys(ast: &SchemaAst, model: &ModelAst) -> Vec<ViewForeignKey> 
 /// A junction's two foreign keys, each to its model's primary key, as the junction table has them.
 fn junction_foreign_keys(ast: &SchemaAst, junction: &JunctionTableAst) -> Vec<ViewForeignKey> {
     [
-        (junction_side_columns(junction, JunctionSide::A), &junction.model_a),
-        (junction_side_columns(junction, JunctionSide::B), &junction.model_b),
+        (
+            junction_side_columns(junction, JunctionSide::A),
+            &junction.model_a,
+        ),
+        (
+            junction_side_columns(junction, JunctionSide::B),
+            &junction.model_b,
+        ),
     ]
     .into_iter()
     .filter_map(|(columns, model_name)| {

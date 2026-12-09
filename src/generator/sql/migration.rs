@@ -1297,7 +1297,10 @@ fn create_junction_table_sql(
 ) -> String {
     // Ours by its ledger row, like any table Supatype creates (Phase 4.11), so a removed
     // many-to-many takes its junction with it.
-    let keys: Vec<&String> = sides.iter().flat_map(|(columns, _)| columns.iter()).collect();
+    let keys: Vec<&String> = sides
+        .iter()
+        .flat_map(|(columns, _)| columns.iter())
+        .collect();
     let mut parts: Vec<String> = sides
         .iter()
         .flat_map(|(columns, target)| junction_side_sql(names, schema, table, columns, target))

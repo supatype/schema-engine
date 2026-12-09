@@ -216,7 +216,20 @@ fn build_model_schema(model: &crate::parser::ast::ModelAst) -> Value {
                 // `<name>_id` that was never created, and a client generated from it sent a column
                 // PostgREST rejects.
                 // BelongsTo only: HasOne, HasMany and ManyToMany hold no column on this table.
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.is_composite() {
+                    // One column per key field. A column the model declares itself is described
+                    // by its own field, so only the ones this relation owns are added.
+                    for column in crate::parser::accessors::column_names_for(name, field) {
+                        properties.insert(
+                            column,
+                            json!({
+                                "type": "string",
+                                "nullable": true,
+                                "description": format!("FK -> {}", rel.target)
+                            }),
+                        );
+                    }
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                     let fk_default = format!("{name}_id");
                     let fk_col = rel.foreign_key.as_deref().unwrap_or(&fk_default);
                     properties.insert(

@@ -26,10 +26,13 @@ use anyhow::Result;
 
 pub(crate) use policy_loops::refuse_policy_loops;
 
+use crate::differ::table_diff::junction_parent_key;
 use crate::differ::{
     column_diff::expected_udt, constraint_diff::expected_column_uniques,
     rls_diff::expected_policies, table_diff::versions_record_id, Operation, Risk,
 };
+use crate::generator::sql::composite_links;
+use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
     constraint_helpers,
@@ -53,14 +56,11 @@ use crate::introspector::fingerprint::{
     definition_value, normalise_sql, replica_identity_sql, rls_enable_sql, ObjectKind,
     REPLICA_IDENTITY, REPLICA_IDENTITY_FULL,
 };
+use crate::managed::join_columns;
 use crate::managed::{
     comment_on_constraint, comment_on_index, comment_on_table, comment_value,
     membership_index_name, policy_name, ObjectNames,
 };
-use crate::differ::table_diff::junction_parent_key;
-use crate::generator::sql::composite_links;
-use crate::generator::sql::migration::quote_ident_list;
-use crate::managed::join_columns;
 use crate::parser::accessors::{
     auth_user_link, column_names_for, db_foreign_key, default_foreign_key_column,
     junction_side_columns, primary_key_columns, versions_of, versions_table_name, JunctionSide,
@@ -590,9 +590,11 @@ impl<'a> Builder<'a> {
                     && rel.is_composite()
                 {
                     let name = self.names.unique_over(table, &rel.foreign_keys);
-                    let create = composite_links::add_unique_sql(&self.names, self.schema, table, rel);
+                    let create =
+                        composite_links::add_unique_sql(&self.names, self.schema, table, rel);
                     self.unique(table, &name, &rel.foreign_keys, create);
-                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk {
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk
+                {
                     let column = db_foreign_key(field, field_name)
                         .unwrap_or_else(|| default_foreign_key_column(field_name));
                     let name = self.names.unique(table, &column);
@@ -662,7 +664,11 @@ impl<'a> Builder<'a> {
             };
             let (columns, ref_columns, on_delete) = if rel.is_composite() {
                 let on_delete = composite_links::on_delete_spelling(rel);
-                (rel.foreign_keys.clone(), rel.referenced_columns.clone(), on_delete)
+                (
+                    rel.foreign_keys.clone(),
+                    rel.referenced_columns.clone(),
+                    on_delete,
+                )
             } else {
                 let ref_column = rel.references.clone().unwrap_or_else(|| "id".to_string());
                 let on_delete = normalize_fk_action(rel.on_delete.as_deref().unwrap_or("restrict"));
@@ -1314,7 +1320,10 @@ impl<'a> Builder<'a> {
             (junction_side_columns(jt, JunctionSide::A), &jt.model_a),
             (junction_side_columns(jt, JunctionSide::B), &jt.model_b),
         ];
-        let key: Vec<String> = sides.iter().flat_map(|(columns, _)| columns.clone()).collect();
+        let key: Vec<String> = sides
+            .iter()
+            .flat_map(|(columns, _)| columns.clone())
+            .collect();
         self.primary_key(table, &key);
 
         for (columns, model_name) in &sides {

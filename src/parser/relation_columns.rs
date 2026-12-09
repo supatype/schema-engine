@@ -301,7 +301,7 @@ fn refuse_field_stored_elsewhere(
         return Ok(());
     };
     let stored = column_names_for(column, field);
-    if column == name || stored.first().map_or(true, |stored| stored == column) {
+    if column == name || stored.first().is_none_or(|stored| stored == column) {
         return Ok(());
     }
     let suggestion: Vec<String> = columns
