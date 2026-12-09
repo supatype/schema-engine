@@ -158,3 +158,29 @@ async fn the_key_moves_back_onto_a_column_the_same_push_adds() {
     })
     .await;
 }
+
+/// A model with no key field of its own: the engine gives it an `id`, which the test then takes
+/// away, leaving a managed table with no primary key at all.
+async fn keyless_table(pool: &sqlx::PgPool) {
+    let ast = schema(json!({ "region": text(), "code": text() }));
+    push(pool, &ast)
+        .await
+        .expect("a table with no declared key");
+    exec(pool, "ALTER TABLE public.country DROP COLUMN id CASCADE")
+        .await
+        .expect("drop the implicit key");
+}
+
+#[tokio::test]
+async fn a_table_with_no_key_gains_one_on_a_column_the_same_push_adds() {
+    common::with_integration_pool(|pool| async move {
+        keyless_table(&pool).await;
+        assert_eq!(primary_keys(&pool).await, Vec::new());
+        let keyed = schema(json!({ "id": uuid_key(), "region": text(), "code": text() }));
+        push(&pool, &keyed).await.expect("the key arrives");
+        assert_eq!(primary_keys(&pool).await, key_of(&["id"]));
+        let again = push(&pool, &keyed).await.expect("a second push");
+        assert!(matches!(again, push::Outcome::UpToDate { .. }), "{again:?}");
+    })
+    .await;
+}
