@@ -181,6 +181,32 @@ pub struct SeedRelation {
     pub required: bool,
 }
 
+impl SeedColumn {
+    /// The model and column this one points at, when it is a foreign key.
+    pub fn reference(&self) -> Option<(&str, &str)> {
+        match (&self.references, &self.references_column) {
+            (Some(target), Some(column)) => Some((target, column)),
+            _ => None,
+        }
+    }
+}
+
+impl SeedRelation {
+    /// The one foreign key column, when the relation has exactly one.
+    pub fn single_link_column(&self) -> Option<&str> {
+        self.foreign_key.as_deref()
+    }
+
+    /// The columns the relation fills: its one foreign key, or every link column of a composite
+    /// key.
+    pub fn link_columns(&self) -> Vec<&str> {
+        match self.single_link_column() {
+            Some(key) => vec![key],
+            None => self.foreign_keys.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
 /// A set of columns that identifies at most one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeedUniqueKey {

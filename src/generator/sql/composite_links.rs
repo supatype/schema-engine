@@ -7,54 +7,54 @@
 
 use super::migration::{normalize_fk_action, quote_ident_list, DEFAULT_ON_UPDATE};
 use crate::managed::{set_null_columns_spelling, ObjectNames};
-use crate::parser::accessors::{field_pg_type, primary_key_fields};
+use crate::parser::accessors::{key_columns_with_types, owned_link_columns};
 use crate::parser::ast::{RelationFieldAst, SchemaAst};
 use crate::parser::relation_columns::sets_null;
 use crate::sql_quote::{quote_ident, quote_qualified};
 
-/// The type of each key field of `model_name`, in key order.
-pub(super) fn key_field_types(ast: &SchemaAst, model_name: &str) -> Vec<String> {
-    ast.models
+/// The type of each link column of `rel`, in the order of `rel.foreign_keys`: that of the key
+/// field it holds. Resolved once for the relation.
+fn link_types(ast: &SchemaAst, rel: &RelationFieldAst) -> Vec<String> {
+    let key = ast
+        .models
         .iter()
-        .find(|m| m.name == model_name)
-        .map(|model| {
-            primary_key_fields(model)
-                .iter()
-                .map(|(_, field)| field_pg_type(field))
-                .collect()
+        .find(|m| m.name == rel.target)
+        .map(key_columns_with_types)
+        .unwrap_or_default();
+    (0..rel.foreign_keys.len())
+        .map(|index| {
+            key.get(index)
+                .map_or_else(|| "UUID".to_string(), |(_, pg_type)| pg_type.clone())
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// The type of one link column of `rel`: that of the key field it holds.
 pub(super) fn link_column_type(ast: &SchemaAst, rel: &RelationFieldAst, column: &str) -> String {
-    let types = key_field_types(ast, &rel.target);
     rel.foreign_keys
         .iter()
         .position(|c| c == column)
-        .and_then(|index| types.get(index).cloned())
+        .and_then(|index| link_types(ast, rel).into_iter().nth(index))
         .unwrap_or_else(|| "UUID".to_string())
-}
-
-/// The link columns `rel` owns: all of them but those another field of the model declares.
-pub(crate) fn owned_columns(rel: &RelationFieldAst) -> Vec<String> {
-    rel.foreign_keys
-        .iter()
-        .filter(|column| !rel.shared_columns.contains(column))
-        .cloned()
-        .collect()
 }
 
 /// A `CREATE TABLE` column definition for each link column `rel` owns.
 pub(super) fn column_definitions(ast: &SchemaAst, rel: &RelationFieldAst) -> Vec<String> {
     let req = if rel.required { " NOT NULL" } else { "" };
-    owned_columns(rel)
+    rel.foreign_keys
         .iter()
-        .map(|column| {
-            let pg_type = link_column_type(ast, rel, column);
-            format!("    {} {pg_type}{req}", quote_ident(column))
-        })
+        .zip(link_types(ast, rel))
+        .filter(|(column, _)| !rel.shared_columns.contains(column))
+        .map(|(column, pg_type)| format!("    {} {pg_type}{req}", quote_ident(column)))
         .collect()
+}
+
+/// The quoted name and quoted column list of the unique constraint over `rel`'s link columns.
+fn unique_parts(names: &ObjectNames, table: &str, rel: &RelationFieldAst) -> (String, String) {
+    (
+        quote_ident(&names.unique_over(table, &rel.foreign_keys)),
+        quote_ident_list(&rel.foreign_keys),
+    )
 }
 
 /// The table constraint that makes a one-to-one over several columns unique, when `rel` is one.
@@ -64,11 +64,8 @@ pub(super) fn unique_constraint(
     rel: &RelationFieldAst,
 ) -> Option<String> {
     rel.unique_fk.then(|| {
-        format!(
-            "    CONSTRAINT {} UNIQUE ({})",
-            quote_ident(&names.unique_over(table, &rel.foreign_keys)),
-            quote_ident_list(&rel.foreign_keys)
-        )
+        let (name, columns) = unique_parts(names, table, rel);
+        format!("    CONSTRAINT {name} UNIQUE ({columns})")
     })
 }
 
@@ -79,31 +76,35 @@ pub(crate) fn add_unique_sql(
     table: &str,
     rel: &RelationFieldAst,
 ) -> String {
+    let (name, columns) = unique_parts(names, table, rel);
     format!(
-        "ALTER TABLE {} ADD CONSTRAINT {} UNIQUE ({});",
-        quote_qualified(schema, table),
-        quote_ident(&names.unique_over(table, &rel.foreign_keys)),
-        quote_ident_list(&rel.foreign_keys)
+        "ALTER TABLE {} ADD CONSTRAINT {name} UNIQUE ({columns});",
+        quote_qualified(schema, table)
     )
+}
+
+/// The columns a `SET NULL` must be limited to, when some link columns belong to other fields and
+/// so must be left alone. `None` when the action applies to the whole key.
+fn partial_set_null(rel: &RelationFieldAst) -> Option<Vec<String>> {
+    let owned = owned_link_columns(rel);
+    (sets_null(rel) && owned.len() < rel.foreign_keys.len()).then_some(owned)
 }
 
 /// What deleting the target does, as the catalog spells it: `CASCADE`, or `SET NULL (cols)` when
 /// some link columns belong to other fields and so must be left alone.
 pub(crate) fn on_delete_spelling(rel: &RelationFieldAst) -> String {
-    let owned = owned_columns(rel);
-    if sets_null(rel) && owned.len() < rel.foreign_keys.len() {
-        return set_null_columns_spelling(&owned);
+    match partial_set_null(rel) {
+        Some(owned) => set_null_columns_spelling(&owned),
+        None => normalize_fk_action(rel.on_delete.as_deref().unwrap_or("restrict")).to_string(),
     }
-    normalize_fk_action(rel.on_delete.as_deref().unwrap_or("restrict")).to_string()
 }
 
 /// [`on_delete_spelling`] as the statement writes it, with the columns quoted.
 fn on_delete_clause(rel: &RelationFieldAst) -> String {
-    let owned = owned_columns(rel);
-    if sets_null(rel) && owned.len() < rel.foreign_keys.len() {
-        return format!("SET NULL ({})", quote_ident_list(&owned));
+    match partial_set_null(rel) {
+        Some(owned) => format!("SET NULL ({})", quote_ident_list(&owned)),
+        None => on_delete_spelling(rel),
     }
-    on_delete_spelling(rel)
 }
 
 /// The one foreign key over every link column of `rel`, in the target's key order.

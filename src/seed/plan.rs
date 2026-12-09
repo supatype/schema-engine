@@ -473,8 +473,8 @@ fn child_row(
     };
     // `or_insert_with`, not `insert`: an author who wrote the foreign key by hand meant that
     // value, and overwriting it would silently move the row.
-    if let Some(key) = relation.foreign_key.clone() {
-        row.entry(key).or_insert_with(|| Value::Ref {
+    if let Some(key) = relation.single_link_column() {
+        row.entry(key.to_string()).or_insert_with(|| Value::Ref {
             reference: format!("{label}.id"),
         });
     }
@@ -598,7 +598,7 @@ fn lower_connect(
     if relation.kind != RelationKind::BelongsTo {
         return None;
     }
-    let column = relation.foreign_key.clone()?;
+    let column = relation.single_link_column()?.to_string();
     let referenced = model
         .column(&column)
         .and_then(|c| c.references_column.clone())
