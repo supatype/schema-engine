@@ -319,6 +319,7 @@ jobs:
             --test table_ledger_tests \
             --test rebaseline_tests \
             --test rebaseline_preview_tests \
+            --test writer_lock_release_tests \
             --test security_consent_tests \
             --test rollback_ledger_tests \
             --test rollback_lost_data_tests \

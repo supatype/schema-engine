@@ -315,7 +315,7 @@ pub async fn rebaseline_previewed(
     // As a push does: these are ledger writes too. A person is waiting: a lock it cannot take at
     // once is named, not retried (LK1).
     let (mut tx, pid) = push::begin_watched_writer(pool).await?;
-    let work = async move {
+    let work = async {
         let (state, decision) = push::read_and_decide(&mut tx, ast, schema).await?;
         let rows: BTreeMap<&ObjectKey, &LedgerRow> =
             state.ledger.iter().map(|r| (&r.key, r)).collect();
@@ -331,10 +331,10 @@ pub async fn rebaseline_previewed(
         let mut report = doctor::report_of(ast, &state, &decision);
         let moved = sort_out(drift, accept_access_drift, &mut report);
         ledger::upsert(&mut tx, &moved).await?;
-        tx.commit().await?;
         Ok(report)
     };
-    let mut report = crate::online::fail_fast(pool, pid, "rebaseline", work).await?;
+    let result = crate::online::fail_fast(pool, pid, "rebaseline", work).await;
+    let mut report = push::finish_writer(tx, result).await?;
     // Drift is a row's live definition moving, so every drifted object had a row; those recorded
     // are drifted no longer.
     let same = |a: &DoctorItem, b: &DoctorItem| {

@@ -1421,7 +1421,7 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
     bootstrap_internal_state(pool).await?;
     // A person is waiting: a lock it cannot take at once is named, not retried (LK1).
     let (mut tx, pid) = crate::push::begin_watched_writer(pool).await?;
-    let work = async move {
+    let work = async {
         // The history is one project's; rolling it back from another would undo that project's
         // migration and record this schema as the database's.
         assert_project_schema_on(&mut tx, schema).await?;
@@ -1440,10 +1440,10 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
         restore_studio_metadata(&mut tx, prior.as_ref()).await?;
         let new_state = crate::introspector::introspect_connection(&mut tx, schema).await?;
         save_schema_state(&mut *tx, &new_state).await?;
-        tx.commit().await?;
         Ok((rolled_back(&latest.name, prior, &left), index_drops))
     };
-    let (result, index_drops) = crate::online::fail_fast(pool, pid, "rollback", work).await?;
+    let outcome = crate::online::fail_fast(pool, pid, "rollback", work).await;
+    let (result, index_drops) = crate::push::finish_writer(tx, outcome).await?;
     crate::online::drop_concurrently(pool, &index_drops).await?;
     Ok(result)
 }
