@@ -144,3 +144,29 @@ fn the_studio_schema_view_adds_the_columns_only_for_a_composite_relation() {
         "{text}"
     );
 }
+
+#[test]
+fn the_openapi_link_column_is_typed_from_its_key_field_and_nullable_only_when_optional() {
+    let seat = json!({ "kind": "integer", "primaryKey": true, "required": true });
+    let target = model(
+        "Membership",
+        "membership",
+        json!({ "org": text_key(), "seat": seat }),
+    );
+    let user = |required: bool| {
+        let link = json!({ "kind": "relation", "cardinality": "belongsTo", "target": "Membership",
+                           "required": required,
+                           "annotations": { "db": { "foreignKeys": ["org", "membership_seat"] } } });
+        let fields = json!({ "id": { "kind": "uuid", "primaryKey": true, "required": true },
+                             "org": { "kind": "text", "required": true }, "membership": link });
+        model("Assignment", "assignment", fields)
+    };
+    for required in [true, false] {
+        let doc = json!({ "astVersion": 2, "models": [target.clone(), user(required)] });
+        let ast = parser::parse(&doc.to_string()).expect("parses");
+        let spec = supatype_engine::generator::openapi::generate(&ast).expect("generates");
+        let column = &spec["components"]["schemas"]["Assignment"]["properties"]["membership_seat"];
+        assert_eq!(column["type"], json!("integer"), "{column}");
+        assert_eq!(column.get("nullable").is_some(), !required, "{column}");
+    }
+}
