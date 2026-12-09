@@ -108,3 +108,53 @@ async fn a_model_with_one_key_field_is_keyed_as_before() {
     })
     .await;
 }
+
+fn uuid_key() -> Value {
+    json!({ "kind": "uuid", "required": true, "primaryKey": true,
+            "default": { "kind": "genRandomUuid" },
+            "annotations": { "db": { "pgType": "UUID", "unique": false } } })
+}
+
+#[tokio::test]
+async fn the_key_moves_onto_a_column_the_same_push_adds() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &two_keys())
+            .await
+            .expect("a two-field key pushes");
+        let moved = schema(json!({ "id": uuid_key(), "region": text(), "code": text() }));
+        let forced = supatype_engine::push::ApplyOptions {
+            force: true,
+            ..Default::default()
+        };
+        common::push_with(&pool, &moved, forced)
+            .await
+            .expect("the key moves");
+        assert_eq!(primary_keys(&pool).await, key_of(&["id"]));
+        let again = push(&pool, &moved).await.expect("a second push");
+        assert!(
+            matches!(again, supatype_engine::push::Outcome::UpToDate { .. }),
+            "{again:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_key_moves_back_onto_a_column_the_same_push_adds() {
+    common::with_integration_pool(|pool| async move {
+        let by_id = schema(json!({ "id": uuid_key(), "region": text(), "code": text() }));
+        push(&pool, &by_id).await.expect("a one-field key pushes");
+        common::push_with(
+            &pool,
+            &two_keys(),
+            supatype_engine::push::ApplyOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the key moves");
+        assert_eq!(primary_keys(&pool).await, key_of(&["region", "code"]));
+    })
+    .await;
+}

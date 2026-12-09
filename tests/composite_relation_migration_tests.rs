@@ -38,19 +38,6 @@ fn membership_by_org_and_seat() -> Value {
     )
 }
 
-/// `Membership` keyed by (`org`, `seat`), with a generated `id` that is not part of the key. A key
-/// cannot yet move onto a column the push has to add in the same change, so the way back to `id`
-/// starts from a model that already has one.
-fn membership_by_org_and_seat_with_an_id() -> Value {
-    let id = json!({ "kind": "uuid", "required": true, "default": { "kind": "genRandomUuid" },
-                     "annotations": { "db": { "pgType": "UUID", "unique": false } } });
-    model(
-        "Membership",
-        "membership",
-        json!({ "id": id, "org": text_key(), "seat": text_key() }),
-    )
-}
-
 fn assignment_to_membership() -> Value {
     assignment(json!({ "membership": link(false, json!({})) }))
 }
@@ -139,10 +126,7 @@ async fn a_key_that_grows_drops_the_old_link_and_names_the_links_it_loses() {
 #[tokio::test]
 async fn a_key_that_shrinks_drops_both_link_columns_and_names_the_links_it_loses() {
     common::with_integration_pool(|pool| async move {
-        let grown = schema(vec![
-            membership_by_org_and_seat_with_an_id(),
-            assignment_to_membership(),
-        ]);
+        let grown = keyed_by_org_and_seat();
         push(&pool, &grown).await.expect("pushes");
         let shrunk = keyed_by_id();
 

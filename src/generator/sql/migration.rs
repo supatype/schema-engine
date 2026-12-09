@@ -1244,7 +1244,13 @@ fn add_column_sql(
             "ALTER TABLE {target} ADD COLUMN IF NOT EXISTS {definition};"
         ));
     }
-    let col_def = field_to_column_def(names, table, column, field)?;
+    // The table's key is made by the primary key reconcile, which drops the old one first: a column
+    // added with its own `PRIMARY KEY` is a second key while the old one is still there.
+    let col_def = field_to_column_def(names, table, column, field)?.replacen(
+        &primary_key_clause(names, table, true),
+        "",
+        1,
+    );
     if let Some(backfill) = add_column_backfill_default(field) {
         return Ok(format!(
             "ALTER TABLE {target} ADD COLUMN {col_def} DEFAULT {backfill};\n\
