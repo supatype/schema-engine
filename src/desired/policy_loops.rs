@@ -44,7 +44,9 @@ pub(crate) fn refuse_policy_loops(desired: &[DesiredObject], schema: &str) -> Re
                 bail!(
                     "Access rules loop: {chain}. Postgres refuses to run looping rules (\"infinite \
                      recursion detected in policy\"), so every query on these tables would fail. \
-                     Change one of these rules so it no longer reads the next table."
+                     Change one of these rules so it no longer reads the next table. If the loop \
+                     is a members table guarded by its own membership, declare `membership` on \
+                     that model and use `MemberOf<>` instead of `Rows<>`."
                 );
             }
         }

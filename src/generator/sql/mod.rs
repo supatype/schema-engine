@@ -14,6 +14,7 @@ pub mod increment;
 pub mod junction_access;
 pub mod key_guard;
 pub mod mcp_tools;
+pub mod membership;
 pub mod migration;
 pub mod migration_errors;
 pub mod online;

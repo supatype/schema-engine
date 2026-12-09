@@ -36,7 +36,7 @@ use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
 use crate::generator::sql::online::{AfterCommit, OnlineTables};
 use crate::generator::sql::{
-    constraint_helpers, field_views, grants, increment, rls, storage, versions,
+    constraint_helpers, field_views, grants, increment, membership, rls, storage, versions,
 };
 use crate::generator::typescript::admin;
 use crate::introspector::fingerprint::{
@@ -1321,6 +1321,7 @@ fn created_by_parent(
         schema,
         diff.field_masking,
     ));
+    rendered.push(membership::generate(ast, schema));
     rendered.push(rls::generate_can_functions(ast, schema));
     rendered.push(field_views::render_field_views(
         ast,
