@@ -189,6 +189,11 @@ pub enum Operation {
         record_id_type: String,
         /// Column name of that primary key.
         primary_key: String,
+        /// For a model keyed on several fields: each key column and its type, in key order. The
+        /// table then has one `record_<column>` per entry, and `record_id_type` and `primary_key`
+        /// are not used. Empty for a one-field key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        record_columns: Vec<(String, String)>,
         risk: Risk,
     },
     EnableExtension {

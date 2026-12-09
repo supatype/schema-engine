@@ -1194,14 +1194,30 @@ fn render_operation_reconciled(
             versions_table,
             record_id_type,
             primary_key,
+            record_columns,
             ..
-        } => Ok(crate::generator::sql::versions::create_versions_table_sql(
-            schema,
+        } if record_columns.is_empty() => {
+            Ok(crate::generator::sql::versions::create_versions_table_sql(
+                schema,
+                table,
+                versions_table,
+                record_id_type,
+                primary_key,
+            ))
+        }
+        Operation::CreateVersionsTable {
             table,
             versions_table,
-            record_id_type,
-            primary_key,
-        )),
+            record_columns,
+            ..
+        } => Ok(
+            crate::generator::sql::composite_versions::create_composite_versions_table_sql(
+                schema,
+                table,
+                versions_table,
+                record_columns,
+            ),
+        ),
         Operation::EnableExtension { name, .. } => Ok(super::extensions::create_sql(name)),
         Operation::RelocateExtension { name, to, .. } => {
             Ok(super::extensions::relocate_sql(name, to))

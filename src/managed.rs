@@ -527,6 +527,38 @@ pub fn versions_record_key_name(versions_table: &str) -> String {
     make_object_name(versions_table, Some("record_id_version"), "key")
 }
 
+/// The columns of a snapshot table that hold a record's key: `record_id` for a one-field key,
+/// `record_<column>` for each column of a composite one, in key order.
+pub fn versions_record_columns<S: AsRef<str>>(key_columns: &[S]) -> Vec<String> {
+    match key_columns {
+        [] | [_] => vec!["record_id".to_string()],
+        _ => key_columns
+            .iter()
+            .map(|c| format!("record_{}", c.as_ref()))
+            .collect(),
+    }
+}
+
+/// Name of the foreign key from a snapshot table's record columns to the model's key: Postgres's
+/// own for it. One column is `foreign_key_name(vt, "record_id")`.
+pub fn versions_record_fkey_name<S: AsRef<str>>(
+    versions_table: &str,
+    record_columns: &[S],
+) -> String {
+    foreign_key_name_over(versions_table, record_columns)
+}
+
+/// Name of the unique constraint over a snapshot table's record columns and `version`: Postgres's
+/// own for it. One column is [`versions_record_key_name`].
+pub fn versions_record_key_name_for<S: AsRef<str>>(
+    versions_table: &str,
+    record_columns: &[S],
+) -> String {
+    let mut columns: Vec<&str> = record_columns.iter().map(AsRef::as_ref).collect();
+    columns.push("version");
+    unique_name_over(versions_table, &columns)
+}
+
 /// Name of a policy on `table` (`{table}_{suffix}`), fitted to the limit as Postgres fits its own.
 /// Policy names are per table, and the suffixes a table's own policies take are distinct, so these
 /// need no collision resolution.
@@ -662,12 +694,27 @@ fn claim_stated_names(models: &[&ModelAst], junctions: &[&JunctionTableAst], ch:
         if versions_of(model).is_some() {
             let vt = versions_table_name(model.table_name());
             ch.relations.claim(&vt);
-            for key in [primary_key_name(&vt), versions_record_key_name(&vt)] {
-                ch.relations.claim(&key);
-                ch.constraints.claim(&key);
+            // A composite key is named by every record column, as Postgres names a constraint over
+            // several; a one-field key keeps the names it always had.
+            let key = crate::parser::accessors::primary_key_columns(model);
+            let record = versions_record_columns(&key);
+            let (key_name, fkey_name) = if record.len() > 1 {
+                (
+                    versions_record_key_name_for(&vt, &record),
+                    versions_record_fkey_name(&vt, &record),
+                )
+            } else {
+                (
+                    versions_record_key_name(&vt),
+                    foreign_key_name(&vt, "record_id"),
+                )
+            };
+            for name in [primary_key_name(&vt), key_name] {
+                ch.relations.claim(&name);
+                ch.constraints.claim(&name);
             }
             ch.relations.claim(&versions_record_index_name(&vt));
-            ch.constraints.claim(&foreign_key_name(&vt, "record_id"));
+            ch.constraints.claim(&fkey_name);
             ch.constraints.claim(&type_check_name(&vt, "status"));
         }
         for index in model.indexes() {

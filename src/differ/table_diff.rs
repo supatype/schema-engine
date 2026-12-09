@@ -209,23 +209,37 @@ pub fn diff(
     // `record_id` follows the model's own primary key rather than assuming `UUID`: a model keyed by
     // a `Serial` would otherwise get a foreign key Postgres refuses to create, and the push would
     // fail on a type mismatch that names neither the model nor the reason.
+    crate::generator::sql::composite_versions::assert_versions_keys_supported(ast)?;
     for model in crate::generator::sql::versions::versioned_models(ast) {
         let table = model.table_name();
         let versions_table = crate::parser::accessors::versions_table_name(table);
         if db_table_names.contains(versions_table.as_str()) {
             continue;
         }
-        let (primary_key, record_id_type) = versions_record_id(model);
-        ops.push(Operation::CreateVersionsTable {
-            table: table.to_string(),
-            versions_table,
-            record_id_type,
-            primary_key,
-            risk: Risk::Safe,
-        });
+        ops.push(create_versions_table_op(model, versions_table));
     }
 
     Ok(())
+}
+
+/// The operation that creates `model`'s snapshot table: with a `record_id` for a one-field key,
+/// and a `record_<column>` for each column of a composite one.
+pub(crate) fn create_versions_table_op(model: &ModelAst, versions_table: String) -> Operation {
+    use crate::generator::sql::composite_versions::{composite_key, record_pairs};
+    let (primary_key, record_id_type) = versions_record_id(model);
+    let record_columns = if accessors::primary_key_columns(model).len() > 1 {
+        record_pairs(&composite_key(model))
+    } else {
+        Vec::new()
+    };
+    Operation::CreateVersionsTable {
+        table: model.table_name().to_string(),
+        versions_table,
+        record_id_type,
+        primary_key,
+        record_columns,
+        risk: Risk::Safe,
+    }
 }
 
 /// A junction an older engine created under its old name, renamed to the one it has now (B6).

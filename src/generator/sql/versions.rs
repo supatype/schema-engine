@@ -25,6 +25,9 @@
 //! `Owner<>` model and exposing every draft to every signed-in user on a `LoggedIn` one.
 
 use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
+use super::composite_functions;
+pub use super::composite_versions::has_composite_versions;
+use super::composite_versions::{self, KeyColumn};
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::{ModelAst, PublishingAst, SchemaAst};
 use crate::sql_quote::{do_block, dollar_tag_among, quote_ident, quote_literal, quote_qualified};
@@ -139,13 +142,34 @@ pub fn create_versions_table_sql(
     let index = versions_record_index_name(versions_table);
     let pk_name = crate::managed::primary_key_name(versions_table);
     let fk_name = crate::managed::foreign_key_name(versions_table, "record_id");
-    let status_check = crate::managed::type_check_name(versions_table, "status");
     let record_version_key = versions_record_key_name(versions_table);
     format!(
         "CREATE TABLE IF NOT EXISTS {schema_q}.{versions_q} (\n    \
          \"id\" UUID CONSTRAINT {pk_name_q} PRIMARY KEY DEFAULT gen_random_uuid(),\n    \
          \"record_id\" {record_id_type} NOT NULL CONSTRAINT {fk_name_q} REFERENCES {schema_q}.{table_q} ({pk_q}) ON DELETE CASCADE,\n    \
-         \"version\" INTEGER NOT NULL,\n    \
+         {state}\
+         CONSTRAINT {record_version_key_q} UNIQUE (\"record_id\", \"version\")\n\
+         );\n\n\
+         CREATE INDEX IF NOT EXISTS {index_q} ON {schema_q}.{versions_q} (\"record_id\", \"version\" DESC);",
+        schema_q = quote_ident(schema),
+        versions_q = quote_ident(versions_table),
+        table_q = quote_ident(table),
+        pk_q = quote_ident(primary_key),
+        index_q = quote_ident(&index),
+        pk_name_q = quote_ident(&pk_name),
+        fk_name_q = quote_ident(&fk_name),
+        state = snapshot_state_columns_sql(versions_table),
+        record_version_key_q = quote_ident(&record_version_key),
+    )
+}
+
+/// The columns every snapshot table has after its record columns, `version` through
+/// `published_locales`, one per line and ready to be followed by the table's constraints. The one
+/// text for a one-field key and a composite one.
+pub(super) fn snapshot_state_columns_sql(versions_table: &str) -> String {
+    let status_check = crate::managed::type_check_name(versions_table, "status");
+    format!(
+        "\"version\" INTEGER NOT NULL,\n    \
          \"status\" TEXT NOT NULL CONSTRAINT {status_check_q} CHECK ({status_check_expr}),\n    \
          \"data\" JSONB NOT NULL,\n    \
          -- When each locale is due to go live, if it has been scheduled.\n    \
@@ -159,20 +183,9 @@ pub fn create_versions_table_sql(
          -- column. Publication state lives here rather than on the model's row because the\n    \
          -- column differ drops columns the schema does not declare, and rather than in a table of\n    \
          -- its own because this row already carries the policies and the guard that protect it.\n    \
-         \"published_locales\" JSONB NOT NULL DEFAULT '{{}}',\n    \
-         CONSTRAINT {record_version_key_q} UNIQUE (\"record_id\", \"version\")\n\
-         );\n\n\
-         CREATE INDEX IF NOT EXISTS {index_q} ON {schema_q}.{versions_q} (\"record_id\", \"version\" DESC);",
-        schema_q = quote_ident(schema),
-        versions_q = quote_ident(versions_table),
-        table_q = quote_ident(table),
-        pk_q = quote_ident(primary_key),
-        index_q = quote_ident(&index),
-        pk_name_q = quote_ident(&pk_name),
-        fk_name_q = quote_ident(&fk_name),
+         \"published_locales\" JSONB NOT NULL DEFAULT '{{}}',\n    ",
         status_check_q = quote_ident(&status_check),
         status_check_expr = super::type_checks::versions_status_check_expr(),
-        record_version_key_q = quote_ident(&record_version_key),
     )
 }
 
@@ -514,8 +527,22 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
 /// **Not `FORCE ROW LEVEL SECURITY`**, unlike the model tables. The publish functions write this
 /// table as its owner, and the API roles are never its owner, so forcing would break the owner path
 /// without narrowing anything a caller can reach.
-fn versions_table_access_sql(schema: &str, model_table: &str, versions_table: &str) -> String {
+fn versions_table_access_sql(
+    schema: &str,
+    model_table: &str,
+    versions_table: &str,
+    key: &[KeyColumn],
+) -> String {
     let policy = crate::managed::policy_name(versions_table, "select");
+    // Which preview link covers a version row: by the one id, or by the object of key columns.
+    let preview = if key.is_empty() {
+        format!(
+            "{HELPER_SCHEMA}.preview_allows({}, \"record_id\"::text)",
+            quote_literal(model_table)
+        )
+    } else {
+        composite_versions::preview_allows_row(model_table, key, "")
+    };
     format!(
         "{rls_on}\n\
          DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{versions_q};\n\
@@ -524,7 +551,7 @@ fn versions_table_access_sql(schema: &str, model_table: &str, versions_table: &s
          (\"created_by\" IS NOT NULL AND \"created_by\" = {helper}.caller_id())\n    \
          -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.\n    \
          OR (SELECT {helper}.sees_all_drafts())\n    \
-         OR {helper}.preview_allows({model_lit}, \"record_id\"::text)\n  \
+         OR {preview}\n  \
          );\n\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM anon;\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM authenticated;\n\
@@ -533,7 +560,6 @@ fn versions_table_access_sql(schema: &str, model_table: &str, versions_table: &s
         schema_q = quote_ident(schema),
         versions_q = quote_ident(versions_table),
         policy_q = quote_ident(&policy),
-        model_lit = quote_literal(model_table),
         helper = HELPER_SCHEMA,
         rls_on = rls_on_sql(schema, versions_table),
     )
@@ -674,7 +700,11 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
         return Ok(String::new());
     }
     assert_no_versions_with_field_rules(ast)?;
+    composite_versions::assert_versions_keys_supported(ast)?;
     let publishing = require_publishing(ast)?;
+    // Everything composite is emitted only when a model needs it, so a schema of one-field keys
+    // renders what it always has. The shared functions then take their composite-aware bodies.
+    let composite = has_composite_versions(ast);
 
     let mut out = String::from("CREATE SCHEMA IF NOT EXISTS ");
     out.push_str(&quote_ident(DRAFT_SCHEMA));
@@ -682,80 +712,174 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     out.push_str(&settings_sql(publishing));
     out.push('\n');
     out.push_str(&registry_sql(ast, schema));
-    out.push_str(&rpc_functions_sql(schema));
-    out.push_str(&create_record_sql(schema));
+    if composite {
+        out.push_str(&composite_functions::composite_layer_sql(ast, schema));
+    }
+    out.push_str(&rpc_functions_sql(schema, composite));
+    out.push_str(&create_record_sql(schema, composite));
     out.push_str(&create_records_sql());
-    out.push_str(&save_drafts_sql());
+    out.push_str(&save_drafts_sql(composite));
     out.push_str(&drafts_only_function_sql());
     out.push_str(&draft_schema_preamble());
     let names = crate::managed::ObjectNames::for_schema(ast);
 
     for model in &models {
-        let table = db_table_name(model);
-        let versions_table = versions_table_name(table);
-        let (primary_key, _) = model_primary_key(model);
-        let drafts = versions_of(model).is_some_and(|v| v.drafts);
-
-        // Reading history is the same question for both kinds of versioned model.
-        out.push_str(&versions_table_access_sql(schema, table, &versions_table));
-
-        if drafts {
-            // The `can_edit` function comes before the policies that call it: a policy naming a
-            // function that does not exist is refused at `CREATE POLICY`, not at evaluation time.
-            out.push_str(&can_edit_function_sql(ast, model, schema, &names));
-            out.push_str(&draft_aware_select_policy_sql(
-                schema,
-                table,
-                &versions_table,
-                &primary_key,
-                &names,
-            ));
-            out.push_str(&created_note_trigger_sql(
-                schema,
-                table,
-                &primary_key,
-                &names,
-            ));
-            out.push_str(&drafts_only_trigger_sql(schema, table, &names));
-            out.push_str(&versions_write_access_sql(
-                schema,
-                table,
-                &versions_table,
-                &names,
-            ));
-            // After the guard, which numbers and stamps the version the trigger writes.
-            if let Some(baseline) = BaselineModel::of(model, ast) {
-                let name = names.versions_baseline(table, &versions_table);
-                out.push_str(&baseline.trigger_sql(schema, &name));
-            }
-            out.push_str(&draft_view_sql(schema, table, &versions_table));
-        } else {
-            // History without withholding writes. The table is written directly and each write
-            // leaves a snapshot, so there is no pending version to read, no draft view, and nothing
-            // for a caller to compose by hand: the snapshot table stays read-only to the API.
-            //
-            // A model that drafted before has the write policies still. They are the reconcile's
-            // to drop (Phase 4.7b), before the `can_edit` function they call; the write privilege
-            // is the layer's to take back until grants are on the ledger.
-            out.push_str(&format!(
-                "REVOKE INSERT, UPDATE ON {schema_q}.{versions_q} FROM authenticated;\n\n",
-                schema_q = quote_ident(schema),
-                versions_q = quote_ident(&versions_table),
-            ));
-            out.push_str(&audit_trigger_sql(
-                schema,
-                table,
-                &versions_table,
-                &primary_key,
-                &names,
-            ));
-        }
+        out.push_str(&render_model_layer(ast, schema, model, &names));
     }
 
     // Last, because both jobs call functions defined above them.
     out.push_str(&cron_jobs_sql());
 
     Ok(out)
+}
+
+/// One versioned model's policies, triggers and draft view.
+///
+/// A model keyed on more than one field takes the composite form of each piece, which names every
+/// key column; a one-field key takes the one it always has.
+fn render_model_layer(
+    ast: &SchemaAst,
+    schema: &str,
+    model: &ModelAst,
+    names: &crate::managed::ObjectNames,
+) -> String {
+    let table = db_table_name(model);
+    let versions_table = versions_table_name(table);
+    let key = composite_versions::composite_key(model);
+    let composite = composite_versions::is_composite_versioned(model);
+    let key = if composite { key } else { Vec::new() };
+    let drafts = versions_of(model).is_some_and(|v| v.drafts);
+
+    // Reading history is the same question for both kinds of versioned model.
+    let mut out = versions_table_access_sql(schema, table, &versions_table, &key);
+    if drafts {
+        out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
+    } else {
+        out.push_str(&audit_model_layer(schema, model, names, &key));
+    }
+    out
+}
+
+/// The pieces of a drafts model: who edits and sees, the triggers that hold the live row for
+/// publishing, the baseline of version 1, and the draft view.
+fn drafts_model_layer(
+    ast: &SchemaAst,
+    schema: &str,
+    model: &ModelAst,
+    names: &crate::managed::ObjectNames,
+    key: &[KeyColumn],
+) -> String {
+    let table = db_table_name(model);
+    let versions_table = versions_table_name(table);
+    let (primary_key, _) = model_primary_key(model);
+    let mut out = String::new();
+    // The `can_edit` function comes before the policies that call it: a policy naming a
+    // function that does not exist is refused at `CREATE POLICY`, not at evaluation time.
+    if key.is_empty() {
+        out.push_str(&can_edit_function_sql(ast, model, schema, names));
+        out.push_str(&draft_aware_select_policy_sql(
+            schema,
+            table,
+            &versions_table,
+            &primary_key,
+            names,
+        ));
+        out.push_str(&created_note_trigger_sql(
+            schema,
+            table,
+            &primary_key,
+            names,
+        ));
+    } else {
+        let can_edit = names.can_edit_function(table);
+        out.push_str(&composite_versions::can_edit_function_sql(
+            schema,
+            table,
+            key,
+            &update_rule_expr(ast, model, schema),
+            &can_edit,
+        ));
+        out.push_str(&composite_versions::draft_aware_select_policy_sql(
+            schema,
+            table,
+            &versions_table,
+            key,
+            names,
+        ));
+        out.push_str(&composite_versions::created_note_trigger_sql(
+            schema,
+            table,
+            key,
+            &names.created_note_trigger(table),
+        ));
+    }
+    out.push_str(&drafts_only_trigger_sql(schema, table, names));
+    out.push_str(&versions_write_access_sql(
+        schema,
+        table,
+        &versions_table,
+        names,
+        key,
+    ));
+    // After the guard, which numbers and stamps the version the trigger writes.
+    if let Some(baseline) = BaselineModel::of(model, ast) {
+        let name = names.versions_baseline(table, &versions_table);
+        out.push_str(&baseline.trigger_sql(schema, &name));
+    }
+    if key.is_empty() {
+        out.push_str(&draft_view_sql(schema, table, &versions_table));
+    } else {
+        out.push_str(&composite_versions::draft_view_sql(
+            schema,
+            table,
+            &versions_table,
+            key,
+        ));
+    }
+    out
+}
+
+/// The pieces of a model that keeps history without withholding writes.
+///
+/// The table is written directly and each write leaves a snapshot, so there is no pending version
+/// to read, no draft view, and nothing for a caller to compose by hand: the snapshot table stays
+/// read-only to the API.
+///
+/// A model that drafted before has the write policies still. They are the reconcile's to drop
+/// (Phase 4.7b), before the `can_edit` function they call; the write privilege is the layer's to
+/// take back until grants are on the ledger.
+fn audit_model_layer(
+    schema: &str,
+    model: &ModelAst,
+    names: &crate::managed::ObjectNames,
+    key: &[KeyColumn],
+) -> String {
+    let table = db_table_name(model);
+    let versions_table = &versions_table_name(table);
+    let mut out = format!(
+        "REVOKE INSERT, UPDATE ON {schema_q}.{versions_q} FROM authenticated;\n\n",
+        schema_q = quote_ident(schema),
+        versions_q = quote_ident(versions_table),
+    );
+    if key.is_empty() {
+        let (primary_key, _) = model_primary_key(model);
+        out.push_str(&audit_trigger_sql(
+            schema,
+            table,
+            versions_table,
+            &primary_key,
+            names,
+        ));
+    } else {
+        out.push_str(&composite_versions::audit_trigger_sql(
+            schema,
+            table,
+            versions_table,
+            key,
+            &names.versions_audit(table, versions_table),
+        ));
+    }
+    out
 }
 
 // ─── The registry ─────────────────────────────────────────────────────────────
@@ -800,7 +924,9 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
 
     let locales = text_array(&ast.locales);
 
-    for model in versioned_models(ast) {
+    // A model keyed on several fields is registered in its own table, not here, so the functions
+    // that read this one cannot reach it.
+    for model in composite_versions::single_key_models(ast) {
         let table = db_table_name(model);
         let versions = versions_table_name(table);
         let options = versions_of(model).expect("filtered to versioned models");
@@ -843,7 +969,7 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
 }
 
 /// A `text[]` literal, or an empty one.
-fn text_array(values: &[String]) -> String {
+pub(super) fn text_array(values: &[String]) -> String {
     if values.is_empty() {
         return "ARRAY[]::text[]".to_string();
     }
@@ -897,6 +1023,18 @@ pub(crate) fn model_primary_key(model: &ModelAst) -> (String, String) {
 
 // ─── Per-model edit authority ─────────────────────────────────────────────────
 
+/// The expression the model's own `update` rule renders to, which `can_edit_<table>` asks of a
+/// row: `FALSE` for a model with no such rule.
+fn update_rule_expr(ast: &SchemaAst, model: &ModelAst, schema: &str) -> String {
+    match crate::parser::accessors::platform_access(model)
+        .update
+        .as_ref()
+    {
+        Some(rule) => crate::generator::sql::rls::access_rule_to_expr(ast, model, rule, schema),
+        None => "FALSE".to_string(),
+    }
+}
+
 /// `_supatype.can_edit_<table>(record)`: does the model's own `update` rule admit this caller?
 ///
 /// **`SECURITY INVOKER`**, so row level security on the model's table applies and nothing here sees
@@ -918,13 +1056,7 @@ fn can_edit_function_sql(
 ) -> String {
     let table = db_table_name(model);
     let (primary_key, primary_key_type) = model_primary_key(model);
-    let expr = match crate::parser::accessors::platform_access(model)
-        .update
-        .as_ref()
-    {
-        Some(rule) => crate::generator::sql::rls::access_rule_to_expr(ast, model, rule, schema),
-        None => "FALSE".to_string(),
-    };
+    let expr = update_rule_expr(ast, model, schema);
     let name = names.can_edit_function(table);
     let (schema_q, table_q, pk_q) = (
         quote_ident(schema),
@@ -1075,14 +1207,22 @@ fn versions_write_access_sql(
     table: &str,
     versions_table: &str,
     names: &crate::managed::ObjectNames,
+    key: &[KeyColumn],
 ) -> String {
     let can_edit = format!(
         "{HELPER_SCHEMA}.{}",
         quote_ident(&names.can_edit_function(table))
     );
+    let guard = names.versions_guard(table, versions_table);
+    if !key.is_empty() {
+        return format!(
+            "{}{}",
+            composite_versions::versions_write_policies_sql(schema, versions_table, key, &can_edit),
+            composite_versions::versions_guard_trigger_sql(schema, versions_table, key, &guard),
+        );
+    }
     let insert_policy = crate::managed::policy_name(versions_table, "insert");
     let update_policy = crate::managed::policy_name(versions_table, "update");
-    let guard = names.versions_guard(table, versions_table);
 
     format!(
         "DROP POLICY IF EXISTS {insert_q} ON {schema_q}.{versions_q};\n\
@@ -1235,19 +1375,54 @@ CREATE TRIGGER {audit_q} AFTER INSERT OR UPDATE ON {schema_q}.{table_q}
 ///
 /// A write made on the caller's behalf has to run in the environment their own write would, so this
 /// is what PostgREST gives an ordinary request, with the managed schema named explicitly.
-fn write_search_path(schema: &str) -> String {
+pub(super) fn write_search_path(schema: &str) -> String {
     if schema == "public" {
         return "pg_catalog, public, extensions".to_string();
     }
     format!("pg_catalog, {}, public, extensions", quote_ident(schema))
 }
 
-fn rpc_functions_sql(schema: &str) -> String {
+/// The lines a shared function gains when the schema has a model keyed on several fields, each
+/// empty when it has none. They sit on lines of their own, so a schema without one renders exactly
+/// the text it always did.
+struct CompositeGates {
+    /// In `versioned_model`: refuse a composite table by name before saying there is no such model.
+    refusal: String,
+    /// In `run_due_publishes`: add what the composite registry published.
+    due: String,
+    /// In `prune_versions`: add what the composite registry pruned.
+    prune: String,
+}
+
+impl CompositeGates {
+    fn new(composite: bool) -> CompositeGates {
+        if !composite {
+            return CompositeGates {
+                refusal: String::new(),
+                due: String::new(),
+                prune: String::new(),
+            };
+        }
+        let helper = HELPER_SCHEMA;
+        CompositeGates {
+            refusal: format!("      PERFORM {helper}.refuse_composite_record_id(p_table);\n"),
+            due: format!(
+                "    published := published + {helper}.run_due_composite_publishes(now_at);\n"
+            ),
+            prune: format!("    removed := removed + {helper}.prune_composite_versions();\n\n"),
+        }
+    }
+}
+
+fn rpc_functions_sql(schema: &str, composite: bool) -> String {
     let write_path = write_search_path(schema);
     let helper = HELPER_SCHEMA;
     let rpc_q = quote_ident(RPC_SCHEMA);
     let publishing = quote_literal(PUBLISHING_SETTING);
     let studio = quote_literal(super::rls::STUDIO_CLAIM);
+    let gates = CompositeGates::new(composite);
+    let (composite_refusal, composite_due, composite_prune) =
+        (gates.refusal, gates.due, gates.prune);
     format!(
         r#"CREATE SCHEMA IF NOT EXISTS {rpc_q};
 GRANT USAGE ON SCHEMA {rpc_q} TO anon, authenticated, service_role;
@@ -1263,7 +1438,7 @@ CREATE OR REPLACE FUNCTION {helper}.versioned_model(p_table text)
   BEGIN
     SELECT * INTO entry FROM {helper}.versioned_models WHERE "table_name" = p_table;
     IF entry."table_name" IS NULL THEN
-      RAISE EXCEPTION 'no versioned model for table %', p_table
+{composite_refusal}      RAISE EXCEPTION 'no versioned model for table %', p_table
         USING ERRCODE = '22023',
               HINT = 'Add `versions` to the model in your schema and push, or check the table name.';
     END IF;
@@ -1757,7 +1932,7 @@ CREATE OR REPLACE FUNCTION {helper}.run_due_publishes(now_at timestamptz DEFAULT
           USING due.record_id::text, due.version, due.locales;
       END LOOP;
     END LOOP;
-    RETURN published;
+{composite_due}    RETURN published;
   END;
   $fn$;
 
@@ -1797,7 +1972,7 @@ CREATE OR REPLACE FUNCTION {helper}.prune_versions()
       removed := removed + n;
     END LOOP;
 
-    -- And the notes of transactions that have ended, which no caller can match any more.
+{composite_prune}    -- And the notes of transactions that have ended, which no caller can match any more.
     DELETE FROM {helper}.created_records
      WHERE pg_xact_status("xact") IS DISTINCT FROM 'in progress';
     RETURN removed;
@@ -1931,23 +2106,40 @@ $cron$;
 /// top. `SECURITY INVOKER` like the rest: the insert is the caller's own, under the model's create
 /// rule. It does not read the new row back, so a caller whose read rule hides unpublished rows can
 /// still create one (DR8, see [`created_records_sql`]).
-fn create_record_sql(schema: &str) -> String {
+fn create_record_sql(schema: &str, composite: bool) -> String {
     let write_path = write_search_path(schema);
     let setting = quote_literal(CREATING_RECORD_SETTING);
     let studio = quote_literal(super::rls::STUDIO_CLAIM);
     let helper = HELPER_SCHEMA;
     let rpc_q = quote_ident(RPC_SCHEMA);
+    // A schema with a composite model hands that model's records to the composite function, so the
+    // one-field registry is only asked about the rest.
+    let (entry_init, gate) = if composite {
+        (
+            String::new(),
+            format!(
+                "    IF {helper}.is_composite_model(model_table) THEN\n      \
+                 RETURN {helper}.create_composite_record(model_table, data);\n    END IF;\n    \
+                 entry := {helper}.versioned_model(model_table);\n"
+            ),
+        )
+    } else {
+        (
+            format!(" := {helper}.versioned_model(model_table)"),
+            String::new(),
+        )
+    };
     format!(
         r#"CREATE OR REPLACE FUNCTION {rpc_q}.create_record(model_table text, data jsonb)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
-    entry {helper}.versioned_models := {helper}.versioned_model(model_table);
+    entry {helper}.versioned_models{entry_init};
     live jsonb := COALESCE(data, '{{}}'::jsonb);
     col text;
     columns text;
     created text;
   BEGIN
-    IF NOT entry."drafts" THEN
+{gate}    IF NOT entry."drafts" THEN
       RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry."model_name"
         USING ERRCODE = '22023',
               HINT = 'Insert into the table directly; every change is recorded as a version.';
@@ -2054,8 +2246,19 @@ GRANT EXECUTE ON FUNCTION {rpc_q}.create_records(text, jsonb) TO authenticated, 
 /// `record_ids` is a JSON array of keys, as the client reads them back from the table, so a numeric
 /// key and a UUID one travel the same way. The answer is `create_draft`'s for each record, in the
 /// order given, with `status` `published` and the locales it went live for when it was published.
-fn save_drafts_sql() -> String {
+fn save_drafts_sql(composite: bool) -> String {
     let rpc_q = quote_ident(RPC_SCHEMA);
+    let helper = HELPER_SCHEMA;
+    // A composite model's record ids are key objects, which its own function reads.
+    let gate = if composite {
+        format!(
+            "    IF {helper}.is_composite_model(model_table) THEN\n      \
+             RETURN {helper}.save_composite_drafts(model_table, record_ids, data, publish);\n    \
+             END IF;\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"CREATE OR REPLACE FUNCTION {rpc_q}.save_drafts(
   model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)
@@ -2066,7 +2269,7 @@ fn save_drafts_sql() -> String {
     published jsonb;
     answers jsonb := '[]'::jsonb;
   BEGIN
-    IF jsonb_typeof(record_ids) IS DISTINCT FROM 'array' THEN
+{gate}    IF jsonb_typeof(record_ids) IS DISTINCT FROM 'array' THEN
       RAISE EXCEPTION 'save_drafts takes a JSON array of record keys, not %', COALESCE(jsonb_typeof(record_ids), 'null')
         USING ERRCODE = '22023',
               HINT = 'Send the keys of the records to save a draft of, or call create_draft for one.';

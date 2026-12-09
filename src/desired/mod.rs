@@ -28,10 +28,16 @@ pub(crate) use policy_loops::refuse_policy_loops;
 
 use crate::differ::table_diff::junction_parent_key;
 use crate::differ::{
-    column_diff::expected_udt, constraint_diff::expected_column_uniques,
-    rls_diff::expected_policies, table_diff::versions_record_id, Operation, Risk,
+    column_diff::expected_udt,
+    constraint_diff::expected_column_uniques,
+    rls_diff::expected_policies,
+    table_diff::{create_versions_table_op, versions_record_id},
+    Operation, Risk,
 };
 use crate::generator::sql::composite_links;
+use crate::generator::sql::composite_versions::{
+    composite_key, composite_record_index_sql, record_pairs,
+};
 use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
@@ -49,18 +55,18 @@ use crate::generator::sql::{
         membership_index_create_sql, membership_index_targets, MASK_PROVIDER,
     },
     type_checks,
-    versions::{versions_record_index_name, versions_record_index_sql, versions_record_key_name},
+    versions::{versions_record_index_name, versions_record_index_sql},
 };
 use crate::introspector::constraints::ForeignKeyOptions;
 use crate::introspector::fingerprint::{
     definition_value, normalise_sql, replica_identity_sql, rls_enable_sql, ObjectKind,
     REPLICA_IDENTITY, REPLICA_IDENTITY_FULL,
 };
-use crate::managed::join_columns;
 use crate::managed::{
     comment_on_constraint, comment_on_index, comment_on_table, comment_value,
     membership_index_name, policy_name, ObjectNames,
 };
+use crate::managed::{join_columns, versions_record_columns};
 use crate::parser::accessors::{
     auth_user_link, column_names_for, db_foreign_key, default_foreign_key_column,
     junction_side_columns, primary_key_columns, versions_of, versions_table_name, JunctionSide,
@@ -1235,14 +1241,7 @@ impl<'a> Builder<'a> {
     fn versions_table(&mut self, model: &ModelAst) -> Result<()> {
         let table = model.table_name();
         let vt = versions_table_name(table);
-        let (primary_key, record_id_type) = versions_record_id(model);
-        let create = self.render(Operation::CreateVersionsTable {
-            table: table.to_string(),
-            versions_table: vt.clone(),
-            record_id_type,
-            primary_key: primary_key.clone(),
-            risk: Risk::Safe,
-        })?;
+        let create = self.render(create_versions_table_op(model, vt.clone()))?;
         self.push(
             self.table_key(&vt),
             BTreeMap::new(),
@@ -1252,22 +1251,34 @@ impl<'a> Builder<'a> {
 
         self.primary_key(&vt, &["id".to_string()]);
 
-        let fk = self.names.foreign_key(&vt, "record_id");
+        // The snapshot's own columns for the record, and the model's columns they reference: one
+        // pair for a one-field key, one per key column for a composite one.
+        let key_columns = primary_key_columns(model);
+        let (record, referenced) = if key_columns.len() > 1 {
+            (versions_record_columns(&key_columns), key_columns)
+        } else {
+            (
+                vec!["record_id".to_string()],
+                vec![versions_record_id(model).0],
+            )
+        };
+        let fk = self.names.foreign_key_over(&vt, &record);
         let fk_create = format!(
-            "{} ADD CONSTRAINT {} FOREIGN KEY (\"record_id\") REFERENCES {} ({}) ON DELETE CASCADE;",
+            "{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE;",
             self.alter(&vt),
             quote_ident(&fk),
+            quote_ident_list(&record),
             quote_qualified(self.schema, table),
-            quote_ident(&primary_key)
+            quote_ident_list(&referenced),
         );
         self.foreign_key(
             &vt,
             &fk,
             ForeignKeyRef {
-                columns: &["record_id".to_string()],
+                columns: &record,
                 ref_schema: self.schema,
                 ref_table: table,
-                ref_columns: std::slice::from_ref(&primary_key),
+                ref_columns: &referenced,
                 on_delete: "CASCADE",
             },
             fk_create,
@@ -1275,28 +1286,30 @@ impl<'a> Builder<'a> {
 
         self.type_check(&vt, "status", type_checks::versions_status_check_expr());
 
-        let key = versions_record_key_name(&vt);
+        let mut record_version = record.clone();
+        record_version.push("version".to_string());
+        let key = self.names.unique_over(&vt, &record_version);
         let key_create = format!(
-            "{} ADD CONSTRAINT {} UNIQUE (\"record_id\", \"version\");",
+            "{} ADD CONSTRAINT {} UNIQUE ({});",
             self.alter(&vt),
-            quote_ident(&key)
+            quote_ident(&key),
+            quote_ident_list(&record_version),
         );
-        self.unique(
-            &vt,
-            &key,
-            &["record_id".to_string(), "version".to_string()],
-            key_create,
-        );
+        self.unique(&vt, &key, &record_version, key_create);
 
         let idx = versions_record_index_name(&vt);
-        let idx_create = versions_record_index_sql(self.schema, &vt);
+        let idx_create = if record.len() > 1 {
+            composite_record_index_sql(self.schema, &vt, &record_pairs(&composite_key(model)))
+        } else {
+            versions_record_index_sql(self.schema, &vt)
+        };
         self.index_with_options(
             &vt,
             &idx,
-            &["record_id".to_string(), "version".to_string()],
+            &record_version,
             "btree",
             false,
-            "2 DESC",
+            &format!("{} DESC", record.len() + 1),
             idx_create,
         );
         Ok(())
