@@ -518,6 +518,8 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY} := {helper}.versioned_composite_model(model_table);
+    snapshot_match text := {helper}.key_match(entry, 'v', 'record_');
+    live_match text := {helper}.key_match(entry, 't', '');
     normal jsonb;
     target record;
     want text[];
@@ -535,14 +537,14 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
         'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v
           WHERE %s ORDER BY v.%I DESC LIMIT 1',
         'version', 'data', 'published_locales', entry."schema_name", entry."versions_table",
-        {helper}.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key;
     ELSE
       EXECUTE format(
         'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v
           WHERE %s AND v.%I = $2',
         'version', 'data', 'published_locales', entry."schema_name", entry."versions_table",
-        {helper}.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key, version;
     END IF;
 
@@ -593,7 +595,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
       'UPDATE %I.%I t SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src
         WHERE %s',
       entry."schema_name", entry."table_name", array_to_string(assignments, ', '),
-      entry."schema_name", entry."table_name", {helper}.key_match(entry, 't', ''))
+      entry."schema_name", entry."table_name", live_match)
       USING record_key, target.data, pending;
     GET DIAGNOSTICS updated = ROW_COUNT;
 
@@ -607,7 +609,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
       EXECUTE format('UPDATE %I.%I t SET %I = COALESCE(t.%I, $2) WHERE %s',
         entry."schema_name", entry."table_name",
         entry."published_at_column", entry."published_at_column",
-        {helper}.key_match(entry, 't', ''))
+        live_match)
         USING record_key, stamp;
     END IF;
     PERFORM set_config({publishing}, '', true);
@@ -619,7 +621,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
         WHERE %s AND v.%I <> $2 AND v.%I ?| $3',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status', 'published_locales',
-      {helper}.key_match(entry, 'v', 'record_'), 'version', 'published_locales')
+      snapshot_match, 'version', 'published_locales')
       USING record_key, target.version, pending;
 
     EXECUTE format(
@@ -627,7 +629,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
         WHERE %s AND v.%I = $2',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status',
-      {helper}.key_match(entry, 'v', 'record_'), 'version')
+      snapshot_match, 'version')
       USING record_key, target.version,
             (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);
 
@@ -651,6 +653,8 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unpublish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY} := {helper}.versioned_composite_model(model_table);
+    snapshot_match text := {helper}.key_match(entry, 'v', 'record_');
+    live_match text := {helper}.key_match(entry, 't', '');
     normal jsonb;
     want text[];
     assignments text[] := ARRAY[]::text[];
@@ -670,7 +674,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unpublish(
     IF cardinality(assignments) > 0 THEN
       EXECUTE format('UPDATE %I.%I t SET %s WHERE %s',
         entry."schema_name", entry."table_name", array_to_string(assignments, ', '),
-        {helper}.key_match(entry, 't', ''))
+        live_match)
         USING record_key, want;
       GET DIAGNOSTICS updated = ROW_COUNT;
       IF updated = 0 THEN
@@ -685,19 +689,19 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unpublish(
         WHERE %s AND v.%I ?| $2',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status', 'published_locales',
-      {helper}.key_match(entry, 'v', 'record_'), 'published_locales')
+      snapshot_match, 'published_locales')
       USING record_key, want;
 
     EXECUTE format(
       'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v.%I <> ''{{}}''::jsonb)',
       entry."schema_name", entry."versions_table",
-      {helper}.key_match(entry, 'v', 'record_'), 'published_locales')
+      snapshot_match, 'published_locales')
       INTO remaining USING record_key;
 
     IF entry."published_at_column" IS NOT NULL AND NOT remaining THEN
       EXECUTE format('UPDATE %I.%I t SET %I = NULL WHERE %s',
         entry."schema_name", entry."table_name", entry."published_at_column",
-        {helper}.key_match(entry, 't', ''))
+        live_match)
         USING record_key;
       GET DIAGNOSTICS updated = ROW_COUNT;
       IF updated = 0 THEN
@@ -758,6 +762,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY} := {helper}.versioned_composite_model(model_table);
+    snapshot_match text := {helper}.key_match(entry, 'v', 'record_');
     normal jsonb;
     target integer;
     want text[];
@@ -773,7 +778,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
     IF target IS NULL THEN
       EXECUTE format('SELECT v.%I FROM %I.%I v WHERE %s ORDER BY v.%I DESC LIMIT 1',
         'version', entry."schema_name", entry."versions_table",
-        {helper}.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key;
     END IF;
 
@@ -787,7 +792,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
     EXECUTE format(
       'UPDATE %I.%I v SET %I = %I || $3 WHERE %s AND v.%I = $2',
       entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
-      {helper}.key_match(entry, 'v', 'record_'), 'version')
+      snapshot_match, 'version')
       USING record_key, target,
             (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
     GET DIAGNOSTICS updated = ROW_COUNT;

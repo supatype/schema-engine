@@ -1270,6 +1270,8 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
   DECLARE
     entry _supatype.versioned_composite_models := _supatype.versioned_composite_model(model_table);
+    snapshot_match text := _supatype.key_match(entry, 'v', 'record_');
+    live_match text := _supatype.key_match(entry, 't', '');
     normal jsonb;
     target record;
     want text[];
@@ -1287,14 +1289,14 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v
           WHERE %s ORDER BY v.%I DESC LIMIT 1',
         'version', 'data', 'published_locales', entry."schema_name", entry."versions_table",
-        _supatype.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key;
     ELSE
       EXECUTE format(
         'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v
           WHERE %s AND v.%I = $2',
         'version', 'data', 'published_locales', entry."schema_name", entry."versions_table",
-        _supatype.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key, version;
     END IF;
 
@@ -1345,7 +1347,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
       'UPDATE %I.%I t SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src
         WHERE %s',
       entry."schema_name", entry."table_name", array_to_string(assignments, ', '),
-      entry."schema_name", entry."table_name", _supatype.key_match(entry, 't', ''))
+      entry."schema_name", entry."table_name", live_match)
       USING record_key, target.data, pending;
     GET DIAGNOSTICS updated = ROW_COUNT;
 
@@ -1359,7 +1361,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
       EXECUTE format('UPDATE %I.%I t SET %I = COALESCE(t.%I, $2) WHERE %s',
         entry."schema_name", entry."table_name",
         entry."published_at_column", entry."published_at_column",
-        _supatype.key_match(entry, 't', ''))
+        live_match)
         USING record_key, stamp;
     END IF;
     PERFORM set_config('supatype.publishing', '', true);
@@ -1371,7 +1373,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         WHERE %s AND v.%I <> $2 AND v.%I ?| $3',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status', 'published_locales',
-      _supatype.key_match(entry, 'v', 'record_'), 'version', 'published_locales')
+      snapshot_match, 'version', 'published_locales')
       USING record_key, target.version, pending;
 
     EXECUTE format(
@@ -1379,7 +1381,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         WHERE %s AND v.%I = $2',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status',
-      _supatype.key_match(entry, 'v', 'record_'), 'version')
+      snapshot_match, 'version')
       USING record_key, target.version,
             (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);
 
@@ -1395,6 +1397,8 @@ CREATE OR REPLACE FUNCTION "supatype".unpublish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
   DECLARE
     entry _supatype.versioned_composite_models := _supatype.versioned_composite_model(model_table);
+    snapshot_match text := _supatype.key_match(entry, 'v', 'record_');
+    live_match text := _supatype.key_match(entry, 't', '');
     normal jsonb;
     want text[];
     assignments text[] := ARRAY[]::text[];
@@ -1414,7 +1418,7 @@ CREATE OR REPLACE FUNCTION "supatype".unpublish(
     IF cardinality(assignments) > 0 THEN
       EXECUTE format('UPDATE %I.%I t SET %s WHERE %s',
         entry."schema_name", entry."table_name", array_to_string(assignments, ', '),
-        _supatype.key_match(entry, 't', ''))
+        live_match)
         USING record_key, want;
       GET DIAGNOSTICS updated = ROW_COUNT;
       IF updated = 0 THEN
@@ -1429,19 +1433,19 @@ CREATE OR REPLACE FUNCTION "supatype".unpublish(
         WHERE %s AND v.%I ?| $2',
       entry."schema_name", entry."versions_table",
       'published_locales', 'published_locales', 'status', 'published_locales',
-      _supatype.key_match(entry, 'v', 'record_'), 'published_locales')
+      snapshot_match, 'published_locales')
       USING record_key, want;
 
     EXECUTE format(
       'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v.%I <> ''{}''::jsonb)',
       entry."schema_name", entry."versions_table",
-      _supatype.key_match(entry, 'v', 'record_'), 'published_locales')
+      snapshot_match, 'published_locales')
       INTO remaining USING record_key;
 
     IF entry."published_at_column" IS NOT NULL AND NOT remaining THEN
       EXECUTE format('UPDATE %I.%I t SET %I = NULL WHERE %s',
         entry."schema_name", entry."table_name", entry."published_at_column",
-        _supatype.key_match(entry, 't', ''))
+        live_match)
         USING record_key;
       GET DIAGNOSTICS updated = ROW_COUNT;
       IF updated = 0 THEN
@@ -1488,6 +1492,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
   DECLARE
     entry _supatype.versioned_composite_models := _supatype.versioned_composite_model(model_table);
+    snapshot_match text := _supatype.key_match(entry, 'v', 'record_');
     normal jsonb;
     target integer;
     want text[];
@@ -1503,7 +1508,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
     IF target IS NULL THEN
       EXECUTE format('SELECT v.%I FROM %I.%I v WHERE %s ORDER BY v.%I DESC LIMIT 1',
         'version', entry."schema_name", entry."versions_table",
-        _supatype.key_match(entry, 'v', 'record_'), 'version')
+        snapshot_match, 'version')
         INTO target USING record_key;
     END IF;
 
@@ -1517,7 +1522,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
     EXECUTE format(
       'UPDATE %I.%I v SET %I = %I || $3 WHERE %s AND v.%I = $2',
       entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
-      _supatype.key_match(entry, 'v', 'record_'), 'version')
+      snapshot_match, 'version')
       USING record_key, target,
             (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
     GET DIAGNOSTICS updated = ROW_COUNT;
