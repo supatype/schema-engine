@@ -1,0 +1,45 @@
+{
+  "astVersion": 2,
+  "models": [
+    {
+      "name": "Membership",
+      "annotations": { "db": { "tableName": "membership" } },
+      "fields": {
+        "org": { "kind": "uuid", "required": true, "primaryKey": true },
+        "seat": { "kind": "text", "required": true, "primaryKey": true },
+        "name": { "kind": "text", "required": true },
+        "assignments": { "kind": "relation", "cardinality": "hasMany", "target": "Assignment" },
+        "badges": { "kind": "relation", "cardinality": "manyToMany", "target": "Badge" }
+      }
+    },
+    {
+      "name": "Badge",
+      "annotations": { "db": { "tableName": "badge" } },
+      "fields": {
+        "id": { "kind": "uuid", "required": true, "primaryKey": true },
+        "label": { "kind": "text", "required": true }
+      }
+    },
+    {
+      "name": "Assignment",
+      "annotations": { "db": { "tableName": "assignment" } },
+      "fields": {
+        "id": { "kind": "uuid", "required": true, "primaryKey": true },
+        "org": { "kind": "uuid", "required": true },
+        "membership": {
+          "kind": "relation", "cardinality": "belongsTo", "target": "Membership", "required": true,
+          "annotations": { "db": { "foreignKey": "membership_id" } }
+        },
+        "reviewer": {
+          "kind": "relation", "cardinality": "belongsTo", "target": "Membership",
+          "required": false, "onDelete": "setNull",
+          "annotations": { "db": { "foreignKey": "reviewer_id", "foreignKeys": ["org", "reviewer_seat"] } }
+        },
+        "badge": {
+          "kind": "relation", "cardinality": "belongsTo", "target": "Badge", "required": false,
+          "annotations": { "db": { "foreignKey": "badge_id" } }
+        }
+      }
+    }
+  ]
+}

@@ -302,3 +302,29 @@ fn a_composite_side_of_a_junction_has_one_column_per_key_field() {
         assert!(junction.contains("columns: [\"tag_id\"]"), "{junction}");
     }
 }
+
+/// What the CLI writes for the same schema. `relationships.txt` is copied from
+/// `packages/cli/tests/fixtures/composite-relations/relationships.txt` in the monorepo, whose
+/// `schema.ts` is the TypeScript source of `composite_relations_cli.json`. The two must agree.
+#[test]
+fn the_engine_writes_the_relationships_the_cli_writes() {
+    let ast = parser::parse(include_str!("fixtures/composite_relations_cli.json"))
+        .expect("schema parses");
+    let expected =
+        include_str!("fixtures/composite_relations_relationships.txt").replace("\r\n", "\n");
+    // The CLI writes the client augmentation, so that is the text compared.
+    for src in [augmentation::generate(&ast).expect("augmentation generates")] {
+        let mut sections = Vec::new();
+        for name in ["assignment", "badge_membership"] {
+            let body = table(&src, name);
+            let from = body
+                .find("      Relationships: [")
+                .expect("a Relationships block");
+            let block = &body[from..];
+            let to = block.find("\n      ]").expect("its end") + "\n      ]".len();
+            sections.push(format!("{name}\n{}", &block[..to]));
+        }
+        let actual = sections.join("\n\n");
+        assert_eq!(actual.trim_end(), expected.trim_end(), "{src}");
+    }
+}
