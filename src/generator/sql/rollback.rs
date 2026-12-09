@@ -246,6 +246,17 @@ fn rollback_op(
         // ever *creates*: it runs when the table is absent, so a rollback removes a table this
         // migration made and no history that predates it.
         Operation::CreateVersionsTable { versions_table, .. } => drop_table(schema, versions_table),
+        // ReshapeVersionsTable → nothing to undo for a table that held nothing; one that held
+        // versions cannot be restored, as for any dropped table.
+        Operation::ReshapeVersionsTable {
+            versions_table,
+            risk: crate::differ::Risk::Destructive,
+            ..
+        } => warning(&format!(
+            "{LOST_TABLE}{}. Restore from backup or snapshot.",
+            quote_ident(versions_table)
+        )),
+        Operation::ReshapeVersionsTable { .. } => return Ok(None),
         // EnableExtension → DROP EXTENSION (risky, so only emit a warning)
         Operation::EnableExtension { name, .. } => warning(&format!(
             "Rollback of CREATE EXTENSION {} would DROP it. Remove manually if safe to do so.",
@@ -485,6 +496,9 @@ fn forward_description(op: &Operation) -> String {
         Operation::CreateJunctionTable { table, .. } => format!("create junction table {table}"),
         Operation::CreateVersionsTable { versions_table, .. } => {
             format!("create versions table {versions_table}")
+        }
+        Operation::ReshapeVersionsTable { versions_table, .. } => {
+            format!("drop versions table {versions_table} for a new key")
         }
         Operation::EnableExtension { name, .. } => format!("enable extension {name}"),
         Operation::RelocateExtension { name, to, .. } => format!("move extension {name} to {to}"),

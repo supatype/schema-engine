@@ -19,6 +19,8 @@ pub fn topological_sort(ops: Vec<Operation>) -> Result<Vec<Operation>> {
         // Same tier as a junction table, and for the same reason: it carries a foreign key to a
         // model table, which `CreateTable` above has just made exist.
         Operation::CreateVersionsTable { .. } => 5,
+        // Before the table it makes again.
+        Operation::ReshapeVersionsTable { .. } => 3,
         Operation::AddColumn { .. } => 6,
         Operation::RenameColumn { .. } => 6,
         Operation::AlterColumn { .. } => 7,

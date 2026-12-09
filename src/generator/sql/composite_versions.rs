@@ -240,6 +240,7 @@ pub fn create_composite_versions_table_sql(
     table: &str,
     versions_table: &str,
     columns: &[(String, String)],
+    with_foreign_key: bool,
 ) -> String {
     let records = record_column_names(columns);
     let keys: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
@@ -247,12 +248,23 @@ pub fn create_composite_versions_table_sql(
     let unique_name = crate::managed::versions_record_key_name_for(versions_table, &records);
     let pk_name = crate::managed::primary_key_name(versions_table);
     let (schema_q, versions_q) = (quote_ident(schema), quote_ident(versions_table));
+    // Left to the reconcile when the model's key is not in place yet: see the one-field form.
+    let foreign_key = if with_foreign_key {
+        format!(
+            "CONSTRAINT {}\n      FOREIGN KEY ({}) REFERENCES {schema_q}.{} ({}) ON DELETE CASCADE,\n    ",
+            quote_ident(&fk_name),
+            quoted_list(&records),
+            quote_ident(table),
+            quoted_list(&keys),
+        )
+    } else {
+        String::new()
+    };
     format!(
         "CREATE TABLE IF NOT EXISTS {schema_q}.{versions_q} (\n    \
          \"id\" UUID CONSTRAINT {pk_q} PRIMARY KEY DEFAULT gen_random_uuid(),\n    \
          {record_defs}{state}\
-         CONSTRAINT {fk_q}\n      \
-         FOREIGN KEY ({records_q}) REFERENCES {schema_q}.{table_q} ({keys_q}) ON DELETE CASCADE,\n    \
+         {foreign_key}\
          CONSTRAINT {unique_q}\n      \
          UNIQUE ({records_q}, \"version\")\n\
          );\n\n\
@@ -260,11 +272,8 @@ pub fn create_composite_versions_table_sql(
         pk_q = quote_ident(&pk_name),
         record_defs = record_column_defs(columns),
         state = super::versions::snapshot_state_columns_sql(versions_table),
-        fk_q = quote_ident(&fk_name),
         unique_q = quote_ident(&unique_name),
         records_q = quoted_list(&records),
-        table_q = quote_ident(table),
-        keys_q = quoted_list(&keys),
         index = composite_record_index_sql(schema, versions_table, columns),
     )
 }

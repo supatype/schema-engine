@@ -12,6 +12,7 @@ pub mod renames;
 pub mod rewrites;
 pub mod rls_diff;
 pub mod table_diff;
+pub mod versions_reshape;
 
 use crate::parser::ast::{FieldAst, IndexAst, ModelAst, RelationFieldAst, SchemaAst};
 use crate::state::database_state::DatabaseState;
@@ -55,6 +56,11 @@ pub struct DiffOutput {
     /// database how large its tables are; a push refuses one that needs consent without `force`.
     #[serde(default)]
     pub rewrites: Vec<rewrites::TableRewrite>,
+    /// The snapshot tables a push makes again because their model's key changed shape, with what
+    /// each holds once the plan has counted it. A table holding versions is refused without
+    /// `force` ([`versions_reshape`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions_reshapes: Vec<versions_reshape::VersionsReshape>,
     /// Realtime channels the push adds, removes or changes, and which operation's rule moved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<channel_diff::ChannelChange>,
@@ -194,6 +200,18 @@ pub enum Operation {
         /// are not used. Empty for a one-field key.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         record_columns: Vec<(String, String)>,
+        /// The table is made again for a key the model's own table does not have yet (the reconcile
+        /// puts that in place after the operations), so its foreign key is left to the reconcile.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        foreign_key_later: bool,
+        risk: Risk,
+    },
+    /// A snapshot table dropped so [`Operation::CreateVersionsTable`] can make it again for a key
+    /// of another shape (see [`versions_reshape`]). Destructive until the plan has counted the
+    /// table and found it empty.
+    ReshapeVersionsTable {
+        table: String,
+        versions_table: String,
         risk: Risk,
     },
     EnableExtension {
@@ -295,6 +313,7 @@ pub fn diff_with_previous(
     warnings.extend(crate::generator::sql::storage::rule_warnings(ast));
 
     let ordered_ops = ordering::topological_sort(ops)?;
+    let reshapes = versions_reshape::all(ast, db);
 
     // Which mechanism will enforce the field rules here. `Views` is not a preference: it is what is
     // left when the extension is absent, and the alternative was refusing the push outright.
@@ -341,6 +360,7 @@ pub fn diff_with_previous(
         field_view_plan,
         warnings,
         rewrites: Vec::new(),
+        versions_reshapes: reshapes,
         channels,
         realtime_mode,
     })
@@ -451,6 +471,7 @@ pub fn risk_of(op: &Operation) -> &Risk {
         | Operation::CreateRlsPolicy { risk, .. }
         | Operation::CreateJunctionTable { risk, .. }
         | Operation::CreateVersionsTable { risk, .. }
+        | Operation::ReshapeVersionsTable { risk, .. }
         | Operation::EnableExtension { risk, .. }
         | Operation::RelocateExtension { risk, .. } => risk,
     }

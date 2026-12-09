@@ -214,6 +214,27 @@ pub fn diff(
         let table = model.table_name();
         let versions_table = crate::parser::accessors::versions_table_name(table);
         if db_table_names.contains(versions_table.as_str()) {
+            // A key of another shape than the one the snapshot table names records by: made again,
+            // and refused when it holds versions unless forced.
+            let snapshot = db.tables.iter().find(|t| t.name == versions_table);
+            if snapshot
+                .and_then(|s| super::versions_reshape::detect(model, s))
+                .is_some()
+            {
+                ops.push(Operation::ReshapeVersionsTable {
+                    table: table.to_string(),
+                    versions_table: versions_table.clone(),
+                    risk: Risk::Destructive,
+                });
+                let mut create = create_versions_table_op(model, versions_table);
+                if let Operation::CreateVersionsTable {
+                    foreign_key_later, ..
+                } = &mut create
+                {
+                    *foreign_key_later = true;
+                }
+                ops.push(create);
+            }
             continue;
         }
         ops.push(create_versions_table_op(model, versions_table));
@@ -238,6 +259,7 @@ pub(crate) fn create_versions_table_op(model: &ModelAst, versions_table: String)
         record_id_type,
         primary_key,
         record_columns,
+        foreign_key_later: false,
         risk: Risk::Safe,
     }
 }

@@ -138,26 +138,37 @@ pub fn create_versions_table_sql(
     versions_table: &str,
     record_id_type: &str,
     primary_key: &str,
+    with_foreign_key: bool,
 ) -> String {
     let index = versions_record_index_name(versions_table);
     let pk_name = crate::managed::primary_key_name(versions_table);
     let fk_name = crate::managed::foreign_key_name(versions_table, "record_id");
     let record_version_key = versions_record_key_name(versions_table);
+    // Left to the reconcile when the model's key is not in place yet (a table made again because
+    // its key changed shape): it adds the key once the model's table has it.
+    let reference = if with_foreign_key {
+        format!(
+            " CONSTRAINT {} REFERENCES {}.{} ({}) ON DELETE CASCADE",
+            quote_ident(&fk_name),
+            quote_ident(schema),
+            quote_ident(table),
+            quote_ident(primary_key)
+        )
+    } else {
+        String::new()
+    };
     format!(
         "CREATE TABLE IF NOT EXISTS {schema_q}.{versions_q} (\n    \
          \"id\" UUID CONSTRAINT {pk_name_q} PRIMARY KEY DEFAULT gen_random_uuid(),\n    \
-         \"record_id\" {record_id_type} NOT NULL CONSTRAINT {fk_name_q} REFERENCES {schema_q}.{table_q} ({pk_q}) ON DELETE CASCADE,\n    \
+         \"record_id\" {record_id_type} NOT NULL{reference},\n    \
          {state}\
          CONSTRAINT {record_version_key_q} UNIQUE (\"record_id\", \"version\")\n\
          );\n\n\
          CREATE INDEX IF NOT EXISTS {index_q} ON {schema_q}.{versions_q} (\"record_id\", \"version\" DESC);",
         schema_q = quote_ident(schema),
         versions_q = quote_ident(versions_table),
-        table_q = quote_ident(table),
-        pk_q = quote_ident(primary_key),
         index_q = quote_ident(&index),
         pk_name_q = quote_ident(&pk_name),
-        fk_name_q = quote_ident(&fk_name),
         state = snapshot_state_columns_sql(versions_table),
         record_version_key_q = quote_ident(&record_version_key),
     )

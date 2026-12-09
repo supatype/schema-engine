@@ -432,7 +432,11 @@ fn dropped_tables(diff: &DiffOutput, schema: &str) -> BTreeSet<ObjectKey> {
     diff.operations
         .iter()
         .filter_map(|op| match op {
-            Operation::DropTable { table, .. } => Some(ObjectKey {
+            Operation::DropTable { table, .. }
+            | Operation::ReshapeVersionsTable {
+                versions_table: table,
+                ..
+            } => Some(ObjectKey {
                 kind: ObjectKind::Table,
                 schema: schema.to_string(),
                 parent: String::new(),
@@ -481,6 +485,7 @@ pub(crate) async fn plan_on<'a>(
     flag_rewrites(&mut diff, &sizes);
     let online = online_tables(&state, &reconcile, &sizes, schema);
     let block_moves = crate::flat_blocks::plan(conn, ast, (&state, &mut diff), schema).await?;
+    crate::versions_reshape::plan(conn, &mut diff, schema).await?;
     let baselines = crate::baseline_versions::plan(conn, ast, &mut diff, schema).await?;
 
     Ok(Plan {
@@ -644,6 +649,7 @@ fn decide_naming(
         &state.fingerprints,
         state.ledger.iter().map(|r| &r.key).chain(on_live_tables),
     );
+    let live = without_remade_snapshots(live, &diff);
     let mut named = named_by_the_engine(previous, &state.db, schema);
     if previous_unknown {
         let by_this_schema = named_by_the_engine(Some(ast), &state.db, schema);
@@ -660,6 +666,36 @@ fn decide_naming(
         reconcile,
         desired,
     })
+}
+
+/// `live` without what sits on a snapshot table the push drops and makes again for a new key: the
+/// table, its columns and everything on them go with it, so the reconcile sees them as absent and
+/// makes the desired ones again rather than finding them unchanged on a table that is gone.
+fn without_remade_snapshots(
+    live: Vec<ObjectFingerprint>,
+    diff: &DiffOutput,
+) -> Vec<ObjectFingerprint> {
+    let remade: Vec<&str> = diff
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            Operation::ReshapeVersionsTable { versions_table, .. } => Some(versions_table.as_str()),
+            _ => None,
+        })
+        .collect();
+    if remade.is_empty() {
+        return live;
+    }
+    let on_remade = |f: &ObjectFingerprint| {
+        remade.iter().any(|table| {
+            f.parent == *table
+                || f.parent
+                    .strip_prefix(table)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || (f.kind == ObjectKind::Table && f.name == *table)
+        })
+    };
+    live.into_iter().filter(|f| !on_remade(f)).collect()
 }
 
 /// F2(a), said in the plan: each foreign key the push drops and makes again, unchanged, because

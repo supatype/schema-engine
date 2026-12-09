@@ -110,6 +110,11 @@ fn tables_of(op: &Operation) -> Vec<&str> {
             table,
             versions_table,
             ..
+        }
+        | Operation::ReshapeVersionsTable {
+            table,
+            versions_table,
+            ..
         } => vec![table, versions_table],
         Operation::CreateTable { table, .. }
         | Operation::DropTable { table, .. }

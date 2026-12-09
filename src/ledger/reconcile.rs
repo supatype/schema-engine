@@ -986,6 +986,15 @@ fn recorded(
         return Action::Released { key };
     }
     match (d, l) {
+        // On a table the push drops and the schema still declares (a snapshot table made again for
+        // a key of another shape): it is gone with its table, and made again with it, which is no
+        // one's edit.
+        (Some(d), None) if goes_with_its_table(inputs, &key) => Action::Create {
+            inline: inputs.created_by_parent.contains(&key) || altered_by_the_differ(key.kind),
+            key,
+            create_sql: d.create_sql.clone(),
+            status,
+        },
         (Some(d), None) => Action::Recreate {
             inline: inputs.created_by_parent.contains(&key) || altered_by_the_differ(key.kind),
             key,
