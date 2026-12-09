@@ -13,11 +13,11 @@
 //! `search_path`, which would let a caller shadow the members table. Every name in the bodies is
 //! qualified instead.
 //!
-//! **Why the policy wraps the call as it does.** `"col" = ANY (ARRAY(SELECT auth.groups_of_x()))`
+//! **Why the policy wraps the call as it does.** `"col" = ANY (ARRAY(SELECT _supatype.groups_of_x()))`
 //! plans the inner `SELECT` as an InitPlan: the members table is read once per query, not once per
 //! row, and the index on the policy's own column still serves the comparison.
 
-use crate::generator::sql::auth_functions::{AUTH_SCHEMA, CLAIMS_SCHEMA};
+use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
 use crate::generator::sql::rls::grants_on;
 use crate::parser::ast::{ModelAst, SchemaAst};
 use crate::parser::membership::{self, check_function_name, groups_function_name, Members};
@@ -76,11 +76,11 @@ fn role_condition(members: &Members<'_>) -> String {
     )
 }
 
-/// One `SECURITY DEFINER` function in `auth` and its grants: `signature` is `name(arguments)` as
+/// One `SECURITY DEFINER` function in `_supatype` and its grants: `signature` is `name(arguments)` as
 /// the function is declared, `types` the argument types the grants name it by.
 fn definer_function(signature: &str, types: &str, returns: &str, body: &str, tag: &str) -> String {
     let (name, _) = signature.split_once('(').unwrap_or((signature, ""));
-    let function = quote_qualified(AUTH_SCHEMA, name);
+    let function = quote_qualified(CLAIMS_SCHEMA, name);
     let arguments = &signature[name.len()..];
     format!(
         "CREATE OR REPLACE FUNCTION {function}{arguments}\n  \
@@ -102,7 +102,7 @@ fn caller_rows(schema: &str, members: &Members<'_>, group_test: &str) -> String 
     )
 }
 
-/// `auth.groups_of_<table>(min_role)`: the groups the caller belongs to, at `min_role` or above.
+/// `_supatype.groups_of_<table>(min_role)`: the groups the caller belongs to, at `min_role` or above.
 fn groups_function_sql(schema: &str, members: &Members<'_>, key: &str) -> String {
     let group = quote_ident(&members.membership.group);
     let rows = caller_rows(schema, members, "");
@@ -118,7 +118,7 @@ fn groups_function_sql(schema: &str, members: &Members<'_>, key: &str) -> String
     )
 }
 
-/// `auth.is_member_of_<table>(group_id, min_role)`: whether the caller belongs to one group, for a
+/// `_supatype.is_member_of_<table>(group_id, min_role)`: whether the caller belongs to one group, for a
 /// hand-written function to ask in one line.
 fn check_function_sql(schema: &str, members: &Members<'_>, key: &str) -> String {
     let group = quote_ident(&members.membership.group);
@@ -156,7 +156,7 @@ pub fn policy_expr(
         quote_ident(crate::parser::accessors::db_table_name(model)),
         quote_ident(column)
     );
-    let function = quote_qualified(AUTH_SCHEMA, &groups_function_name(members.table()));
+    let function = quote_qualified(CLAIMS_SCHEMA, &groups_function_name(members.table()));
     let argument = min_role.map(quote_literal).unwrap_or_default();
     format!("{own} = ANY (ARRAY(SELECT {function}({argument})))")
 }

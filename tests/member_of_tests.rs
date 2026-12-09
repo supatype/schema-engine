@@ -175,7 +175,7 @@ fn the_policy_calls_the_lookup_in_a_subquery_the_planner_runs_once() {
     };
     assert_eq!(
         render(&rule),
-        r#""docs"."org_id" = ANY (ARRAY(SELECT "auth"."groups_of_org_members"('writer')))"#
+        r#""docs"."org_id" = ANY (ARRAY(SELECT "_supatype"."groups_of_org_members"('writer')))"#
     );
     let any = AccessRule::MemberOf {
         column: "org_id".into(),
@@ -184,7 +184,7 @@ fn the_policy_calls_the_lookup_in_a_subquery_the_planner_runs_once() {
     };
     assert_eq!(
         render(&any),
-        r#""docs"."org_id" = ANY (ARRAY(SELECT "auth"."groups_of_org_members"()))"#
+        r#""docs"."org_id" = ANY (ARRAY(SELECT "_supatype"."groups_of_org_members"()))"#
     );
 }
 
@@ -205,7 +205,7 @@ fn a_role_is_written_as_a_literal() {
 #[test]
 fn the_two_functions_are_rendered_for_the_plans_example() {
     let sql = membership::generate(&standard(), "public");
-    let expected_groups = r#"CREATE OR REPLACE FUNCTION "auth"."groups_of_org_members"(min_role text DEFAULT NULL)
+    let expected_groups = r#"CREATE OR REPLACE FUNCTION "_supatype"."groups_of_org_members"(min_role text DEFAULT NULL)
   RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $groups$
   SELECT m."org_id" FROM "public"."org_members" AS m
   WHERE m."user_id" = (SELECT _supatype.jwt_uid())
@@ -215,14 +215,14 @@ $groups$;"#;
     assert!(sql.contains(expected_groups), "{sql}");
     assert!(
         sql.contains(
-            r#"CREATE OR REPLACE FUNCTION "auth"."is_member_of_org_members"(group_id uuid, min_role text DEFAULT NULL)
+            r#"CREATE OR REPLACE FUNCTION "_supatype"."is_member_of_org_members"(group_id uuid, min_role text DEFAULT NULL)
   RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $check$"#
         ),
         "{sql}"
     );
     for signature in [
-        r#""auth"."groups_of_org_members"(text)"#,
-        r#""auth"."is_member_of_org_members"(uuid, text)"#,
+        r#""_supatype"."groups_of_org_members"(text)"#,
+        r#""_supatype"."is_member_of_org_members"(uuid, text)"#,
     ] {
         assert!(
             sql.contains(&format!("REVOKE ALL ON FUNCTION {signature} FROM PUBLIC;")),
@@ -694,7 +694,7 @@ async fn a_role_the_schema_does_not_list_gets_nothing_at_any_minimum() {
         assert_eq!(written_as(&pool, ODD, RENAME).await, Ok(0));
         assert_eq!(written_as(&pool, ODD, REMOVE).await, Ok(0));
         let lowest =
-            format!("SELECT auth.is_member_of_org_members('{ORG1}'::uuid, 'member')::text");
+            format!("SELECT _supatype.is_member_of_org_members('{ORG1}'::uuid, 'member')::text");
         assert_eq!(
             read_as(&pool, Some(ODD), &lowest).await,
             Ok(vec!["false".into()])
@@ -710,7 +710,7 @@ async fn make_guarded_function(pool: &PgPool) {
         "CREATE FUNCTION public.rename_doc(p_org uuid, p_min text) RETURNS text
            LANGUAGE plpgsql AS $$
          BEGIN
-           IF NOT auth.is_member_of_org_members(p_org, p_min) THEN
+           IF NOT _supatype.is_member_of_org_members(p_org, p_min) THEN
              RAISE EXCEPTION 'not allowed' USING ERRCODE = '42501';
            END IF;
            RETURN 'ok';
@@ -879,8 +879,8 @@ async fn index_exists(pool: &PgPool, name: &str) -> bool {
     .expect("catalog")
 }
 
-const GROUPS: &str = "auth.groups_of_org_members(text)";
-const CHECK: &str = "auth.is_member_of_org_members(uuid, text)";
+const GROUPS: &str = "_supatype.groups_of_org_members(text)";
+const CHECK: &str = "_supatype.is_member_of_org_members(uuid, text)";
 const LOOKUP_INDEX: &str = "idx_org_members_user_id_org_id_role_rls";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -974,7 +974,7 @@ async fn a_role_the_schema_does_not_list_is_no_member_even_with_no_minimum() {
         pushed(&pool, &standard()).await;
         seed(&pool).await;
         assert_eq!(read_as(&pool, Some(ODD), TITLES).await, Ok(vec![]));
-        let any = format!("SELECT auth.is_member_of_org_members('{ORG1}'::uuid)::text");
+        let any = format!("SELECT _supatype.is_member_of_org_members('{ORG1}'::uuid)::text");
         assert_eq!(
             read_as(&pool, Some(ODD), &any).await,
             Ok(vec!["false".into()])
@@ -1000,4 +1000,70 @@ fn a_channel_rule_cannot_use_it() {
         message.contains("MemberOf") && message.contains("channel"),
         "{message}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The push role on Cloud
+// ---------------------------------------------------------------------------------------------
+
+/// A role shaped like a Cloud project's own: not a superuser, `BYPASSRLS`, owner of `public` and
+/// `_supatype`, with `USAGE` on `auth` (which the platform's admin owns) but no `CREATE` there.
+/// Returns its name and a pool connected as it.
+async fn cloud_push_role(admin: &PgPool) -> (String, PgPool) {
+    let role = common::ephemeral_name("cloud_push");
+    common::exec(
+        admin,
+        &format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'cloud' NOSUPERUSER BYPASSRLS;
+             CREATE SCHEMA IF NOT EXISTS _supatype;
+             ALTER SCHEMA public OWNER TO {role};
+             ALTER SCHEMA _supatype OWNER TO {role};
+             DO $grant$ BEGIN
+               EXECUTE format('GRANT CREATE ON DATABASE %I TO {role}', current_database());
+             END $grant$;
+             CREATE SCHEMA IF NOT EXISTS auth;
+             REVOKE CREATE ON SCHEMA auth FROM PUBLIC, {role};
+             GRANT USAGE ON SCHEMA auth TO {role};"
+        ),
+    )
+    .await
+    .expect("create the Cloud push role");
+    let options = admin.connect_options().as_ref().clone();
+    let pool = PgPool::connect_with(options.username(&role).password("cloud"))
+        .await
+        .expect("connect as the Cloud push role");
+    (role, pool)
+}
+
+/// A schema pushed by the Cloud role works for the callers, and a members table guarding itself
+/// still reads without recursion there. Before the helpers moved to `_supatype` the push stopped
+/// at `permission denied for schema auth`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_by_the_cloud_role_creates_the_helpers_and_the_self_guard_still_works() {
+    common::with_integration_pool(|admin| async move {
+        let (role, pool) = cloud_push_role(&admin).await;
+        let pushed_as_cloud = common::push(&pool, &self_guarded()).await.map(|_| ());
+        if pushed_as_cloud.is_ok() {
+            seed(&admin).await;
+        }
+        let teammates = "SELECT user_id::text FROM public.org_members ORDER BY user_id";
+        let member_sees = read_as(&admin, Some(MEMBER), teammates).await;
+        let stranger_sees = read_as(&admin, Some(STRANGER), teammates).await;
+        let docs_seen = read_as(&admin, Some(MEMBER), TITLES).await;
+        pool.close().await;
+        let _ = common::exec(
+            &admin,
+            &format!("DROP OWNED BY {role}; DROP ROLE IF EXISTS {role};"),
+        )
+        .await;
+
+        pushed_as_cloud.expect("the Cloud role's push succeeds");
+        assert_eq!(
+            member_sees,
+            Ok([MEMBER, WRITER, ADMIN, ODD].map(String::from).to_vec())
+        );
+        assert_eq!(stranger_sees, Ok(vec![]));
+        assert_eq!(docs_seen, Ok(vec!["one".into()]));
+    })
+    .await;
 }

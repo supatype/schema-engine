@@ -14,10 +14,10 @@ use super::ast::{
 };
 use crate::managed::MAX_IDENTIFIER_BYTES;
 
-/// The prefix of the function returning the groups the caller belongs to, in the `auth` schema.
+/// The prefix of the function returning the groups the caller belongs to, in the `_supatype` schema.
 pub const GROUPS_FUNCTION_PREFIX: &str = "groups_of_";
 
-/// The prefix of the yes/no check a hand-written function calls, in the `auth` schema.
+/// The prefix of the yes/no check a hand-written function calls, in the `_supatype` schema.
 pub const CHECK_FUNCTION_PREFIX: &str = "is_member_of_";
 
 /// `groups_of_<table>`.
@@ -253,7 +253,7 @@ fn validate_roles(model: &str, m: &MembershipAst) -> Result<()> {
     Ok(())
 }
 
-/// Both functions are named after the table and live in `auth`, so the table's name has to leave
+/// Both functions are named after the table and live in `_supatype`, so the table's name has to leave
 /// room for the longer prefix, `is_member_of_`. Truncating would make two tables' functions the
 /// same one.
 fn validate_name_length(members: &Members<'_>) -> Result<()> {
@@ -262,7 +262,7 @@ fn validate_name_length(members: &Members<'_>) -> Result<()> {
     if name.len() > MAX_IDENTIFIER_BYTES {
         bail!(
             "Model '{}': the table name \"{table}\" is too long for membership. The helper \
-             auth.{name} would be {} bytes, and Postgres allows {MAX_IDENTIFIER_BYTES}. Use a \
+             _supatype.{name} would be {} bytes, and Postgres allows {MAX_IDENTIFIER_BYTES}. Use a \
              table name of at most {} bytes.",
             members.model.name,
             name.len(),

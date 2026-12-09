@@ -317,11 +317,10 @@ pub fn security_relevant(key: &ObjectKey) -> bool {
             // A SQL tool runs as its caller, so what it reads and who may call it decide access.
             key.schema == crate::generator::sql::mcp_tools::SCHEMA
                 || key.name.starts_with("can_")
-                || (key.schema == crate::generator::sql::auth_functions::AUTH_SCHEMA
-                    && (key.name.starts_with(GROUPS_FUNCTION_PREFIX)
-                        || key.name.starts_with(CHECK_FUNCTION_PREFIX)))
                 || (key.schema == crate::generator::sql::auth_functions::CLAIMS_SCHEMA
-                    && key.name.starts_with("jwt_"))
+                    && (key.name.starts_with("jwt_")
+                        || key.name.starts_with(GROUPS_FUNCTION_PREFIX)
+                        || key.name.starts_with(CHECK_FUNCTION_PREFIX)))
                 || (key.schema == crate::generator::sql::field_rules::RULE_SCHEMA
                     && key.name.starts_with("rule_set_"))
         }
