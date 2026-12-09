@@ -261,14 +261,28 @@ of exactly those columns back, and otherwise the answer is SQL `NULL`.
 
 It runs as the caller (`SECURITY INVOKER`), so the table's own policies, column privileges and field
 write rules decide. The table and its columns are checked against `_supatype.counted_models`, a
-registry the push replaces wholesale: the model's number columns (`smallint`, `integer`, `bigint`,
-`double precision` and `numeric`, other than the key), whether it has drafts, and the relation to
-write through. That relation is the table, or under tier 2 field masking the generated `api` view,
-because there the API roles hold nothing on the base tables.
+registry the push replaces wholesale (and a rollback writes again for the schema it returns to): the
+model's number columns, whether it has drafts, and the relation to write through. That relation is
+the table, or under tier 2 field masking the generated `api` view, because there the API roles hold
+nothing on the base tables.
+
+The columns that can be added to are the `smallint`, `integer`, `bigint`, `double precision` and
+`numeric` columns of the model, registered with the length and scale they keep (`numeric(10,2)`).
+Left out are the key, serial columns, identity columns (either kind), generated columns,
+`server_generated` columns, localized numbers, and any column that is a relation's foreign key
+(including the `author` + `author_id` pattern), since adding to a foreign key re-points the row. A
+model whose key is not a plain `smallint`, `integer`, `bigint`, `numeric`, `double precision`,
+`text`, `varchar`, `char`, `uuid`, `boolean`, `date` or timestamp is left out of the registry. The key
+is compared as the plain type, without a length or scale, so a key longer than the column holds
+finds no row (`02000`) instead of being cut down to one that does.
+
+The sum is made in `numeric` and cast to the column's type, so `40000` added to a `smallint` holding
+`-30000` gives `10000`. A delta with more decimal places than the column keeps is refused (`22023`)
+instead of being rounded away.
 
 | Case | SQLSTATE |
 |---|---|
-| No model for that table, `deltas` not a non-empty object, a delta that is not a number (or not a whole number for an integer column), a column that is not a number column | `22023` |
+| No model for that table, `deltas` not a non-empty object, a delta that is not a number (or not a whole number for an integer column, or finer than a `numeric` column keeps), a column that is not a number column | `22023` |
 | A model with drafts: its numbers change through a draft | `22023` |
 | No such row the caller can see | `02000` |
 | A row the caller can see but may not change, or a field write rule | `42501` |

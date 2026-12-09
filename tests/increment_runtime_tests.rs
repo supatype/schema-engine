@@ -19,6 +19,7 @@ use supatype_engine::{
     differ::FieldMaskingTier,
     parser::{self, ast::SchemaAst},
     push,
+    state::migration_history,
 };
 
 const A: &str = "8517c5e3-067d-4327-9dfc-ba8f8b4bc4f7";
@@ -180,14 +181,14 @@ async fn push_as(pool: &PgPool, tier: Tier, ast: &SchemaAst) {
     }
 }
 
-/// Runs `body` against a fresh database pushed with [`fixture`], once per tier.
-async fn on_tier<F, Fut>(tier: Tier, body: F)
+/// Runs `body` against a fresh database pushed with `ast`, as `tier` has it.
+async fn on_tier_with<F, Fut>(tier: Tier, ast: SchemaAst, body: F)
 where
     F: FnOnce(PgPool) -> Fut,
     Fut: Future<Output = ()>,
 {
     common::with_integration_pool(|pool| async move {
-        push_as(&pool, tier, &fixture()).await;
+        push_as(&pool, tier, &ast).await;
         body(pool).await;
     })
     .await;
@@ -196,17 +197,20 @@ where
 /// A test body that runs once under each tier, as two tests.
 macro_rules! per_tier {
     ($name:ident) => {
+        per_tier!($name, fixture());
+    };
+    ($name:ident, $schema:expr) => {
         mod $name {
             use super::*;
 
             #[tokio::test]
             async fn tier_one_extension() {
-                on_tier(Tier::Extension, super::$name).await;
+                on_tier_with(Tier::Extension, $schema, super::$name).await;
             }
 
             #[tokio::test]
             async fn tier_two_views() {
-                on_tier(Tier::Views, super::$name).await;
+                on_tier_with(Tier::Views, $schema, super::$name).await;
             }
         }
     };
@@ -449,6 +453,87 @@ async fn adds_to_a_row_keyed_by_an_integer(pool: PgPool) {
 }
 per_tier!(adds_to_a_row_keyed_by_an_integer);
 
+/// A model keyed on \`pg_type\`, which a key of a length or a scale does not fit when it is too long.
+fn keyed_on(table: &str, key: Value) -> Value {
+    model(
+        "Keyed",
+        table,
+        json!({ "id": key, "n": field("integer", "INTEGER"), "locked": field("integer", "INTEGER") }),
+        // A field rule, so that tier 2 writes through the view and its trigger.
+        json!({ "read": { "type": "public" }, "update": { "type": "public" },
+                "fields": { "locked": { "write": admin() } } }),
+    )
+}
+
+fn text_key(pg_type: &str) -> Value {
+    json!({ "kind": "text", "primaryKey": true, "naturalKey": true, "required": true,
+            "annotations": { "db": { "pgType": pg_type, "unique": false } } })
+}
+
+fn sized_keys() -> SchemaAst {
+    schema(vec![
+        keyed_on("inc_varchar_key", text_key("VARCHAR(4)")),
+        keyed_on("inc_char_key", text_key("CHAR(4)")),
+        keyed_on(
+            "inc_money_key",
+            json!({ "kind": "money", "primaryKey": true, "naturalKey": true, "required": true,
+                    "annotations": { "db": { "pgType": "NUMERIC(19,4)" } } }),
+        ),
+    ])
+}
+
+/// A key longer than the key column holds is no key at all, so it finds no row: it is not cut down
+/// to the length of the column, which would add to a different row, and a number is not rounded to
+/// its scale.
+async fn a_key_too_long_for_its_column_finds_no_row(pool: PgPool) {
+    for (table, stored_key, too_long, rounds_to) in [
+        ("inc_varchar_key", "'abcd'", "abcdz", "abcd"),
+        ("inc_char_key", "'abcd'", "abcdz", "abcd"),
+        ("inc_money_key", "1.0001", "1.00005", "1.0001"),
+    ] {
+        sqlx::raw_sql(&format!(
+            "INSERT INTO public.{table} (id, n) VALUES ({stored_key}, 1)"
+        ))
+        .execute(&pool)
+        .await
+        .expect("seed the row");
+        let long = call(
+            &pool,
+            Caller::Anon,
+            table,
+            too_long,
+            json!({ "n": 1 }),
+            false,
+        )
+        .await;
+        refusal(
+            long,
+            "02000",
+            &format!("no such record {too_long} in {table}"),
+        );
+        assert_eq!(
+            stored(&pool, table, rounds_to, "n").await,
+            "1",
+            "{table} is untouched"
+        );
+        let exact = call(
+            &pool,
+            Caller::Anon,
+            table,
+            rounds_to,
+            json!({ "n": 1 }),
+            true,
+        )
+        .await;
+        assert_eq!(
+            exact.expect("the exact key adds"),
+            Some(json!({ "n": 2 })),
+            "{table}"
+        );
+    }
+}
+per_tier!(a_key_too_long_for_its_column_finds_no_row, sized_keys());
+
 async fn service_role_adds_to_a_row_the_policies_keep_from_others(pool: PgPool) {
     let id = seed(
         &pool,
@@ -470,35 +555,43 @@ async fn service_role_adds_to_a_row_the_policies_keep_from_others(pool: PgPool) 
 }
 per_tier!(service_role_adds_to_a_row_the_policies_keep_from_others);
 
-#[tokio::test]
-async fn fifty_concurrent_calls_give_fifty() {
-    common::with_integration_pool(|pool| async move {
-        push_as(&pool, Tier::Views, &fixture()).await;
-        let id = tally_of(&pool, A, "0").await;
-        let wide = PgPoolOptions::new()
-            .max_connections(50)
-            .connect_with(pool.connect_options().as_ref().clone())
-            .await
-            .expect("a pool wide enough for fifty at once");
-        let results = futures_util::future::join_all((0..50).map(|_| {
-            call(
-                &wide,
-                Caller::A,
-                "inc_tally",
-                &id,
-                json!({ "points": 1 }),
-                false,
-            )
-        }))
-        .await;
-        for result in results {
-            result.expect("every add succeeds");
-        }
-        wide.close().await;
-        assert_eq!(stored(&pool, "inc_tally", &id, "points").await, "50");
-    })
+/// Fifty callers add one to the same column of the same row at once, each in a transaction of its
+/// own. Every add must land, so the column ends at fifty.
+async fn fifty_at_once(pool: &PgPool, table: &str, id: &str, column: &str) {
+    let wide = PgPoolOptions::new()
+        .max_connections(50)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .expect("a pool wide enough for fifty at once");
+    let results = futures_util::future::join_all(
+        (0..50).map(|_| call(&wide, Caller::A, table, id, json!({ column: 1 }), false)),
+    )
     .await;
+    for result in results {
+        result.expect("every add succeeds");
+    }
+    wide.close().await;
+    assert_eq!(stored(pool, table, id, column).await, "50");
 }
+
+async fn fifty_concurrent_calls_give_fifty(pool: PgPool) {
+    let id = tally_of(&pool, A, "0").await;
+    fifty_at_once(&pool, "inc_tally", &id, "points").await;
+}
+per_tier!(fifty_concurrent_calls_give_fifty);
+
+/// A model with a field rule is written through a trigger under tier 2, where the row is not locked
+/// by the statement itself, so this is the case that loses adds without a lock of its own.
+async fn fifty_concurrent_calls_give_fifty_on_a_model_with_a_field_rule(pool: PgPool) {
+    let id = seed(
+        &pool,
+        "inc_sheet",
+        &format!("(owner_id, open_points) VALUES ('{A}', 0)"),
+    )
+    .await;
+    fifty_at_once(&pool, "inc_sheet", &id, "open_points").await;
+}
+per_tier!(fifty_concurrent_calls_give_fifty_on_a_model_with_a_field_rule);
 
 // ---------------------------------------------------------------------------------------------
 // What it refuses
@@ -648,6 +741,164 @@ async fn overflow_errors_and_writes_nothing(pool: PgPool) {
 }
 per_tier!(overflow_errors_and_writes_nothing);
 
+/// A delta with more decimal places than the column keeps would be rounded away and the call would
+/// answer success having changed nothing, so it is refused and nothing is written.
+async fn a_delta_finer_than_the_column_is_refused(pool: PgPool) {
+    let id = seed(
+        &pool,
+        "inc_tally",
+        &format!("(owner_id, amount) VALUES ('{A}', 1.00)"),
+    )
+    .await;
+    let refused = call(
+        &pool,
+        Caller::A,
+        "inc_tally",
+        &id,
+        json!({ "amount": 0.004 }),
+        false,
+    )
+    .await;
+    refusal(
+        refused,
+        "22023",
+        "increment needs a number for amount, with at most 2 decimal places because the column keeps 2",
+    );
+    assert_eq!(stored(&pool, "inc_tally", &id, "amount").await, "1.00");
+    let kept = call(
+        &pool,
+        Caller::A,
+        "inc_tally",
+        &id,
+        json!({ "amount": 0.25 }),
+        true,
+    )
+    .await;
+    assert_eq!(
+        kept.expect("two places fit"),
+        Some(json!({ "amount": 1.25 }))
+    );
+    let overflow = json!({ "amount": 99999999.99 });
+    let result = call(&pool, Caller::A, "inc_tally", &id, overflow, false).await;
+    assert_eq!(result.expect_err("beyond the precision").code, "22003");
+    assert_eq!(stored(&pool, "inc_tally", &id, "amount").await, "1.25");
+}
+per_tier!(a_delta_finer_than_the_column_is_refused);
+
+/// The sum is what has to fit the column, not the delta: adding 40000 to -30000 gives 10000.
+async fn a_delta_beyond_the_column_type_is_fine_when_the_sum_fits(pool: PgPool) {
+    let id = seed(
+        &pool,
+        "inc_tally",
+        &format!("(owner_id, tiny) VALUES ('{A}', -30000)"),
+    )
+    .await;
+    let sum = call(
+        &pool,
+        Caller::A,
+        "inc_tally",
+        &id,
+        json!({ "tiny": 40000 }),
+        true,
+    )
+    .await;
+    assert_eq!(sum.expect("the sum fits"), Some(json!({ "tiny": 10000 })));
+    let over = call(
+        &pool,
+        Caller::A,
+        "inc_tally",
+        &id,
+        json!({ "tiny": 40000 }),
+        false,
+    )
+    .await;
+    assert_eq!(over.expect_err("the sum does not fit").code, "22003");
+    assert_eq!(stored(&pool, "inc_tally", &id, "tiny").await, "10000");
+}
+per_tier!(a_delta_beyond_the_column_type_is_fine_when_the_sum_fits);
+
+/// Rows are readable while \`stock\` is above zero. \`ruled\` adds a field rule, which tier 2 writes
+/// through a trigger.
+fn stock_model(table: &str, ruled: bool) -> Value {
+    let mut access = json!({
+        "read": { "type": "compare", "op": "gt",
+                  "left": { "kind": "column", "name": "stock" },
+                  "right": { "kind": "literal", "value": 0 } },
+        "update": { "type": "public" }
+    });
+    if ruled {
+        access["fields"] = json!({ "locked": { "write": admin() } });
+    }
+    model(
+        "Stock",
+        table,
+        json!({ "id": uuid_key(), "stock": field("integer", "INTEGER"),
+                "locked": field("integer", "INTEGER") }),
+        access,
+    )
+}
+
+fn stock_schema() -> SchemaAst {
+    // The field rule is on one model only, so the other is the plain view of tier 2.
+    schema(vec![
+        stock_model("inc_stock", false),
+        stock_model("inc_stock_ruled", true),
+    ])
+}
+
+/// An add that leaves the row where the caller can no longer read it is refused the same way in
+/// both tiers: tier 1 by the policy on the new row, tier 2 by the trigger's read-back finding
+/// nothing. Neither writes anything.
+async fn an_add_that_hides_the_row_from_the_caller_is_not_permitted(pool: PgPool) {
+    for table in ["inc_stock", "inc_stock_ruled"] {
+        let id = seed(&pool, table, "(stock) VALUES (3)").await;
+        let hidden = call(
+            &pool,
+            Caller::Anon,
+            table,
+            &id,
+            json!({ "stock": -3 }),
+            false,
+        )
+        .await;
+        let refused = hidden.expect_err("the add would hide the row");
+        assert_eq!(refused.code, "42501", "{table}: {refused:?}");
+        assert_eq!(
+            stored(&pool, table, &id, "stock").await,
+            "3",
+            "{table} is untouched"
+        );
+        let kept = call(
+            &pool,
+            Caller::Anon,
+            table,
+            &id,
+            json!({ "stock": -2 }),
+            true,
+        )
+        .await;
+        assert_eq!(
+            kept.expect("the row stays readable"),
+            Some(json!({ "stock": 1 }))
+        );
+        let empty = seed(&pool, table, "(stock) VALUES (0)").await;
+        let none = call(
+            &pool,
+            Caller::Anon,
+            table,
+            &empty,
+            json!({ "stock": 1 }),
+            false,
+        )
+        .await;
+        refusal(none, "02000", "no such record ");
+    }
+}
+per_tier!(
+    an_add_that_hides_the_row_from_the_caller_is_not_permitted,
+    stock_schema()
+);
+
 async fn input_that_is_not_a_number_to_add_is_refused(pool: PgPool) {
     let id = tally_of(&pool, A, "1").await;
     let go = |table: &'static str, deltas: Value| {
@@ -738,6 +989,122 @@ async fn a_model_with_drafts_is_refused() {
     .await;
 }
 
+/// The versioned blog as a push of its own: \`Post\` keeps drafts or not, and counts \`views\`;
+/// \`Ledger\` counts \`hits\` and, when \`with_hits\` is false, has no such column.
+fn blog(drafts: bool, with_hits: bool) -> SchemaAst {
+    let mut doc: Value =
+        serde_json::from_str(include_str!("fixtures/versioned_blog.json")).expect("fixture");
+    doc["models"][0]["options"]["versions"]["drafts"] = json!(drafts);
+    doc["models"][0]["fields"]["views"] = field("integer", "INTEGER");
+    if with_hits {
+        doc["models"][1]["fields"]["hits"] = field("integer", "INTEGER");
+    }
+    doc["models"][1]["annotations"]["platform"]["access"]["update"] =
+        json!({ "type": "authenticated" });
+    doc["models"][0]["annotations"]["platform"]["access"]["update"] =
+        json!({ "type": "authenticated" });
+    parser::parse(&doc.to_string()).expect("the blog parses")
+}
+
+/// A rollback leaves the registry describing the schema it returned to, not the push it undid.
+#[tokio::test]
+async fn a_rollback_puts_the_registry_back_with_the_drafts_it_had() {
+    common::with_integration_pool(|pool| async move {
+        common::push(&pool, &blog(true, true))
+            .await
+            .expect("drafts on");
+        let post = seed(&pool, "posts", "(title) VALUES ('Hello')").await;
+        common::push_with(
+            &pool,
+            &blog(false, true),
+            push::ApplyOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("drafts off");
+        // A provisioned database gives `service_role` the model tables; a test database does not.
+        common::exec(
+            &pool,
+            "GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role",
+        )
+        .await
+        .expect("give service_role its default privileges");
+        let added = call(
+            &pool,
+            Caller::Service,
+            "posts",
+            &post,
+            json!({ "views": 1 }),
+            true,
+        )
+        .await;
+        assert_eq!(
+            added.expect("without drafts it adds"),
+            Some(json!({ "views": 1 }))
+        );
+
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .expect("the push rolls back");
+        let refused = call(
+            &pool,
+            Caller::Service,
+            "posts",
+            &post,
+            json!({ "views": 1 }),
+            false,
+        )
+        .await;
+        refusal(
+            refused,
+            "22023",
+            "model Post has drafts, so its numbers change through a draft",
+        );
+    })
+    .await;
+}
+
+/// A column the rolled-back push added is no longer one an add can name.
+#[tokio::test]
+async fn a_rollback_takes_a_column_the_push_added_out_of_the_registry() {
+    common::with_integration_pool(|pool| async move {
+        common::push(&pool, &blog(true, false))
+            .await
+            .expect("without hits");
+        common::push(&pool, &blog(true, true))
+            .await
+            .expect("with hits");
+        let entry = seed(&pool, "ledger", "(note) VALUES ('first')").await;
+        let hits = call(
+            &pool,
+            Caller::A,
+            "ledger",
+            &entry,
+            json!({ "hits": 1 }),
+            true,
+        )
+        .await;
+        assert_eq!(hits.expect("hits counts"), Some(json!({ "hits": 1 })));
+
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .expect("the push rolls back");
+        let refused = call(
+            &pool,
+            Caller::A,
+            "ledger",
+            &entry,
+            json!({ "hits": 1 }),
+            false,
+        )
+        .await;
+        refusal(refused, "22023", "hits is not a number column of ledger");
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // What every project has
 // ---------------------------------------------------------------------------------------------
@@ -797,6 +1164,47 @@ async fn registry_seen_by(pool: &PgPool, caller: Caller) -> Vec<String> {
     seen
 }
 
+/// The functions that run as their owner and mention the registry, and the views over it (a view
+/// reads as its owner too), whatever they are called or wherever they are.
+async fn readers_with_the_owners_rights(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM pg_proc WHERE prosecdef AND prosrc LIKE '%counted_models%')
+              + (SELECT count(*) FROM pg_views WHERE definition LIKE '%counted_models%')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read the catalog")
+}
+
+/// The check above finds a reader by what it reads, not by its name: a definer function called
+/// anything, in any schema, is counted, as is a view.
+#[tokio::test]
+async fn a_reader_of_the_registry_is_found_whatever_it_is_called() {
+    common::with_integration_pool(|pool| async move {
+        push_as(&pool, Tier::Views, &fixture()).await;
+        assert_eq!(readers_with_the_owners_rights(&pool).await, 0);
+        common::exec(
+            &pool,
+            "CREATE FUNCTION public.tally_of_models() RETURNS bigint LANGUAGE sql SECURITY DEFINER
+               AS $$ SELECT count(*) FROM _supatype.counted_models $$",
+        )
+        .await
+        .expect("a definer function by another name");
+        assert_eq!(readers_with_the_owners_rights(&pool).await, 1);
+        common::exec(&pool, "DROP FUNCTION public.tally_of_models()")
+            .await
+            .expect("drop it");
+        common::exec(
+            &pool,
+            "CREATE VIEW public.model_list AS SELECT * FROM _supatype.counted_models",
+        )
+        .await
+        .expect("a view over the registry");
+        assert_eq!(readers_with_the_owners_rights(&pool).await, 1);
+    })
+    .await;
+}
+
 /// The registry tells a caller about a table only when it holds a privilege there, and nothing
 /// reads it with borrowed rights: anon holds nothing on the owner-only vault, so neither the
 /// registry nor `increment` admits the vault is a model.
@@ -825,16 +1233,104 @@ async fn the_registry_shows_a_caller_only_the_tables_it_reaches(pool: PgPool) {
     )
     .await;
     refusal(refused, "22023", "no model for table inc_vault");
-    let definers: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-         WHERE n.nspname = '_supatype' AND p.proname LIKE 'counted%'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("read the catalog");
-    assert_eq!(definers, 0, "no function reads the registry as its owner");
+    assert_eq!(
+        readers_with_the_owners_rights(&pool).await,
+        0,
+        "nothing reads the registry as its owner"
+    );
 }
 per_tier!(the_registry_shows_a_caller_only_the_tables_it_reaches);
+
+/// A registry row the function must not splice into a statement: a type that is not one the engine
+/// writes. Only the registry's owner can write one, so this is a second line of defence, and the
+/// function names the problem instead of running what the row says.
+async fn a_registry_row_with_a_foreign_type_is_not_run(pool: PgPool) {
+    let id = tally_of(&pool, A, "1").await;
+    for tampered in [
+        r#"counted_columns = '{"points": "integer) WHERE false; SELECT pg_sleep(0) --"}'::jsonb"#,
+        r#"counted_columns = '{"points": "numeric(10,2); SELECT 1"}'::jsonb"#,
+        "primary_key_type = 'uuid) OR true OR (id = '''",
+    ] {
+        common::exec(
+            &pool,
+            &format!(
+                "UPDATE _supatype.counted_models SET {tampered} WHERE table_name = 'inc_tally'"
+            ),
+        )
+        .await
+        .expect("tamper with the registry as its owner");
+        let result = call(
+            &pool,
+            Caller::A,
+            "inc_tally",
+            &id,
+            json!({ "points": 1 }),
+            false,
+        )
+        .await;
+        let refused = result.expect_err("a row the function does not trust is refused");
+        assert_eq!(refused.code, "XX000", "{tampered}: {refused:?}");
+        assert_eq!(stored(&pool, "inc_tally", &id, "points").await, "1");
+        common::push(&pool, &fixture())
+            .await
+            .expect("the next push puts the registry back");
+    }
+}
+per_tier!(a_registry_row_with_a_foreign_type_is_not_run);
+
+/// The registry's grants and its one policy are the engine's: a push puts them back as they should
+/// be, whatever was granted or made by hand, in the table's own right.
+async fn a_push_puts_the_registry_access_back(pool: PgPool) {
+    common::exec(
+        &pool,
+        "GRANT TRUNCATE, DELETE ON _supatype.counted_models TO anon, authenticated, service_role",
+    )
+    .await
+    .expect("grant by hand");
+    let policy = "counted_models_reachable";
+    common::exec(
+        &pool,
+        &format!(
+            "DROP POLICY {policy} ON _supatype.counted_models;
+             CREATE POLICY {policy} ON _supatype.counted_models AS RESTRICTIVE FOR ALL TO anon USING (true);
+             CREATE POLICY by_hand ON _supatype.counted_models AS PERMISSIVE FOR SELECT TO anon USING (true)"
+        ),
+    )
+    .await
+    .expect("replace the policy by hand");
+    let consent = push::ApplyOptions {
+        overwrite_drift: true,
+        ..Default::default()
+    };
+    common::push_with(&pool, &fixture(), consent)
+        .await
+        .expect("the push puts it back");
+    let held: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT r.rolname, has_table_privilege(r.rolname, '_supatype.counted_models', 'TRUNCATE, DELETE, INSERT, UPDATE')
+           FROM pg_roles r WHERE r.rolname IN ('anon', 'authenticated', 'service_role') ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read the grants");
+    assert!(
+        held.iter().all(|(_, may)| !may),
+        "only SELECT is granted: {held:?}"
+    );
+    let policies: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT polname::text, polcmd::text, polpermissive FROM pg_policy
+          WHERE polrelid = '_supatype.counted_models'::regclass",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read the policies");
+    assert_eq!(policies, [(policy.to_string(), "r".to_string(), true)]);
+    assert_eq!(
+        registry_seen_by(&pool, Caller::Anon).await,
+        ["inc_board", "inc_sheet", "inc_tally"],
+        "the policy still hides the vault from anon"
+    );
+}
+per_tier!(a_push_puts_the_registry_access_back);
 
 #[tokio::test]
 async fn a_second_push_changes_nothing() {
@@ -885,6 +1381,67 @@ async fn the_registry_follows_the_schema_and_the_tier() {
                 .await
                 .expect("the registry");
         assert_eq!(left, ["inc_board", "inc_sheet", "inc_tally"]);
+    })
+    .await;
+}
+
+/// What the publishing functions read to know which models keep drafts.
+async fn versions_registry(pool: &PgPool) -> Vec<(String, bool)> {
+    sqlx::query_as("SELECT table_name, drafts FROM _supatype.versioned_models ORDER BY 1")
+        .fetch_all(pool)
+        .await
+        .expect("read the versions registry")
+}
+
+/// A rollback restores the triggers and policies of the schema it returns to, and the versions
+/// registry the publishing functions read has to say the same.
+#[tokio::test]
+async fn a_rollback_puts_the_versions_registry_back_too() {
+    common::with_integration_pool(|pool| async move {
+        common::push(&pool, &blog(true, true))
+            .await
+            .expect("drafts on");
+        let before = versions_registry(&pool).await;
+        assert_eq!(
+            before,
+            [("ledger".to_string(), false), ("posts".to_string(), true)]
+        );
+        let forced = push::ApplyOptions {
+            force: true,
+            ..Default::default()
+        };
+        common::push_with(&pool, &blog(false, true), forced)
+            .await
+            .expect("drafts off");
+        assert_eq!(
+            versions_registry(&pool).await[1],
+            ("posts".to_string(), false)
+        );
+
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .expect("rolls back");
+        assert_eq!(versions_registry(&pool).await, before);
+    })
+    .await;
+}
+
+/// Rolling back a project's first push leaves nothing to count and nothing versioned.
+#[tokio::test]
+async fn a_rollback_of_the_first_push_empties_both_registries() {
+    common::with_integration_pool(|pool| async move {
+        common::push(&pool, &blog(true, true))
+            .await
+            .expect("the first push");
+        migration_history::apply_rollback(&pool, "public")
+            .await
+            .expect("the first push rolls back");
+        let counted: i64 = sqlx::query_scalar("SELECT count(*) FROM _supatype.counted_models")
+            .fetch_one(&pool)
+            .await
+            .expect("read the registry");
+        assert_eq!(counted, 0);
+        assert!(versions_registry(&pool).await.is_empty());
     })
     .await;
 }

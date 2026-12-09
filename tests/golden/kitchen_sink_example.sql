@@ -2419,10 +2419,17 @@ CREATE TABLE IF NOT EXISTS _supatype.counted_models (
 );
 
 ALTER TABLE "_supatype"."counted_models" ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON "_supatype"."counted_models" FROM PUBLIC;
+REVOKE ALL ON "_supatype"."counted_models" FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON "_supatype"."counted_models" TO anon, authenticated, service_role;
 DO $inc_policy$
+DECLARE
+  stray record;
 BEGIN
+  FOR stray IN SELECT polname, polcmd, polpermissive FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass LOOP
+    IF stray.polname <> 'counted_models_reachable' OR stray.polcmd <> 'r' OR NOT stray.polpermissive THEN
+      EXECUTE format('DROP POLICY %I ON "_supatype"."counted_models"', stray.polname);
+    END IF;
+  END LOOP;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass AND polname = 'counted_models_reachable') THEN
     ALTER POLICY "counted_models_reachable" ON "_supatype"."counted_models" TO anon, authenticated, service_role USING (pg_catalog.has_any_column_privilege((SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = "write_schema" AND c.relname = "write_relation"), 'SELECT, INSERT, UPDATE'));
   ELSE
@@ -2436,31 +2443,31 @@ $inc_policy$;
 DELETE FROM _supatype.counted_models WHERE TRUE;
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('_global_site_settings', 'public', 'SiteSettings', 'id', 'UUID', '{}'::jsonb, false, 'public', '_global_site_settings');
+VALUES ('_global_site_settings', 'public', 'SiteSettings', 'id', 'uuid', '{}'::jsonb, false, 'public', '_global_site_settings');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('attendee', 'public', 'Attendee', 'id', 'UUID', '{}'::jsonb, false, 'public', 'attendee');
+VALUES ('attendee', 'public', 'Attendee', 'id', 'uuid', '{}'::jsonb, false, 'public', 'attendee');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('chat_message', 'public', 'ChatMessage', 'id', 'UUID', '{}'::jsonb, false, 'public', 'chat_message');
+VALUES ('chat_message', 'public', 'ChatMessage', 'id', 'uuid', '{}'::jsonb, false, 'public', 'chat_message');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('page', 'public', 'Page', 'id', 'UUID', '{}'::jsonb, true, 'public', 'page');
+VALUES ('page', 'public', 'Page', 'id', 'uuid', '{}'::jsonb, true, 'public', 'page');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('room', 'public', 'Room', 'id', 'UUID', '{"capacity":"integer"}'::jsonb, false, 'public', 'room');
+VALUES ('room', 'public', 'Room', 'id', 'uuid', '{"capacity":"integer"}'::jsonb, false, 'public', 'room');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('speaker', 'public', 'Speaker', 'id', 'UUID', '{}'::jsonb, true, 'public', 'speaker');
+VALUES ('speaker', 'public', 'Speaker', 'id', 'uuid', '{}'::jsonb, true, 'public', 'speaker');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('sponsor', 'public', 'Sponsor', 'id', 'UUID', '{}'::jsonb, false, 'public', 'sponsor');
+VALUES ('sponsor', 'public', 'Sponsor', 'id', 'uuid', '{}'::jsonb, false, 'public', 'sponsor');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('talk', 'public', 'Talk', 'id', 'UUID', '{}'::jsonb, true, 'public', 'talk');
+VALUES ('talk', 'public', 'Talk', 'id', 'uuid', '{}'::jsonb, true, 'public', 'talk');
 INSERT INTO _supatype.counted_models
   ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
-VALUES ('ticket', 'public', 'Ticket', 'id', 'UUID', '{"vatRate":"numeric"}'::jsonb, false, 'public', 'ticket');
+VALUES ('ticket', 'public', 'Ticket', 'id', 'uuid', '{"vatRate":"numeric(5,2)"}'::jsonb, false, 'public', 'ticket');
 
 -- Add each delta to its column in one statement, for the one row with this key.
 --
@@ -2473,7 +2480,9 @@ CREATE OR REPLACE FUNCTION supatype.increment(
     entry _supatype.counted_models;
     col text;
     delta jsonb;
+    amount numeric;
     kind text;
+    places int;
     sets text[] := ARRAY[]::text[];
     picks text[] := ARRAY[]::text[];
     changed jsonb;
@@ -2486,6 +2495,12 @@ CREATE OR REPLACE FUNCTION supatype.increment(
       RAISE EXCEPTION 'no model for table %', model_table
         USING ERRCODE = '22023',
               HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';
+    END IF;
+
+    -- The key's type is spliced into statements below, so it must be one the engine writes.
+    IF entry."primary_key_type" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN
+      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry."primary_key_type"
+        USING ERRCODE = 'XX000';
     END IF;
 
     IF entry."drafts" THEN
@@ -2510,14 +2525,36 @@ CREATE OR REPLACE FUNCTION supatype.increment(
           USING ERRCODE = '22023',
                 HINT = 'Name a number column of the model, other than its primary key.';
       END IF;
-      IF kind IN ('smallint', 'integer', 'bigint')
-         AND (delta #>> '{}')::numeric <> trunc((delta #>> '{}')::numeric) THEN
+      -- The type is spliced into the statement below, so it must be one the engine writes.
+      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\(\d+(,\d+)?\))?)$' THEN
+        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind
+          USING ERRCODE = 'XX000';
+      END IF;
+      amount := (delta #>> '{}')::numeric;
+      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.
+      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0
+                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\d+)\)$'))[1]::int, 0) END;
+      IF places = 0 AND amount <> trunc(amount) THEN
         RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind
           USING ERRCODE = '22023';
+      ELSIF places > 0 AND amount <> round(amount, places) THEN
+        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places
+          USING ERRCODE = '22023';
       END IF;
-      sets := sets || format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::%s', col, col, col, kind);
+      sets := sets || CASE WHEN kind = 'double precision'
+        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)
+        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;
       picks := picks || format('%L, t.%I', col, col);
     END LOOP;
+
+    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds
+    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a
+    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.
+    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is
+    -- not locked, and the UPDATE finds nothing there either.
+    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',
+      entry."write_schema", entry."write_relation", entry."primary_key", entry."primary_key_type")
+      USING record_id;
 
     EXECUTE format(
       'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',

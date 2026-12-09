@@ -99,21 +99,6 @@ fn only_number_columns_other_than_the_key_are_counted() {
 }
 
 #[test]
-fn a_decimal_is_added_to_as_a_plain_numeric() {
-    let ast = schema(vec![model(
-        "Wallet",
-        "wallets",
-        json!({
-            "id": key("uuid", "UUID"),
-            "balance": json!({ "kind": "decimal", "precision": 10, "scale": 2,
-                               "annotations": { "db": { "pgType": "NUMERIC" } } }),
-        }),
-    )]);
-    let sql = layer(&ast, FieldMaskingTier::None);
-    assert!(sql.contains("\"balance\":\"numeric\""), "{sql}");
-}
-
-#[test]
 fn the_registry_writes_through_the_table_or_under_tier_two_the_view() {
     let ast = counters();
     for (tier, write_schema) in [
@@ -187,4 +172,165 @@ fn the_order_models_are_declared_in_changes_nothing() {
     );
     let other_way = layer(&schema(vec![second, first]), FieldMaskingTier::None);
     assert_eq!(one_way, other_way);
+}
+
+/// The registry row of the model whose table is `table`.
+fn row_of<'a>(sql: &'a str, table: &str) -> &'a str {
+    let start = format!("VALUES ('{table}'");
+    sql.lines()
+        .find(|l| l.starts_with(&start))
+        .unwrap_or_else(|| panic!("no registry row for {table} in {sql}"))
+}
+
+/// A model with a counter, a key, and the extra fields a test names.
+fn counter_with(extra: Value) -> SchemaAst {
+    let mut fields = json!({ "id": key("uuid", "UUID"), "n": field("integer", "INTEGER") });
+    for (name, value) in extra.as_object().expect("an object") {
+        fields[name] = value.clone();
+    }
+    let author = model("Author", "authors", json!({ "id": key("uuid", "UUID") }));
+    schema(vec![author, model("Counter", "counters", fields)])
+}
+
+fn counted(ast: &SchemaAst) -> String {
+    row_of(&layer(ast, FieldMaskingTier::None), "counters").to_string()
+}
+
+fn number_with(kind: &str, pg_type: &str, extra: Value) -> Value {
+    let mut value = field(kind, pg_type);
+    for (name, entry) in extra.as_object().expect("an object") {
+        value[name] = entry.clone();
+    }
+    value
+}
+
+#[test]
+fn a_column_the_database_numbers_or_computes_is_not_counted() {
+    for (name, left_out) in [
+        ("serial", field("serial", "INTEGER")),
+        ("big_serial", field("bigSerial", "BIGINT")),
+        (
+            "always",
+            number_with("integer", "INTEGER", json!({ "identity": "always" })),
+        ),
+        (
+            "by_default",
+            number_with("integer", "INTEGER", json!({ "identity": "byDefault" })),
+        ),
+        (
+            "doubled",
+            number_with(
+                "integer",
+                "INTEGER",
+                json!({ "generated": { "expression": "n * 2", "stored": true } }),
+            ),
+        ),
+    ] {
+        let row = counted(&counter_with(json!({ name: left_out })));
+        assert!(row.contains("\"n\":\"integer\""), "n is counted: {row}");
+        assert!(
+            !row.contains(&format!("\"{name}\"")),
+            "{name} is left out: {row}"
+        );
+    }
+}
+
+#[test]
+fn a_column_the_engine_fills_in_is_not_counted() {
+    let mut filled = field("integer", "INTEGER");
+    filled["annotations"]["db"]["serverGenerated"] = json!(true);
+    let row = counted(&counter_with(json!({ "filled": filled })));
+    assert!(!row.contains("\"filled\""), "{row}");
+}
+
+#[test]
+fn a_foreign_key_is_not_counted() {
+    let belongs_to = json!({ "kind": "relation", "cardinality": "belongsTo", "target": "Author" });
+    let ast = counter_with(json!({
+        "author": belongs_to.clone(),
+        "author_id": field("integer", "INTEGER"),
+        "editor": json!({ "kind": "relation", "cardinality": "belongsTo", "target": "Author",
+                          "annotations": { "db": { "foreignKey": "edited_by" } } }),
+        "edited_by": field("integer", "INTEGER"),
+        "reviewer_id": field("integer", "INTEGER"),
+    }));
+    let row = counted(&ast);
+    for left_out in ["\"author_id\"", "\"edited_by\""] {
+        assert!(!row.contains(left_out), "{left_out} in {row}");
+    }
+    assert!(
+        row.contains("\"reviewer_id\":\"integer\""),
+        "a plain number stays: {row}"
+    );
+    let mut annotated = field("integer", "INTEGER");
+    annotated["annotations"]["db"]["foreignKey"] = json!("authors");
+    let row = counted(&counter_with(json!({ "owner_ref": annotated })));
+    assert!(!row.contains("\"owner_ref\""), "{row}");
+}
+
+#[test]
+fn a_localized_number_is_not_counted() {
+    let localized = number_with("integer", "INTEGER", json!({ "localized": true }));
+    let row = counted(&counter_with(json!({ "per_locale": localized })));
+    assert!(!row.contains("\"per_locale\""), "{row}");
+}
+
+#[test]
+fn a_column_is_registered_with_the_length_and_scale_it_keeps() {
+    let row = counted(&counter_with(json!({
+        "balance": json!({ "kind": "decimal", "precision": 10, "scale": 2,
+                           "annotations": { "db": { "pgType": "NUMERIC" } } }),
+        "whole": json!({ "kind": "decimal", "precision": 6,
+                         "annotations": { "db": { "pgType": "NUMERIC" } } }),
+        "loose": json!({ "kind": "decimal", "annotations": { "db": { "pgType": "NUMERIC" } } }),
+        "price": field("money", "NUMERIC(19,4)"),
+    })));
+    for registered in [
+        "\"balance\":\"numeric(10,2)\"",
+        "\"whole\":\"numeric(6)\"",
+        "\"loose\":\"numeric\"",
+        "\"price\":\"numeric(19,4)\"",
+    ] {
+        assert!(row.contains(registered), "{registered} in {row}");
+    }
+}
+
+#[test]
+fn a_key_is_registered_without_its_length_or_scale() {
+    for (kind, pg_type, registered) in [
+        ("text", "VARCHAR(8)", "'varchar'"),
+        ("text", "CHAR(8)", "'bpchar'"),
+        ("text", "TEXT", "'text'"),
+        ("uuid", "UUID", "'uuid'"),
+        ("money", "NUMERIC(19,4)", "'numeric'"),
+        ("bigInt", "BIGINT", "'bigint'"),
+    ] {
+        let ast = schema(vec![model(
+            "Keyed",
+            "keyed",
+            json!({ "id": key(kind, pg_type) }),
+        )]);
+        let row = row_of(&layer(&ast, FieldMaskingTier::None), "keyed").to_string();
+        assert!(
+            row.contains(&format!(", 'id', {registered}, ")),
+            "{pg_type}: {row}"
+        );
+    }
+}
+
+#[test]
+fn a_key_of_a_type_that_cannot_be_cast_safely_leaves_the_model_out() {
+    for (kind, pg_type) in [
+        ("text", "NUMERIC(10, 2)"),
+        ("bytes", "BYTEA"),
+        ("text", "CITEXT"),
+    ] {
+        let ast = schema(vec![model(
+            "Keyed",
+            "keyed",
+            json!({ "id": key(kind, pg_type) }),
+        )]);
+        let sql = layer(&ast, FieldMaskingTier::None);
+        assert!(!sql.contains("VALUES ('keyed'"), "{pg_type}: {sql}");
+    }
 }
