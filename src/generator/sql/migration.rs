@@ -504,6 +504,7 @@ fn render_forward_core(f: &Forward<'_>, after: &mut AfterCommit) -> Result<Vec<S
     // Last, because it reads the snapshot tables the operations above create and the model tables
     // they reference. Errors rather than warns when the push failed to state who may see a draft.
     lines.extend(render_versions_lines(ast, schema, settled)?);
+    lines.extend(render_increment_lines(diff, ast, schema, settled));
     lines.extend(render_owner_reach_lines(diff, schema));
     Ok(lines)
 }
@@ -938,6 +939,25 @@ fn render_versions_lines(ast: &SchemaAst, schema: &str, settled: &Settled) -> Re
         sql.trim_end().into(),
         String::new(),
     ])
+}
+
+/// The registry and function behind `supatype.increment`, which every project has, whether or not
+/// it has a versioned model.
+fn render_increment_lines(
+    diff: &DiffOutput,
+    ast: &SchemaAst,
+    schema: &str,
+    settled: &Settled,
+) -> Vec<String> {
+    let sql = settled.leave_out(
+        &crate::generator::sql::increment::render_increment_layer(ast, schema, diff.field_masking),
+        schema,
+    );
+    vec![
+        "-- Adding to a number in one step".into(),
+        sql.trim_end().into(),
+        String::new(),
+    ]
 }
 
 fn op_description(op: &Operation) -> String {

@@ -36,7 +36,7 @@ use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
 use crate::generator::sql::online::{AfterCommit, OnlineTables};
 use crate::generator::sql::{
-    constraint_helpers, field_views, grants, membership, rls, storage, versions,
+    constraint_helpers, field_views, grants, increment, membership, rls, storage, versions,
 };
 use crate::generator::typescript::admin;
 use crate::introspector::fingerprint::{
@@ -1316,6 +1316,11 @@ fn created_by_parent(
         rendered.push(migration::render_operation(op, schema, ast)?);
     }
     rendered.push(versions::render_versions_layer(ast, schema)?);
+    rendered.push(increment::render_increment_layer(
+        ast,
+        schema,
+        diff.field_masking,
+    ));
     rendered.push(membership::generate(ast, schema));
     rendered.push(rls::generate_can_functions(ast, schema));
     rendered.push(field_views::render_field_views(
@@ -1558,6 +1563,8 @@ struct Refresh<'p> {
     plan: &'p Plan<'p>,
     storage_sql: String,
     versions_sql: String,
+    /// The registry and function behind `supatype.increment`: every project has them.
+    increment_sql: String,
     graphql_names_sql: String,
     /// The realtime channel functions and outbox, which a push re-asserts whether or not the
     /// schema changed: a hand edit of one is put back, and an engine that adds them reaches a
@@ -1575,15 +1582,20 @@ impl<'p> Refresh<'p> {
     fn of(plan: &'p Plan<'p>, audit: &'p crate::state::audit::PushAudit) -> Result<Refresh<'p>> {
         // Without what is in place as this push wants it: dropping and making again a policy or a
         // trigger locks its table against every read and write (LK7).
-        let versions_sql =
-            crate::generator::sql::settled::Settled::of(&plan.reconcile.actions, &[]).leave_out(
-                &versions::render_versions_layer(&plan.ast, &plan.schema)?,
-                &plan.schema,
-            );
+        let settled = crate::generator::sql::settled::Settled::of(&plan.reconcile.actions, &[]);
+        let versions_sql = settled.leave_out(
+            &versions::render_versions_layer(&plan.ast, &plan.schema)?,
+            &plan.schema,
+        );
+        let increment_sql = settled.leave_out(
+            &increment::render_increment_layer(&plan.ast, &plan.schema, plan.diff.field_masking),
+            &plan.schema,
+        );
         Ok(Refresh {
             plan,
             storage_sql: storage::generate(&plan.ast)?,
             versions_sql,
+            increment_sql,
             // A key's GraphQL names, written where an earlier engine left none or someone changed
             // them.
             graphql_names_sql: crate::generator::sql::graphql_names::graphql_names_sql(
@@ -1606,6 +1618,10 @@ impl<'p> Refresh<'p> {
             (
                 &self.versions_sql,
                 "Failed to apply drafts and publishing layer",
+            ),
+            (
+                &self.increment_sql,
+                "Failed to apply the increment function",
             ),
             (
                 &self.graphql_names_sql,
