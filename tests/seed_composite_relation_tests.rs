@@ -167,3 +167,17 @@ fn the_generated_builder_connects_by_the_whole_key_and_omits_every_link_from_a_n
         "{out}"
     );
 }
+
+#[test]
+fn a_violation_of_a_composite_primary_key_names_every_key_field() {
+    use supatype_engine::seed::errors::{constraint_index_for, map_failure, DatabaseFailure};
+    let failure = DatabaseFailure {
+        sqlstate: "23505".to_string(),
+        message: "duplicate key".to_string(),
+        constraint: Some("membership_pkey".to_string()),
+        table: Some("membership".to_string()),
+        column: None,
+    };
+    let text = map_failure(&failure, &constraint_index_for(&schema())).to_string();
+    assert!(text.contains("org") && text.contains("seat"), "{text}");
+}
