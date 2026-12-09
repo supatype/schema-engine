@@ -294,3 +294,104 @@ async fn a_push_that_changes_no_key_asks_for_no_consent() {
     })
     .await;
 }
+
+/// The argument types of every overload of `_supatype.sees_draft_membership`, one string each.
+async fn helper_overloads(pool: &sqlx::PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT pg_get_function_identity_arguments(p.oid) FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = '_supatype' AND p.proname = 'sees_draft_membership' ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("read the helper overloads")
+}
+
+/// A model keyed by `seat` alone, whose type moves with `seat_type`.
+fn keyed_by_seat_only(seat_kind: &str, seat_type: &str) -> SchemaAst {
+    let mut model = membership(false, seat_kind, seat_type, drafts());
+    model["fields"]["org"] = column("text", "TEXT", false);
+    schema(model)
+}
+
+#[tokio::test]
+async fn a_key_column_changing_type_with_an_empty_snapshot_table_applies() {
+    with_integration_pool(|pool| async move {
+        let wide = schema(membership(false, "bigInt", "BIGINT", drafts()));
+        push(&pool, &keyed_by_org_and_seat())
+            .await
+            .expect("two fields");
+        assert_eq!(
+            helper_overloads(&pool).await,
+            ["p_org text, p_seat integer"]
+        );
+
+        push(&pool, &wide)
+            .await
+            .expect("the key column changes type with nothing to lose");
+        assert_eq!(snapshot_columns(&pool).await, ["record_org", "record_seat"]);
+        assert_eq!(
+            helper_overloads(&pool).await,
+            ["p_org text, p_seat bigint"],
+            "the helper takes the new types and the old overload is gone"
+        );
+        let plan = engine_push::prepare(&pool, &wide, "public")
+            .await
+            .expect("plans");
+        assert!(plan.diff.versions_reshapes.is_empty());
+        push(&pool, &wide)
+            .await
+            .expect("the second push is up to date");
+        assert_eq!(helper_overloads(&pool).await, ["p_org text, p_seat bigint"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_one_field_key_changing_type_with_an_empty_snapshot_table_applies() {
+    with_integration_pool(|pool| async move {
+        let narrow = keyed_by_seat_only("integer", "INTEGER");
+        let wide = keyed_by_seat_only("bigInt", "BIGINT");
+        push(&pool, &narrow).await.expect("one field");
+        push(&pool, &wide).await.expect("the key column changes type with nothing to lose");
+        assert_eq!(snapshot_columns(&pool).await, ["record_id"]);
+        let record_type: String = sqlx::query_scalar(
+            "SELECT data_type::text FROM information_schema.columns              WHERE table_name = 'membership_versions' AND column_name = 'record_id'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read the record column type");
+        assert_eq!(record_type, "bigint", "the snapshot column follows the key");
+        push(&pool, &wide).await.expect("the second push is up to date");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forcing_a_key_column_type_change_with_versions_keeps_the_live_row_and_restarts_history() {
+    with_integration_pool(|pool| async move {
+        let wide = schema(membership(false, "bigInt", "BIGINT", drafts()));
+        push(&pool, &keyed_by_org_and_seat())
+            .await
+            .expect("two fields");
+        create_by_key(&pool).await;
+        let message = refusal(&pool, &wide).await;
+        assert!(message.contains("push with --force"), "{message}");
+
+        push_with(&pool, &wide, forced()).await.expect("forced");
+        assert_eq!(count(&pool, "SELECT count(*) FROM membership").await, 1);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM membership_versions WHERE version = 1"
+            )
+            .await,
+            1
+        );
+        assert_eq!(helper_overloads(&pool).await, ["p_org text, p_seat bigint"]);
+        push(&pool, &wide)
+            .await
+            .expect("the second push is up to date");
+    })
+    .await;
+}

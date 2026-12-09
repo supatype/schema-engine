@@ -469,9 +469,52 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
         ));
         lines.push(sql);
         lines.push(String::new());
+        lines.extend(retyped_key_helper_lines(op, f, &names));
     }
 
     Ok(lines)
+}
+
+/// The `sees_draft_<table>` helper for a composite key that is made again, right after its
+/// snapshot table.
+///
+/// A key column changing type drops the model's draft policy around the column's `ALTER` and
+/// restores it straight after, which is before the versions layer defines the helper for the new
+/// types: the restore then names a function that does not exist yet. Only for a key that was
+/// composite already, whose helpers' own dependencies exist; any other reshape has no policy
+/// restored around a retype, and the layer defines the helper in its place.
+fn retyped_key_helper_lines(op: &Operation, f: &Forward<'_>, names: &ObjectNames) -> Vec<String> {
+    let Operation::CreateVersionsTable {
+        table,
+        versions_table,
+        ..
+    } = op
+    else {
+        return Vec::new();
+    };
+    let reshaped = f
+        .diff
+        .versions_reshapes
+        .iter()
+        .any(|r| r.table == *table && r.from.len() > 1 && r.to.len() > 1);
+    let model = f.ast.models.iter().find(|m| m.table_name() == table);
+    let (true, Some(model)) = (reshaped, model) else {
+        return Vec::new();
+    };
+    let key = crate::generator::sql::composite_versions::composite_key(model);
+    let sql = crate::generator::sql::composite_versions::sees_draft_helper_sql(
+        f.schema,
+        table,
+        versions_table,
+        &key,
+        names,
+    );
+    vec![
+        "-- The helper for the new key types, before anything that asks it is made again"
+            .to_string(),
+        sql.trim_end().to_string(),
+        String::new(),
+    ]
 }
 
 /// The snapshot tables the push drops to make them again for a key of another shape, first of all.

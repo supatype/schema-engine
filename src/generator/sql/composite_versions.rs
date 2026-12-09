@@ -431,6 +431,33 @@ pub fn draft_aware_select_policy_sql(
 ) -> String {
     let policy = crate::managed::policy_name(table, "draft_select");
     let helper_fn = names.sees_draft_function(table);
+    let (schema_q, table_q) = (quote_ident(schema), quote_ident(table));
+    format!(
+        "{helper_sql}\
+         DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{table_q};\n\
+         CREATE POLICY {policy_q} ON {schema_q}.{table_q}\n  \
+         FOR SELECT USING ({helper}.{fn_q}({keys}));\n\n",
+        helper_sql = sees_draft_helper_sql(schema, table, versions_table, key, names),
+        helper = HELPER_SCHEMA,
+        fn_q = quote_ident(&helper_fn),
+        policy_q = quote_ident(&policy),
+        keys = key_columns_q(key),
+    )
+}
+
+/// The `sees_draft_<table>` helper alone, for a record named by several columns, with its grants.
+///
+/// Its own function because a policy that asks it can be made again before the versions layer
+/// runs (a key column changing type drops the policy around the column's `ALTER` and restores it
+/// straight after), and the helper for the new types has to exist by then.
+pub fn sees_draft_helper_sql(
+    schema: &str,
+    table: &str,
+    versions_table: &str,
+    key: &[KeyColumn],
+    names: &crate::managed::ObjectNames,
+) -> String {
+    let helper_fn = names.sees_draft_function(table);
     let (schema_q, versions_q, table_lit) = (
         quote_ident(schema),
         quote_ident(versions_table),
@@ -452,19 +479,13 @@ pub fn draft_aware_select_policy_sql(
          ) OR {helper}.created_in_this_transaction({table_lit}, ({params_object})::text);\n  \
          ${tag}$;\n\
          REVOKE ALL ON FUNCTION {helper}.{fn_q}({types}) FROM PUBLIC;\n\
-         GRANT EXECUTE ON FUNCTION {helper}.{fn_q}({types}) TO anon, authenticated, service_role;\n\n\
-         DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{table_q};\n\
-         CREATE POLICY {policy_q} ON {schema_q}.{table_q}\n  \
-         FOR SELECT USING ({helper}.{fn_q}({keys}));\n\n",
+         GRANT EXECUTE ON FUNCTION {helper}.{fn_q}({types}) TO anon, authenticated, service_role;\n\n",
         helper = HELPER_SCHEMA,
         fn_q = quote_ident(&helper_fn),
-        policy_q = quote_ident(&policy),
-        table_q = quote_ident(table),
         params = param_list(key),
         types = param_types(key),
         matched = record_equals_params(key, "v."),
         preview = preview_allows_row(table, key, "v."),
-        keys = key_columns_q(key),
     )
 }
 
