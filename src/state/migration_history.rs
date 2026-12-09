@@ -1353,6 +1353,7 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
         refuse_lost_data(&latest.name, &sql_down, schema)?;
         let prior = load_prior_applied_migration(&mut tx, latest.id).await?;
         let (left, index_drops) = undo_migration(&mut tx, &latest, &sql_down, schema).await?;
+        restore_registries(&mut tx, prior.as_ref(), schema).await?;
         restore_studio_metadata(&mut tx, prior.as_ref()).await?;
         let new_state = crate::introspector::introspect_connection(&mut tx, schema).await?;
         save_schema_state(&mut *tx, &new_state).await?;
@@ -1502,6 +1503,94 @@ pub fn mark_rolled_back_sql(id: &str) -> String {
     format!(
         "UPDATE {SCHEMA}.migrations SET rolled_back = true, rolled_back_at = NOW() WHERE id = {id}"
     )
+}
+
+/// What a rollback returns the schema to.
+enum Earlier {
+    /// Nothing: the rolled-back push was the first.
+    Nothing,
+    Schema(Box<crate::parser::ast::SchemaAst>),
+    /// An earlier migration from an engine that stored no snapshot.
+    Unknown,
+}
+
+fn earlier_schema(prior: Option<&PriorMigrationRow>) -> Result<Earlier> {
+    Ok(match prior {
+        None => Earlier::Nothing,
+        Some(PriorMigrationRow {
+            schema_snapshot: Some(snapshot),
+            ..
+        }) => Earlier::Schema(Box::new(
+            serde_json::from_value(snapshot.clone())
+                .context("decode the schema the rollback returns to")?,
+        )),
+        Some(_) => Earlier::Unknown,
+    })
+}
+
+/// Puts the registries the database functions read back as the schema now in force has them.
+///
+/// A rollback undoes the push's operations and the objects the ledger knew, and nothing else, so the
+/// registries still described the rolled-back push: the one behind `supatype.increment` would count
+/// a column that is gone, or a model with drafts as one without, and the publishing functions'
+/// `versioned_models` would say a model has no drafts when its triggers and policies are back. Each
+/// is written again from the earlier migration's schema snapshot, in the rollback's transaction,
+/// by the statements a push writes it with. With no earlier migration both are emptied; with one
+/// from an engine that stored no snapshot nothing says what they were, and they are left.
+async fn restore_registries(
+    tx: &mut PgConnection,
+    prior: Option<&PriorMigrationRow>,
+    schema: &str,
+) -> Result<()> {
+    let Some(sql) = registries_sql(tx, earlier_schema(prior)?, schema).await? else {
+        return Ok(());
+    };
+    (&mut *tx)
+        .execute(sqlx::raw_sql(&sql))
+        .await
+        .context("put the registries back as the schema the rollback returns to has them")?;
+    Ok(())
+}
+
+/// The statements that write both registries for `earlier`, or nothing when it is not known.
+async fn registries_sql(
+    tx: &mut PgConnection,
+    earlier: Earlier,
+    schema: &str,
+) -> Result<Option<String>> {
+    use crate::generator::sql::{increment, versions};
+    let versions_registry_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('_supatype.versioned_models') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    Ok(Some(match earlier {
+        Earlier::Unknown => return Ok(None),
+        Earlier::Nothing => {
+            let cleared = "DELETE FROM _supatype.versioned_models WHERE TRUE;";
+            let registry = if versions_registry_exists {
+                cleared
+            } else {
+                ""
+            };
+            format!(
+                "{}
+{registry}",
+                increment::render_empty_increment_layer(schema)
+            )
+        }
+        Earlier::Schema(ast) => {
+            let extensions: Vec<String> =
+                sqlx::query_scalar("SELECT extname::text FROM pg_extension")
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let tier = crate::differ::masking_tier(&ast, &extensions);
+            let mut sql = increment::render_increment_layer(&ast, schema, tier);
+            if versions_registry_exists || !versions::versioned_models(&ast).is_empty() {
+                sql.push_str(&versions::registry_sql(&ast, schema));
+            }
+            sql
+        }
+    }))
 }
 
 /// Studio reads the schema of the migration now in force: the one before the rolled-back push.

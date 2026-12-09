@@ -56,6 +56,14 @@ const API_ROLE_DEFINERS: &[(&str, &str)] = &[
         "_supatype.studio_creates(*",
         "Write predicates call it as the querying role to tell a Studio create from an update. It runs as its owner to read the table, and returns one boolean about the candidate row.",
     ),
+    (
+        "_supatype.groups_of_*",
+        "A `MemberOf` policy calls it as the querying role. Returns only the caller's own groups, and runs as its owner so a members table guarded by its own membership does not recurse.",
+    ),
+    (
+        "_supatype.is_member_of_*",
+        "Hand-written functions and `can_*` affordances ask it as the caller whether they belong to one group. Reads the members table as its owner and answers one boolean about the caller.",
+    ),
 ];
 
 /// Whether `signature` is named by an allowlist entry: exactly, or by prefix when it ends in `*`.
@@ -137,6 +145,27 @@ fn realtime_channels() -> SchemaAst {
     fixture(&doc.to_string())
 }
 
+/// A members model that guards itself and a model whose rule reads the membership.
+fn membership_models() -> SchemaAst {
+    let mut members = model(
+        "OrgMember",
+        "org_members",
+        json!({ "id": uuid_field(true), "user_id": uuid_field(false), "org_id": uuid_field(false) }),
+    );
+    members["options"] = json!({ "membership": { "user": "user_id", "group": "org_id" } });
+    members["annotations"]["platform"]["access"] =
+        json!({ "read": { "type": "memberOf", "column": "org_id" } });
+    let mut docs = model(
+        "Doc",
+        "docs",
+        json!({ "id": uuid_field(true), "org_id": uuid_field(false) }),
+    );
+    docs["annotations"]["platform"]["access"] =
+        json!({ "read": { "type": "memberOf", "column": "org_id" } });
+    let doc = json!({ "astVersion": 2, "models": [members, docs] });
+    fixture(&doc.to_string())
+}
+
 /// Rows inserted with the triggers off, as a seed or an older engine left them, so the second
 /// push of the versioned blog has records to give a baseline version.
 const UNVERSIONED_ROWS: &str = "
@@ -185,6 +214,7 @@ fn scenarios() -> Vec<Scenario> {
             vec![fixture(include_str!("fixtures/kitchen_sink_example.json"))],
         ),
         scenario("private realtime channels", vec![realtime_channels()]),
+        scenario("membership rules", vec![membership_models()]),
     ]
 }
 

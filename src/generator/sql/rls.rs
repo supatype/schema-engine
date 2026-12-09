@@ -470,6 +470,17 @@ pub fn access_rule_to_expr(
         }
         AccessRule::In { column, source } => membership_to_expr(ast, model, column, source, schema),
         AccessRule::Exists { source } => set_exists_expr(ast, model, source, schema),
+        AccessRule::MemberOf {
+            column,
+            min_role,
+            table,
+        } => super::membership::policy_expr(
+            ast,
+            model,
+            column,
+            min_role.as_deref(),
+            table.as_deref(),
+        ),
     }
 }
 
@@ -713,19 +724,21 @@ fn collect_membership_targets(rule: &AccessRule, out: &mut Vec<(String, String)>
 pub fn membership_index_sql(schema: &str, rule: &AccessRule) -> String {
     let mut sql = String::new();
     for (table, column) in membership_index_targets(rule) {
-        sql.push_str(&membership_index_create_sql(schema, &table, &column));
+        sql.push_str(&membership_index_create_sql(schema, &table, &[column]));
         sql.push('\n');
     }
     sql
 }
 
-/// The `CREATE INDEX IF NOT EXISTS` for one join column, under the name the ledger records it by.
-pub fn membership_index_create_sql(schema: &str, table: &str, column: &str) -> String {
+/// The `CREATE INDEX IF NOT EXISTS` for the join columns of `table`, under the name the ledger
+/// records it by.
+pub fn membership_index_create_sql(schema: &str, table: &str, columns: &[String]) -> String {
+    let keys: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} ({});",
-        quote_ident(&crate::managed::membership_index_name(table, column)),
+        quote_ident(&crate::managed::membership_index_name(table, columns)),
         quote_qualified(schema, table),
-        quote_ident(column)
+        keys.join(", ")
     )
 }
 
@@ -1542,7 +1555,7 @@ fn can_function_grants(schema: &str, table: &str, name: &str) -> String {
 }
 
 /// [`can_function_grants`] for the function `signature` names.
-fn grants_on(signature: &str) -> String {
+pub(crate) fn grants_on(signature: &str) -> String {
     format!(
         "REVOKE ALL ON FUNCTION {signature} FROM PUBLIC;\n\
          GRANT EXECUTE ON FUNCTION {signature} TO {};\n",

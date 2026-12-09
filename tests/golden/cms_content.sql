@@ -668,9 +668,186 @@ BEGIN
 END;
 $rt_trigger$;
 
+-- Adding to a number in one step
+CREATE SCHEMA IF NOT EXISTS "_supatype";
+CREATE SCHEMA IF NOT EXISTS "supatype";
+GRANT USAGE ON SCHEMA "_supatype" TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA "supatype" TO anon, authenticated, service_role;
+
+CREATE TABLE IF NOT EXISTS _supatype.counted_models (
+    "table_name" TEXT PRIMARY KEY,
+    "schema_name" TEXT NOT NULL,
+    "model_name" TEXT NOT NULL,
+    "primary_key" TEXT NOT NULL,
+    "primary_key_type" TEXT NOT NULL,
+    -- Column name to the type an add to it is made as.
+    "counted_columns" JSONB NOT NULL DEFAULT '{}',
+    "drafts" BOOLEAN NOT NULL,
+    -- What the function writes and reads through: the table, or under tier 2 its `api` view.
+    "write_schema" TEXT NOT NULL,
+    "write_relation" TEXT NOT NULL
+);
+
+ALTER TABLE "_supatype"."counted_models" ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON "_supatype"."counted_models" FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON "_supatype"."counted_models" TO anon, authenticated, service_role;
+DO $inc_policy$
+DECLARE
+  stray record;
+BEGIN
+  FOR stray IN SELECT polname, polcmd, polpermissive FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass LOOP
+    IF stray.polname <> 'counted_models_reachable' OR stray.polcmd <> 'r' OR NOT stray.polpermissive THEN
+      EXECUTE format('DROP POLICY %I ON %s', stray.polname, '"_supatype"."counted_models"'::regclass);
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = '"_supatype"."counted_models"'::regclass AND polname = 'counted_models_reachable') THEN
+    ALTER POLICY "counted_models_reachable" ON "_supatype"."counted_models" TO anon, authenticated, service_role USING (pg_catalog.has_any_column_privilege((SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = "write_schema" AND c.relname = "write_relation"), 'SELECT, INSERT, UPDATE'));
+  ELSE
+    CREATE POLICY "counted_models_reachable" ON "_supatype"."counted_models" AS PERMISSIVE FOR SELECT TO anon, authenticated, service_role USING (pg_catalog.has_any_column_privilege((SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = "write_schema" AND c.relname = "write_relation"), 'SELECT, INSERT, UPDATE'));
+  END IF;
+END;
+$inc_policy$;
+
+-- `WHERE TRUE`: `supatype/postgres` preloads the safe-update guard, which refuses an
+-- unqualified DELETE outright.
+DELETE FROM _supatype.counted_models WHERE TRUE;
+INSERT INTO _supatype.counted_models
+  ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
+VALUES ('article_tag', 'public', 'ArticleTag', 'id', 'uuid', '{}'::jsonb, false, 'public', 'article_tag');
+INSERT INTO _supatype.counted_models
+  ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
+VALUES ('articles', 'public', 'Article', 'id', 'uuid', '{}'::jsonb, false, 'public', 'articles');
+INSERT INTO _supatype.counted_models
+  ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
+VALUES ('authors', 'public', 'Author', 'id', 'uuid', '{}'::jsonb, false, 'public', 'authors');
+INSERT INTO _supatype.counted_models
+  ("table_name", "schema_name", "model_name", "primary_key", "primary_key_type", "counted_columns", "drafts", "write_schema", "write_relation")
+VALUES ('tags', 'public', 'Tag', 'id', 'uuid', '{}'::jsonb, false, 'public', 'tags');
+
+-- Add each delta to its column in one statement, for the one row with this key.
+--
+-- Runs as the caller: the table's policies, column privileges and field write rules decide. A
+-- statement that raises writes nothing, so an overflow in any column leaves every column as it was.
+CREATE OR REPLACE FUNCTION supatype.increment(
+  model_table text, record_id text, deltas jsonb, "returning" boolean DEFAULT false)
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  DECLARE
+    entry _supatype.counted_models;
+    col text;
+    delta jsonb;
+    amount numeric;
+    kind text;
+    places int;
+    sets text[] := ARRAY[]::text[];
+    picks text[] := ARRAY[]::text[];
+    changed jsonb;
+    touched bigint;
+    visible boolean;
+  BEGIN
+    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.
+    SELECT * INTO entry FROM _supatype.counted_models WHERE "table_name" = model_table;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'no model for table %', model_table
+        USING ERRCODE = '22023',
+              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';
+    END IF;
+
+    -- The key's type is spliced into statements below, so it must be one the engine writes.
+    IF entry."primary_key_type" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN
+      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry."primary_key_type"
+        USING ERRCODE = 'XX000';
+    END IF;
+
+    IF entry."drafts" THEN
+      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry."model_name"
+        USING ERRCODE = '22023',
+              HINT = 'Save a draft with supatype.create_draft, then publish it.';
+    END IF;
+
+    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN
+      RAISE EXCEPTION 'increment takes a JSON object of column to number'
+        USING ERRCODE = '22023',
+              HINT = 'For example {"points": 5}.';
+    END IF;
+
+    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP
+      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN
+        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';
+      END IF;
+      kind := entry."counted_columns" ->> col;
+      IF kind IS NULL THEN
+        RAISE EXCEPTION '% is not a number column of %', col, model_table
+          USING ERRCODE = '22023',
+                HINT = 'Name a number column of the model, other than its primary key.';
+      END IF;
+      -- The type is spliced into the statement below, so it must be one the engine writes.
+      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\(\d+(,\d+)?\))?)$' THEN
+        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind
+          USING ERRCODE = 'XX000';
+      END IF;
+      amount := (delta #>> '{}')::numeric;
+      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.
+      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0
+                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\d+)\)$'))[1]::int, 0) END;
+      IF places = 0 AND amount <> trunc(amount) THEN
+        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind
+          USING ERRCODE = '22023';
+      ELSIF places > 0 AND amount <> round(amount, places) THEN
+        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places
+          USING ERRCODE = '22023';
+      END IF;
+      sets := sets || CASE WHEN kind = 'double precision'
+        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)
+        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;
+      picks := picks || format('%L, t.%I', col, col);
+    END LOOP;
+
+    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds
+    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a
+    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.
+    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is
+    -- not locked, and the UPDATE finds nothing there either.
+    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',
+      entry."write_schema", entry."write_relation", entry."primary_key", entry."primary_key_type")
+      USING record_id;
+
+    EXECUTE format(
+      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',
+      entry."write_schema", entry."write_relation", array_to_string(sets, ', '),
+      entry."primary_key", entry."primary_key_type", array_to_string(picks, ', '))
+      INTO changed USING record_id, deltas;
+    GET DIAGNOSTICS touched = ROW_COUNT;
+
+    IF touched = 0 THEN
+      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',
+        entry."write_schema", entry."write_relation", entry."primary_key", entry."primary_key_type")
+        INTO visible USING record_id;
+      IF NOT visible THEN
+        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';
+      END IF;
+      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';
+    END IF;
+
+    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.
+    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP
+      RAISE EXCEPTION 'not permitted to read % of %', col, model_table
+        USING ERRCODE = '42501',
+              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';
+    END LOOP;
+
+    IF "returning" THEN
+      RETURN changed;
+    END IF;
+    RETURN NULL;
+  END;
+  $fn$;
+
+REVOKE ALL ON FUNCTION supatype.increment(text, text, jsonb, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION supatype.increment(text, text, jsonb, boolean)
+  TO anon, authenticated, service_role;
+
 -- reconciled objects
 CREATE SCHEMA IF NOT EXISTS "_platform";
-CREATE SCHEMA IF NOT EXISTS "supatype";
 ALTER TABLE "public"."articles" ADD CONSTRAINT "articles_author_id_fkey" FOREIGN KEY ("author_id") REFERENCES "public"."authors" ("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 CREATE OR REPLACE FUNCTION _platform.normalise_articles_rich_text()
 RETURNS TRIGGER AS $$

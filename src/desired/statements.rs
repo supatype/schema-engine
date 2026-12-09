@@ -893,6 +893,11 @@ fn attribute_do_block(schema: &str, h: &str) -> Attribution {
     if tagged(crate::generator::sql::realtime::TRIGGER_TAG) {
         return Attribution::Ignored("realtime outbox trigger");
     }
+    // The increment registry's policy: the same kind of engine-owned object in `_supatype`, made
+    // or altered on every push beside the registry it guards.
+    if tagged(crate::generator::sql::increment::POLICY_TAG) {
+        return Attribution::Ignored("increment registry policy");
+    }
     if tagged(versions::RLS_ON_TAG) {
         // Row-level security turned on where it is off: the statement it executes names the table.
         let Some(at) = h.find("ALTER TABLE ") else {
