@@ -27,14 +27,28 @@ const MAKE_ROLE: &str = "DO $$ BEGIN
     ALTER ROLE supatype_auth_admin LOGIN PASSWORD 'auth-admin-pw' NOSUPERUSER NOINHERIT;
 END $$;";
 
+/// Held while a test creates or alters a role. Roles belong to the cluster, not to a test's own
+/// database, so with `DATABASE_URL` set every test here alters the same `supatype_auth_admin` and
+/// two at once fail with `tuple concurrently updated`. An advisory lock would not do: those are
+/// keyed by database too.
+static ROLE_DDL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Runs `sql`, which creates or alters a role, one test at a time.
+async fn cluster_role_ddl(pool: &PgPool, sql: &str) {
+    let _held = ROLE_DDL.lock().await;
+    common::exec(pool, sql)
+        .await
+        .expect("create or alter a role");
+}
+
 /// A database with `auth.users` holding Ada, Bob and an actor, the login role present, and the
 /// engine's bootstrap run, as a Cloud project is when its auth server deletes a user.
 async fn bootstrapped(pool: &PgPool) {
+    cluster_role_ddl(pool, MAKE_ROLE).await;
     common::exec(
         pool,
         &format!(
-            "{MAKE_ROLE}
-             CREATE SCHEMA IF NOT EXISTS auth;
+            "CREATE SCHEMA IF NOT EXISTS auth;
              CREATE TABLE IF NOT EXISTS auth.users (id UUID PRIMARY KEY);
              INSERT INTO auth.users (id) VALUES ('{ADA}'), ('{BOB}'), ('{ACTOR}');"
         ),
@@ -227,17 +241,18 @@ async fn the_cloud_auth_login_role_can_call_it_with_no_table_rights() {
 async fn only_the_auth_login_role_may_call_it_and_its_absence_does_not_fail_a_push() {
     common::with_integration_pool(|pool| async move {
         bootstrapped(&pool).await;
-        common::exec(
+        cluster_role_ddl(
             &pool,
             "DO $$ BEGIN
                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'udel_stranger') THEN
                     CREATE ROLE udel_stranger LOGIN PASSWORD 'pw' NOSUPERUSER;
                 END IF;
-             END $$;
-             GRANT USAGE ON SCHEMA _supatype TO udel_stranger;",
+             END $$;",
         )
-        .await
-        .expect("make a stranger with schema usage");
+        .await;
+        common::exec(&pool, "GRANT USAGE ON SCHEMA _supatype TO udel_stranger")
+            .await
+            .expect("give the stranger schema usage");
         let options: PgConnectOptions = (*pool.connect_options())
             .clone()
             .username("udel_stranger")
