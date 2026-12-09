@@ -1334,6 +1334,42 @@ pub fn option_columns(model: &ModelAst) -> Vec<(&'static str, &'static str)> {
     out
 }
 
+/// A primary key over more than one column.
+///
+/// A column definition can carry a key only when it is the whole key: two columns each marked
+/// `PRIMARY KEY` are two keys, and Postgres allows a table one. So a key of several columns is
+/// written once, as a table constraint, and taken off the columns.
+struct SharedKey {
+    /// The clause a lone key column carries, and the columns of the shared key. `None` when the
+    /// model has no key or a key of one column, which stays on its column.
+    shared: Option<(String, Vec<String>)>,
+}
+
+impl SharedKey {
+    fn of(model: &ModelAst, names: &ObjectNames) -> Self {
+        let columns = crate::parser::accessors::primary_key_columns(model);
+        let inline = primary_key_clause(names, model.table_name(), true);
+        Self {
+            shared: (columns.len() > 1).then_some((inline, columns)),
+        }
+    }
+
+    /// A column's definition without the key it would have claimed for itself.
+    fn column(&self, definition: String) -> String {
+        match &self.shared {
+            Some((inline, _)) => definition.replacen(inline.as_str(), "", 1),
+            None => definition,
+        }
+    }
+
+    /// The table constraint, named as the lone key would have been.
+    fn constraint(&self) -> Option<String> {
+        let (inline, columns) = self.shared.as_ref()?;
+        let columns: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+        Some(format!("   {inline} ({})", columns.join(", ")))
+    }
+}
+
 fn create_table_sql(
     model: &ModelAst,
     schema: &str,
@@ -1342,6 +1378,7 @@ fn create_table_sql(
 ) -> Result<String> {
     let table = &model.table_name();
     let mut col_defs: Vec<String> = Vec::new();
+    let shared_key = SharedKey::of(model, names);
 
     for (field_name, field) in &model.fields {
         match field {
@@ -1387,10 +1424,8 @@ fn create_table_sql(
                 col_defs.push("    \"deleted_at\" TIMESTAMPTZ".into());
             }
             other => {
-                col_defs.push(format!(
-                    "    {}",
-                    field_to_column_def(names, table, field_name, other)?
-                ));
+                let definition = field_to_column_def(names, table, field_name, other)?;
+                col_defs.push(format!("    {}", shared_key.column(definition)));
             }
         }
     }
@@ -1398,6 +1433,7 @@ fn create_table_sql(
     for (column, definition) in option_columns(model) {
         col_defs.push(format!("    {} {definition}", quote_ident(column)));
     }
+    col_defs.extend(shared_key.constraint());
 
     let target = quote_qualified(schema, table);
     let mut statements = vec![format!(
