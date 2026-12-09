@@ -713,6 +713,7 @@ pub(crate) fn unique_column_sets(model: &ModelAst) -> Vec<Vec<String>> {
 
 /// The columns of the unique constraints that cover one column each, in the order
 /// [`unique_column_sets`] gives them.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn unique_columns(model: &ModelAst) -> Vec<String> {
     unique_column_sets(model)
         .into_iter()

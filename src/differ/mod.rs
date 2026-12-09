@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod extension_diff;
 pub mod field_access_diff;
 pub mod integrity;
+pub mod link_loss;
 pub mod ordering;
 pub mod renames;
 pub mod rewrites;
@@ -279,6 +280,7 @@ pub fn diff_with_previous(
 
     extension_diff::diff(db, &mut ops, &mut warnings);
     table_diff::diff(ast, db, previous, &mut ops, &mut warnings)?;
+    link_loss::warn(ast, db, &ops, &mut warnings);
     rls_diff::diff(ast, db, &mut warnings)?;
     let channel_diff::Outcome {
         channels,
