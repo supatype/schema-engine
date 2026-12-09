@@ -16,8 +16,8 @@
 //! the field to do it. Columns that come from a composite (`Timestamps`, `Publishable`,
 //! `SoftDelete`) have no field of their own and carry `None`.
 
-use crate::parser::accessors::db_foreign_key;
-use crate::parser::ast::{FieldAst, ModelAst, RelationCardinality, SchemaAst};
+use crate::parser::accessors::{db_foreign_key, primary_key_fields};
+use crate::parser::ast::{FieldAst, ModelAst, RelationCardinality, RelationFieldAst, SchemaAst};
 use std::collections::BTreeSet;
 
 /// The broad shape of a column, in terms every language has.
@@ -166,6 +166,12 @@ pub struct SeedRelation {
     /// than one and the pairing is therefore ambiguous. A generator that guessed would
     /// produce a nested write that inserts into the wrong column.
     pub foreign_key: Option<String>,
+    /// The link columns when the target is keyed by more than one field, in the target's key
+    /// order, and `None` in `foreign_key`. On this table for `BelongsTo`, on the target's
+    /// otherwise. Empty for every other relation.
+    pub foreign_keys: Vec<String>,
+    /// The target key columns `foreign_keys` hold, same order.
+    pub referenced_columns: Vec<String>,
     /// The field on the target that points back here, when exactly one does.
     ///
     /// A nested `create` supplies this side itself, so the far model's shape must have it
@@ -244,6 +250,10 @@ fn columns_of(ast: &SchemaAst, model: &ModelAst) -> Vec<SeedColumn> {
                 if !matches!(relation.cardinality, RelationCardinality::BelongsTo) {
                     continue;
                 }
+                if relation.is_composite() {
+                    columns.extend(composite_link_columns(ast, relation));
+                    continue;
+                }
                 let Some(key) = db_foreign_key(field, name) else {
                     continue;
                 };
@@ -297,6 +307,39 @@ fn columns_of(ast: &SchemaAst, model: &ModelAst) -> Vec<SeedColumn> {
     }
 
     columns
+}
+
+/// The columns a relation to a composite key creates, one per key field, typed from that field.
+/// A column the model declares itself is that field's column and is left to it.
+fn composite_link_columns(ast: &SchemaAst, relation: &RelationFieldAst) -> Vec<SeedColumn> {
+    let Some(target) = ast.models.iter().find(|m| m.name == relation.target) else {
+        return Vec::new();
+    };
+    let keys = primary_key_fields(target);
+    relation
+        .foreign_keys
+        .iter()
+        .zip(&relation.referenced_columns)
+        .enumerate()
+        .filter(|(_, (column, _))| !relation.shared_columns.contains(column))
+        .filter_map(|(index, (column, referenced))| {
+            let (_, key_field) = keys.get(index)?;
+            let (kind, array) = kind_of(key_field);
+            Some(SeedColumn {
+                name: column.clone(),
+                kind,
+                array,
+                nullable: !relation.required,
+                has_default: false,
+                optional_on_insert: !relation.required,
+                enum_values: enum_values_of(key_field),
+                localized: false,
+                references: Some(relation.target.clone()),
+                references_column: Some(referenced.clone()),
+                source: Some((*key_field).clone()),
+            })
+        })
+        .collect()
 }
 
 fn scalar_column(ast: &SchemaAst, model: &ModelAst, name: &str, field: &FieldAst) -> SeedColumn {
@@ -378,22 +421,28 @@ fn relations_of(ast: &SchemaAst, model: &ModelAst) -> Vec<SeedRelation> {
             RelationCardinality::ManyToMany => RelationKind::ManyToMany,
         };
 
-        let (foreign_key, back_reference) = match kind {
-            RelationKind::BelongsTo => (db_foreign_key(field, name), None),
+        let (foreign_key, links, back_reference) = match kind {
+            RelationKind::BelongsTo if relation.is_composite() => {
+                (None, link_pairs(relation), None)
+            }
+            RelationKind::BelongsTo => (db_foreign_key(field, name), Vec::new(), None),
             // The key is on the far side, so it is the far side that names it. A
             // many-to-many has no single key at all: its rows live in a junction table.
-            RelationKind::ManyToMany => (None, None),
+            RelationKind::ManyToMany => (None, Vec::new(), None),
             _ => match back_pointer(ast, &relation.target, &model.name) {
-                Some((field_name, key)) => (key, Some(field_name)),
-                None => (None, None),
+                Some(back) => (back.key, back.links, Some(back.field)),
+                None => (None, Vec::new(), None),
             },
         };
+        let (foreign_keys, referenced_columns) = links.into_iter().unzip();
 
         out.push(SeedRelation {
             field: name.clone(),
             target: relation.target.clone(),
             kind,
             foreign_key,
+            foreign_keys,
+            referenced_columns,
             back_reference,
             required: relation.required,
         });
@@ -407,9 +456,9 @@ fn relations_of(ast: &SchemaAst, model: &ModelAst) -> Vec<SeedRelation> {
 /// `None` when there is no such relation or more than one: with two, a nested write could
 /// not tell which column it is filling, and picking the first would put rows in the wrong
 /// one silently.
-fn back_pointer(ast: &SchemaAst, target: &str, owner: &str) -> Option<(String, Option<String>)> {
+fn back_pointer(ast: &SchemaAst, target: &str, owner: &str) -> Option<BackPointer> {
     let model = ast.models.iter().find(|m| m.name == target)?;
-    let mut found: Option<(String, Option<String>)> = None;
+    let mut found: Option<BackPointer> = None;
 
     for (name, field) in &model.fields {
         let FieldAst::Relation(relation) = field else {
@@ -423,10 +472,35 @@ fn back_pointer(ast: &SchemaAst, target: &str, owner: &str) -> Option<(String, O
         if found.is_some() {
             return None;
         }
-        found = Some((name.clone(), db_foreign_key(field, name)));
+        found = Some(BackPointer {
+            field: name.clone(),
+            key: (!relation.is_composite())
+                .then(|| db_foreign_key(field, name))
+                .flatten(),
+            links: link_pairs(relation),
+        });
     }
 
     found
+}
+
+/// A `belongsTo` seen from the model it points at: the field, and the columns it fills.
+struct BackPointer {
+    field: String,
+    /// The one foreign key column, for a target keyed by one field.
+    key: Option<String>,
+    /// Each link column and the key column of the owner it holds, for a composite key.
+    links: Vec<(String, String)>,
+}
+
+/// The link columns of a relation to a composite key, each with the key column it holds.
+fn link_pairs(relation: &RelationFieldAst) -> Vec<(String, String)> {
+    relation
+        .foreign_keys
+        .iter()
+        .cloned()
+        .zip(relation.referenced_columns.iter().cloned())
+        .collect()
 }
 
 // ─── Unique keys ─────────────────────────────────────────────────────────────
@@ -441,8 +515,17 @@ fn unique_keys_of(model: &ModelAst, columns: &[SeedColumn]) -> Vec<SeedUniqueKey
         }
     };
 
+    let mut composites: Vec<SeedUniqueKey> = Vec::new();
+    let key_columns = crate::parser::accessors::primary_key_columns(model);
+    let composite_key = key_columns.len() > 1;
     for (name, field) in &model.fields {
         if let FieldAst::Relation(relation) = field {
+            if relation.unique_fk && relation.is_composite() {
+                composites.push(SeedUniqueKey {
+                    columns: relation.foreign_keys.clone(),
+                });
+                continue;
+            }
             // A `hasOne` on the far side makes this table's foreign key unique, which is
             // what lets an upsert target it.
             if relation.unique_fk {
@@ -452,12 +535,17 @@ fn unique_keys_of(model: &ModelAst, columns: &[SeedColumn]) -> Vec<SeedUniqueKey
             }
             continue;
         }
-        if crate::parser::accessors::db_unique(field) || is_primary_key(field) {
+        if crate::parser::accessors::db_unique(field) || (is_primary_key(field) && !composite_key) {
             remember(name, &mut seen, &mut singles);
         }
     }
+    // Several key fields are one key together, and none of them is unique alone.
+    if composite_key {
+        composites.push(SeedUniqueKey {
+            columns: key_columns.clone(),
+        });
+    }
 
-    let mut composites: Vec<SeedUniqueKey> = Vec::new();
     for declared in model.indexes() {
         if !declared.unique {
             continue;

@@ -478,6 +478,16 @@ fn child_row(
             reference: format!("{label}.id"),
         });
     }
+    // A parent keyed by several fields is pointed at through each of them.
+    for (column, referenced) in relation
+        .foreign_keys
+        .iter()
+        .zip(&relation.referenced_columns)
+    {
+        row.entry(column.clone()).or_insert_with(|| Value::Ref {
+            reference: format!("{label}.{referenced}"),
+        });
+    }
     (relation.target.clone(), row)
 }
 
@@ -514,6 +524,13 @@ fn split_connect(
     key: String,
     connect: IndexMap<String, Value>,
 ) {
+    if let Some(columns) = model.and_then(|m| lower_composite_connect(m, &key, &connect)) {
+        for (column, value) in columns {
+            split.lookups.shift_remove(&column);
+            split.own.insert(column, value);
+        }
+        return;
+    }
     match model.and_then(|m| lower_connect(m, &key, &connect)) {
         Some(lowered) => {
             if let Some(lookup) = lowered.lookup {
@@ -535,6 +552,31 @@ struct LoweredConnect {
     column: String,
     value: Value,
     lookup: Option<ConnectLookup>,
+}
+
+/// A `connect` on a relation to a composite key, as the link columns it fills.
+///
+/// It has to name every key column of the target, and each one fills the link column that holds
+/// it. Naming anything else is refused in validation, since a lookup by another unique key would
+/// need to join on every part.
+fn lower_composite_connect(
+    model: &SeedModel,
+    field: &str,
+    connect: &IndexMap<String, Value>,
+) -> Option<Vec<(String, Value)>> {
+    let relation = model.relations.iter().find(|r| r.field == field)?;
+    if relation.kind != RelationKind::BelongsTo || relation.foreign_keys.is_empty() {
+        return None;
+    }
+    if connect.len() != relation.referenced_columns.len() {
+        return None;
+    }
+    relation
+        .foreign_keys
+        .iter()
+        .zip(&relation.referenced_columns)
+        .map(|(column, referenced)| Some((column.clone(), connect.get(referenced)?.clone())))
+        .collect()
 }
 
 /// Turn `{ connect: { ... } }` into the foreign-key column it means.

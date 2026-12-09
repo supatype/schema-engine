@@ -484,13 +484,32 @@ fn column_types_for(ast: &SchemaAst, model: &str) -> HashMap<String, String> {
         types.insert(name.clone(), field_pg_type(field));
         // A relation's foreign key is writable under its own name too, and carries the
         // referenced key's type rather than the relation's.
-        if let FieldAst::Relation(_) = field {
-            if let Some(fk) = crate::parser::accessors::db_foreign_key(field, name) {
+        if let FieldAst::Relation(relation) = field {
+            if relation.is_composite() {
+                types.extend(composite_link_types(ast, relation));
+            } else if let Some(fk) = crate::parser::accessors::db_foreign_key(field, name) {
                 types.insert(fk, "uuid".to_string());
             }
         }
     }
     types
+}
+
+/// Each link column of a relation to a composite key, with the type of the key field it holds.
+fn composite_link_types(
+    ast: &SchemaAst,
+    relation: &crate::parser::ast::RelationFieldAst,
+) -> Vec<(String, String)> {
+    let Some(target) = ast.models.iter().find(|m| m.name == relation.target) else {
+        return Vec::new();
+    };
+    let keys = crate::parser::accessors::primary_key_fields(target);
+    relation
+        .foreign_keys
+        .iter()
+        .zip(&keys)
+        .map(|(column, (_, key))| (column.clone(), field_pg_type(key)))
+        .collect()
 }
 
 /// Lists for array columns, bound as the Postgres array literal the column's cast reads.

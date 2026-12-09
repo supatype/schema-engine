@@ -220,8 +220,21 @@ pub fn constraint_index_for(ast: &SchemaAst) -> ConstraintIndex {
                         .unwrap_or(false)
             };
 
-            if let FieldAst::Relation(_) = field {
-                if let Some(fk) = db_foreign_key(field, name) {
+            if let FieldAst::Relation(relation) = field {
+                if relation.is_composite() {
+                    index.insert(
+                        names.foreign_key_over(table, &relation.foreign_keys),
+                        model.name.clone(),
+                        vec![name.clone()],
+                    );
+                    if relation.unique_fk {
+                        index.insert(
+                            names.unique_over(table, &relation.foreign_keys),
+                            model.name.clone(),
+                            vec![name.clone()],
+                        );
+                    }
+                } else if let Some(fk) = db_foreign_key(field, name) {
                     index.insert(
                         names.foreign_key(table, &fk),
                         model.name.clone(),

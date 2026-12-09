@@ -252,3 +252,66 @@ async fn a_one_to_one_to_a_two_field_key_is_one_unique_over_both_columns() {
     })
     .await;
 }
+
+async fn assignment_links(pool: &sqlx::PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT membership_org, membership_seat FROM assignment ORDER BY membership_org, membership_seat",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("read the links")
+}
+
+async fn seed(pool: &sqlx::PgPool, ast: &SchemaAst, operations: &str) {
+    let document =
+        format!(r#"{{"irVersion":1,"schemaFingerprint":"sha256:x","operations":{operations}}}"#);
+    let ir: supatype_engine::seed::SeedIr = serde_json::from_str(&document).expect("the IR parses");
+    let planned = supatype_engine::seed::plan::plan(&ir, ast).expect("plans");
+    let cx = supatype_engine::seed::execute::Context {
+        ast,
+        constraints: &supatype_engine::seed::errors::constraint_index_for(ast),
+        schema: "public",
+        environment: None,
+    };
+    supatype_engine::seed::execute::execute(pool, &planned, cx)
+        .await
+        .expect("the seed runs");
+}
+
+#[tokio::test]
+async fn seeded_rows_land_under_a_composite_parent_by_nesting_and_by_connect() {
+    common::with_integration_pool(|pool| async move {
+        let has_many =
+            json!({ "kind": "relation", "cardinality": "hasMany", "target": "Assignment" });
+        let member = model(
+            "Membership",
+            "membership",
+            json!({ "org": text_key(), "seat": text_key(), "assignments": has_many }),
+        );
+        let ast = schema(vec![
+            member,
+            assignment(json!({ "membership": default_link() })),
+        ]);
+        push(&pool, &ast).await.expect("pushes");
+
+        seed(
+            &pool,
+            &ast,
+            r#"[{"op":"create","model":"Membership","id":"m","data":{
+                "org":"acme","seat":"1","assignments":{"create":[{}]}}},
+               {"op":"create","model":"Membership","data":{"org":"acme","seat":"2"}},
+               {"op":"create","model":"Assignment","data":{
+                "membership":{"connect":{"org":"acme","seat":"2"}}}}]"#,
+        )
+        .await;
+
+        assert_eq!(
+            assignment_links(&pool).await,
+            vec![
+                ("acme".to_string(), "1".to_string()),
+                ("acme".to_string(), "2".to_string())
+            ]
+        );
+    })
+    .await;
+}

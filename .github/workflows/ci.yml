@@ -104,6 +104,7 @@ jobs:
             --test seed_ir_tests \
             --test seed_validate_tests \
             --test seed_plan_tests \
+            --test seed_composite_relation_tests \
             --test conformance_tests \
             --test identity_generated_tests \
             --test table_name_collision_tests \

@@ -332,7 +332,7 @@ fn render_create(model: &SeedModel, all: &[SeedModel]) -> String {
 fn covered_by_relation(model: &SeedModel, column: &SeedColumn, all: &[SeedModel]) -> bool {
     model.relations.iter().any(|relation| {
         relation.kind == RelationKind::BelongsTo
-            && relation.foreign_key.as_deref() == Some(column.name.as_str())
+            && link_columns(relation).contains(&column.name.as_str())
             && seeds(all, &relation.target)
     })
 }
@@ -345,6 +345,19 @@ fn seeds(all: &[SeedModel], target: &str) -> bool {
     all.iter().any(|model| model.name == target)
 }
 
+/// The columns a relation fills: its one foreign key, or every link column of a composite key.
+fn link_columns(relation: &SeedRelation) -> Vec<&str> {
+    match &relation.foreign_key {
+        Some(key) => vec![key.as_str()],
+        None => relation.foreign_keys.iter().map(String::as_str).collect(),
+    }
+}
+
+fn quoted_list(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    quoted.join(", ")
+}
+
 /// One relation's line in a create shape, or nothing when it cannot be written that way.
 fn relation_input(relation: &SeedRelation, all: &[SeedModel]) -> Option<String> {
     let field = quote_key(&relation.field);
@@ -353,6 +366,11 @@ fn relation_input(relation: &SeedRelation, all: &[SeedModel]) -> Option<String> 
     match relation.kind {
         // This side holds the key, so the row is named rather than created.
         RelationKind::BelongsTo if !seeds(all, target) => None,
+        RelationKind::BelongsTo if !relation.foreign_keys.is_empty() => Some(format!(
+            "  /** Point at an existing `{target}`. The foreign keys {} take its key. */\n  \
+             {field}?: {{ connect: {target}Where }}\n",
+            quoted_list(&link_columns(relation))
+        )),
         RelationKind::BelongsTo => Some(format!(
             "  /** Point at an existing `{target}`. The foreign key `{}` takes its id. */\n  \
              {field}?: {{ connect: {target}Where }}\n",
@@ -390,15 +408,21 @@ fn relation_input(relation: &SeedRelation, all: &[SeedModel]) -> Option<String> 
 /// themselves would be pointing the child at a different row than the one they nested it
 /// under. `None` when the pairing is ambiguous, which is the case validation refuses.
 fn nested_create_type(relation: &SeedRelation, all: &[SeedModel]) -> Option<String> {
-    let key = relation.foreign_key.as_ref()?;
+    let keys = link_columns(relation);
+    if keys.is_empty() {
+        return None;
+    }
     let back = relation.back_reference.as_ref()?;
     // The target has to exist for its create type to be referable.
     all.iter().find(|m| m.name == relation.target)?;
+    let omitted: Vec<String> = std::iter::once(back.as_str())
+        .chain(keys)
+        .map(json_string)
+        .collect();
     Some(format!(
-        "Omit<{}Create, {} | {}>",
+        "Omit<{}Create, {}>",
         relation.target,
-        json_string(back),
-        json_string(key)
+        omitted.join(" | ")
     ))
 }
 
