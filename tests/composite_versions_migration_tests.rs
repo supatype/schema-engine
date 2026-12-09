@@ -395,3 +395,32 @@ async fn forcing_a_key_column_type_change_with_versions_keeps_the_live_row_and_r
     })
     .await;
 }
+
+/// The snapshot table goes before the reconcile's removals, not in the operations' place: the live
+/// table's old key cannot be dropped while the snapshot table's foreign key to it exists, and the
+/// removals drop that key.
+#[tokio::test]
+async fn the_snapshot_table_is_dropped_before_the_reconciles_removals() {
+    with_integration_pool(|pool| async move {
+        push(&pool, &keyed_by_id()).await.expect("one-field key");
+        let ast = keyed_by_org_and_seat();
+        let plan = engine_push::prepare(&pool, &ast, "public")
+            .await
+            .expect("plans");
+        let up = plan.migration(false).expect("renders").up();
+        let reshape = up
+            .find("-- Drop versions table for a new key: membership_versions")
+            .expect("the reshape is in the migration");
+        let removal = up.find("DROP CONSTRAINT").expect("the old key is dropped");
+        assert!(
+            reshape < removal,
+            "the snapshot table is dropped at {reshape}, after the key it references at {removal}"
+        );
+        let remade = up.find("-- [safe] Create versions table: membership_versions");
+        assert!(
+            remade.is_some_and(|at| at > removal),
+            "and made again after the removals: {remade:?} vs {removal}"
+        );
+    })
+    .await;
+}
