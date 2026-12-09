@@ -353,16 +353,21 @@ async fn a_one_field_key_changing_type_with_an_empty_snapshot_table_applies() {
         let narrow = keyed_by_seat_only("integer", "INTEGER");
         let wide = keyed_by_seat_only("bigInt", "BIGINT");
         push(&pool, &narrow).await.expect("one field");
-        push(&pool, &wide).await.expect("the key column changes type with nothing to lose");
+        push(&pool, &wide)
+            .await
+            .expect("the key column changes type with nothing to lose");
         assert_eq!(snapshot_columns(&pool).await, ["record_id"]);
         let record_type: String = sqlx::query_scalar(
-            "SELECT data_type::text FROM information_schema.columns              WHERE table_name = 'membership_versions' AND column_name = 'record_id'",
+            "SELECT data_type::text FROM information_schema.columns \
+             WHERE table_name = 'membership_versions' AND column_name = 'record_id'",
         )
         .fetch_one(&pool)
         .await
         .expect("read the record column type");
         assert_eq!(record_type, "bigint", "the snapshot column follows the key");
-        push(&pool, &wide).await.expect("the second push is up to date");
+        push(&pool, &wide)
+            .await
+            .expect("the second push is up to date");
     })
     .await;
 }
