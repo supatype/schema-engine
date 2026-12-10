@@ -23,6 +23,9 @@ use crate::sql_quote::quote_qualified;
 pub struct Baseline {
     pub model: BaselineModel,
     pub pending: i64,
+    /// Its snapshot table is one this push drops and makes again for a new key, so the old one's
+    /// rows are not the live rows' versions.
+    pub remade: bool,
 }
 
 impl Baseline {
@@ -64,11 +67,23 @@ pub async fn count(
     model: &BaselineModel,
     schema: &str,
 ) -> Result<Option<i64>> {
+    count_with(conn, model, schema, false).await
+}
+
+/// [`count`]; with `remade`, the snapshot table is one this push drops and makes again for a new
+/// key, so every live row is without a version whatever the old table holds.
+async fn count_with(
+    conn: &mut PgConnection,
+    model: &BaselineModel,
+    schema: &str,
+    remade: bool,
+) -> Result<Option<i64>> {
     if !crate::db::relation_exists(conn, &quote_qualified(schema, &model.table)).await? {
         return Ok(None);
     }
-    let versions_exist =
-        crate::db::relation_exists(conn, &quote_qualified(schema, &model.versions_table)).await?;
+    let versions_exist = !remade
+        && crate::db::relation_exists(conn, &quote_qualified(schema, &model.versions_table))
+            .await?;
     let n: i64 = sqlx::query_scalar(&model.count_sql(schema, versions_exist))
         .fetch_one(&mut *conn)
         .await
@@ -88,9 +103,17 @@ pub async fn plan(
         if table_moves(diff, &model.table) {
             continue;
         }
-        let pending = count(conn, &model, schema).await?.unwrap_or(0);
+        let remade = diff
+            .versions_reshapes
+            .iter()
+            .any(|r| r.versions_table == model.versions_table);
+        let pending = count_with(conn, &model, schema, remade).await?.unwrap_or(0);
         if pending > 0 {
-            out.push(Baseline { model, pending });
+            out.push(Baseline {
+                model,
+                pending,
+                remade,
+            });
         }
     }
     diff.warnings
@@ -107,7 +130,9 @@ pub async fn created(
 ) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(baselines.len());
     for b in baselines {
-        let done = count(conn, &b.model, schema).await?.unwrap_or(0);
+        let done = count_with(conn, &b.model, schema, b.remade)
+            .await?
+            .unwrap_or(0);
         out.push(b.created_message(done));
     }
     Ok(out)

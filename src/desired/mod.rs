@@ -28,10 +28,16 @@ pub(crate) use policy_loops::refuse_policy_loops;
 
 use crate::differ::table_diff::junction_parent_key;
 use crate::differ::{
-    column_diff::expected_udt, constraint_diff::expected_column_uniques,
-    rls_diff::expected_policies, table_diff::versions_record_id, Operation, Risk,
+    column_diff::expected_udt,
+    constraint_diff::expected_column_uniques,
+    rls_diff::expected_policies,
+    table_diff::{create_versions_table_op, record_key_pairs},
+    ForeignKeyPlacement, Operation, Risk,
 };
 use crate::generator::sql::composite_links;
+use crate::generator::sql::composite_versions::{
+    composite_record_columns, composite_record_index_sql,
+};
 use crate::generator::sql::membership as membership_sql;
 use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
@@ -50,7 +56,7 @@ use crate::generator::sql::{
         membership_index_create_sql, membership_index_targets, MASK_PROVIDER,
     },
     type_checks,
-    versions::{versions_record_index_name, versions_record_index_sql, versions_record_key_name},
+    versions::{versions_record_index_name, versions_record_index_sql},
 };
 use crate::introspector::constraints::ForeignKeyOptions;
 use crate::introspector::fingerprint::{
@@ -1272,14 +1278,11 @@ impl<'a> Builder<'a> {
     fn versions_table(&mut self, model: &ModelAst) -> Result<()> {
         let table = model.table_name();
         let vt = versions_table_name(table);
-        let (primary_key, record_id_type) = versions_record_id(model);
-        let create = self.render(Operation::CreateVersionsTable {
-            table: table.to_string(),
-            versions_table: vt.clone(),
-            record_id_type,
-            primary_key: primary_key.clone(),
-            risk: Risk::Safe,
-        })?;
+        let create = self.render(create_versions_table_op(
+            model,
+            vt.clone(),
+            ForeignKeyPlacement::Inline,
+        ))?;
         self.push(
             self.table_key(&vt),
             BTreeMap::new(),
@@ -1289,54 +1292,78 @@ impl<'a> Builder<'a> {
 
         self.primary_key(&vt, &["id".to_string()]);
 
-        let fk = self.names.foreign_key(&vt, "record_id");
+        // The snapshot's own columns for the record, and the model's columns they reference.
+        let (record, referenced): (Vec<String>, Vec<String>) =
+            record_key_pairs(model).into_iter().unzip();
+        self.versions_record_key(&vt, table, &record, &referenced);
+        self.type_check(&vt, "status", type_checks::versions_status_check_expr());
+        self.versions_record_unique(&vt, &record);
+        self.versions_record_index(&vt, model, &record);
+        Ok(())
+    }
+
+    /// The foreign key from a snapshot table's record columns to the model's key.
+    fn versions_record_key(
+        &mut self,
+        vt: &str,
+        table: &str,
+        record: &[String],
+        referenced: &[String],
+    ) {
+        let fk = self.names.foreign_key_over(vt, record);
         let fk_create = format!(
-            "{} ADD CONSTRAINT {} FOREIGN KEY (\"record_id\") REFERENCES {} ({}) ON DELETE CASCADE;",
-            self.alter(&vt),
+            "{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE;",
+            self.alter(vt),
             quote_ident(&fk),
+            quote_ident_list(record),
             quote_qualified(self.schema, table),
-            quote_ident(&primary_key)
+            quote_ident_list(referenced),
         );
         self.foreign_key(
-            &vt,
+            vt,
             &fk,
             ForeignKeyRef {
-                columns: &["record_id".to_string()],
+                columns: record,
                 ref_schema: self.schema,
                 ref_table: table,
-                ref_columns: std::slice::from_ref(&primary_key),
+                ref_columns: referenced,
                 on_delete: "CASCADE",
             },
             fk_create,
         );
+    }
 
-        self.type_check(&vt, "status", type_checks::versions_status_check_expr());
-
-        let key = versions_record_key_name(&vt);
+    /// The unique constraint over a snapshot table's record columns and `version`.
+    fn versions_record_unique(&mut self, vt: &str, record: &[String]) {
+        let record_version = record_and_version(record);
+        let key = self.names.unique_over(vt, &record_version);
         let key_create = format!(
-            "{} ADD CONSTRAINT {} UNIQUE (\"record_id\", \"version\");",
-            self.alter(&vt),
-            quote_ident(&key)
+            "{} ADD CONSTRAINT {} UNIQUE ({});",
+            self.alter(vt),
+            quote_ident(&key),
+            quote_ident_list(&record_version),
         );
-        self.unique(
-            &vt,
-            &key,
-            &["record_id".to_string(), "version".to_string()],
-            key_create,
-        );
+        self.unique(vt, &key, &record_version, key_create);
+    }
 
-        let idx = versions_record_index_name(&vt);
-        let idx_create = versions_record_index_sql(self.schema, &vt);
+    /// The index that makes the newest version of a record a lookup.
+    fn versions_record_index(&mut self, vt: &str, model: &ModelAst, record: &[String]) {
+        let idx = versions_record_index_name(vt);
+        let columns = composite_record_columns(model);
+        let idx_create = if columns.is_empty() {
+            versions_record_index_sql(self.schema, vt)
+        } else {
+            composite_record_index_sql(self.schema, vt, &columns)
+        };
         self.index_with_options(
-            &vt,
+            vt,
             &idx,
-            &["record_id".to_string(), "version".to_string()],
+            &record_and_version(record),
             "btree",
             false,
-            "2 DESC",
+            &format!("{} DESC", record.len() + 1),
             idx_create,
         );
-        Ok(())
     }
 
     // --- junction tables ----------------------------------------------------------------------
@@ -1404,6 +1431,14 @@ impl<'a> Builder<'a> {
             linked => self.policies_named(table, &policy_suffixes(&linked)),
         }
     }
+}
+
+/// A snapshot table's record columns followed by `version`: what its unique constraint and its
+/// lookup index are over.
+fn record_and_version(record: &[String]) -> Vec<String> {
+    let mut columns = record.to_vec();
+    columns.push("version".to_string());
+    columns
 }
 
 /// What an index the engine creates is, in the labels the live fingerprint uses. Every part is

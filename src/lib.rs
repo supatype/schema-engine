@@ -55,6 +55,8 @@ pub mod refusal;
 pub mod remote_calls;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod state;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod versions_reshape;
 
 // HTTP server module, only used by the server binary, not WASM
 #[cfg(not(target_arch = "wasm32"))]

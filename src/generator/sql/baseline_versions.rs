@@ -29,6 +29,16 @@ use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified
 
 use super::versions::{localized_columns, model_primary_key, HELPER_SCHEMA, PUBLISHED_AT_COLUMN};
 
+/// The key columns of `model` when it is keyed on more than one field, else none.
+fn composite_key_columns(model: &ModelAst) -> Vec<String> {
+    let key = crate::parser::accessors::primary_key_columns(model);
+    if key.len() > 1 {
+        key
+    } else {
+        Vec::new()
+    }
+}
+
 /// The setting `create_record` turns on around its insert, so the trigger leaves version 1 to it.
 pub const CREATING_RECORD_SETTING: &str = "supatype.creating_record";
 
@@ -38,6 +48,9 @@ pub struct BaselineModel {
     pub table: String,
     pub versions_table: String,
     pub primary_key: String,
+    /// Every key column when the model is keyed on more than one field, in key order: its snapshot
+    /// rows then name a record by a `record_<column>` for each. Empty for a one-field key.
+    pub composite_key: Vec<String>,
     /// Columns holding one value per locale. Empty, or no project locales, publishes as `*`.
     localized_columns: Vec<String>,
     locales: Vec<String>,
@@ -62,6 +75,7 @@ impl BaselineModel {
         Some(BaselineModel {
             versions_table: versions_table_name(&table),
             primary_key: model_primary_key(model).0,
+            composite_key: composite_key_columns(model),
             localized_columns: localized_columns(model),
             locales: ast.locales.clone(),
             has_published_at: model.fields.contains_key(PUBLISHED_AT_COLUMN),
@@ -117,12 +131,57 @@ impl BaselineModel {
         )
     }
 
+    /// The snapshot columns that name a record, quoted: `"record_id"`, or a `record_<column>` for
+    /// each column of a composite key.
+    fn record_columns(&self) -> Vec<String> {
+        if self.composite_key.is_empty() {
+            return vec!["\"record_id\"".to_string()];
+        }
+        self.composite_key
+            .iter()
+            .map(|c| quote_ident(&crate::managed::record_column_name(c)))
+            .collect()
+    }
+
+    /// The model's own key columns, quoted, in the order of [`Self::record_columns`].
+    fn key_columns(&self) -> Vec<String> {
+        if self.composite_key.is_empty() {
+            return vec![quote_ident(&self.primary_key)];
+        }
+        self.composite_key.iter().map(|c| quote_ident(c)).collect()
+    }
+
+    /// Whether snapshot row `snapshot` is of the live row `row` (`t`, or `NEW` in a trigger).
+    fn matches(&self, snapshot: &str, row: &str) -> String {
+        let pairs = self.record_columns().into_iter().zip(self.key_columns());
+        pairs
+            .map(|(record, key)| format!("{snapshot}.{record} = {row}.{key}"))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
+
+    /// The backfill's select of the key: each key column of `t` under the name of the snapshot
+    /// column it fills, and how the outer select reads them back.
+    fn backfill_keys(&self) -> (String, String) {
+        if self.composite_key.is_empty() {
+            return (
+                format!("t.{} AS record_id", quote_ident(&self.primary_key)),
+                "b.record_id".to_string(),
+            );
+        }
+        let pairs = self.record_columns().into_iter().zip(self.key_columns());
+        let (aliased, read): (Vec<String>, Vec<String>) = pairs
+            .map(|(record, key)| (format!("t.{key} AS {record}"), format!("b.{record}")))
+            .unzip();
+        (aliased.join(", "), read.join(", "))
+    }
+
     /// True for a row `t` of the live table with no version row.
     fn unversioned(&self, schema: &str) -> String {
         let (_, versions) = self.relations(schema);
         format!(
-            "NOT EXISTS (SELECT 1 FROM {versions} AS v WHERE v.\"record_id\" = t.{pk})",
-            pk = quote_ident(&self.primary_key),
+            "NOT EXISTS (SELECT 1 FROM {versions} AS v WHERE {})",
+            self.matches("v", "t"),
         )
     }
 
@@ -147,18 +206,19 @@ impl BaselineModel {
         let (live, versions) = self.relations(schema);
         let at = self.live_at("p.r");
         let (published, scheduled) = self.publication("p.r", "w.at");
+        let (aliased_keys, read_keys) = self.backfill_keys();
         vec![
             "SET LOCAL session_replication_role = replica;".to_string(),
             format!(
-                "INSERT INTO {versions} (\"record_id\", \"version\", \"status\", \"data\", \
+                "INSERT INTO {versions} ({records}, \"version\", \"status\", \"data\", \
                  \"created_by\", \"published_locales\", \"scheduled_locales\") \
-                 SELECT b.record_id, 1, CASE WHEN b.published = '{{}}'::jsonb THEN 'draft' \
+                 SELECT {read_keys}, 1, CASE WHEN b.published = '{{}}'::jsonb THEN 'draft' \
                  ELSE 'published' END, b.data, NULL, b.published, b.scheduled \
-                 FROM (SELECT t.{pk} AS record_id, p.r AS data, {published} AS published, \
+                 FROM (SELECT {aliased_keys}, p.r AS data, {published} AS published, \
                  {scheduled} AS scheduled FROM ONLY {live} AS t \
                  CROSS JOIN LATERAL (SELECT to_jsonb(t) AS r) AS p \
                  CROSS JOIN LATERAL (SELECT {at} AS at) AS w WHERE {unversioned}) AS b;",
-                pk = quote_ident(&self.primary_key),
+                records = self.record_columns().join(", "),
                 unversioned = self.unversioned(schema),
             ),
             "SET LOCAL session_replication_role = origin;".to_string(),
@@ -214,20 +274,27 @@ impl BaselineModel {
     IF current_setting({setting}, true) = 'on' THEN
       RETURN NULL;
     END IF;
-    IF EXISTS (SELECT 1 FROM {versions} v WHERE v."record_id" = NEW.{pk}) THEN
+    IF EXISTS (SELECT 1 FROM {versions} v WHERE {matches}) THEN
       RETURN NULL;
     END IF;
-    INSERT INTO {versions} ("record_id", "data") VALUES (NEW.{pk}, live);
+    INSERT INTO {versions} ({records}, "data") VALUES ({new_keys}, live);
     UPDATE {versions} v
        SET "published_locales" = published, "scheduled_locales" = scheduled,
            "status" = CASE WHEN published = '{{}}'::jsonb THEN 'draft' ELSE 'published' END
-     WHERE v."record_id" = NEW.{pk};
+     WHERE {matches};
     RETURN NULL;
   END;
   "#,
             at = self.live_at("live"),
             setting = quote_literal(CREATING_RECORD_SETTING),
-            pk = quote_ident(&self.primary_key),
+            matches = self.matches("v", "NEW"),
+            records = self.record_columns().join(", "),
+            new_keys = self
+                .key_columns()
+                .iter()
+                .map(|k| format!("NEW.{k}"))
+                .collect::<Vec<_>>()
+                .join(", "),
         )
     }
 }
@@ -241,6 +308,7 @@ mod tests {
             table: "talk".into(),
             versions_table: "talk_versions".into(),
             primary_key: "id".into(),
+            composite_key: Vec::new(),
             localized_columns: if localized {
                 vec!["abstract".into()]
             } else {

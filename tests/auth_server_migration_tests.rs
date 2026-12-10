@@ -39,6 +39,7 @@ const RENDERABLE: &[&str] = &[
     "standup_relations",
     "vector_search",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 /// The helpers the engine installs in `auth` for hand-written rules.

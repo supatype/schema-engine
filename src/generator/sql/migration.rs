@@ -81,6 +81,15 @@ fn assert_forward_allowed(diff: &DiffOutput, force: bool) -> Result<()> {
 /// Refuse, without `force`, a diff that drops data or rewrites a large table. Public because a push
 /// asks it before it renders anything, to record the refusal with what it would have run.
 pub fn assert_consent(diff: &DiffOutput, force: bool) -> Result<()> {
+    // The history a reshape would lose is named, rather than counted among the destructive ones.
+    if let Some(reshape) = diff
+        .versions_reshapes
+        .iter()
+        .find(|r| r.refuses())
+        .filter(|_| !force)
+    {
+        bail!(reshape.message());
+    }
     if diff.summary.is_destructive && !force {
         bail!(
             "{} destructive operation(s) detected. Use --force to proceed.",
@@ -435,6 +444,10 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
     let names = ObjectNames::for_schema(ast);
 
     for op in &diff.operations {
+        // Dropped before the reconcile's removals instead: see [`reshape_lines`].
+        if matches!(op, Operation::ReshapeVersionsTable { .. }) {
+            continue;
+        }
         let risk_label = match op {
             Operation::CreateTable { risk, .. }
             | Operation::DropTable { risk, .. }
@@ -450,6 +463,7 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
             | Operation::CreateRlsPolicy { risk, .. }
             | Operation::CreateJunctionTable { risk, .. }
             | Operation::CreateVersionsTable { risk, .. }
+            | Operation::ReshapeVersionsTable { risk, .. }
             | Operation::EnableExtension { risk, .. }
             | Operation::RelocateExtension { risk, .. } => match risk {
                 Risk::Safe => "safe",
@@ -470,8 +484,68 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
         ));
         lines.push(sql);
         lines.push(String::new());
+        lines.extend(retyped_key_helper_lines(op, f, &names));
     }
 
+    Ok(lines)
+}
+
+/// The `sees_draft_<table>` helper for a composite key that is made again, right after its
+/// snapshot table.
+///
+/// A key column changing type drops the model's draft policy around the column's `ALTER` and
+/// restores it straight after, which is before the versions layer defines the helper for the new
+/// types: the restore then names a function that does not exist yet. Only for a key that was
+/// composite already, whose helpers' own dependencies exist; any other reshape has no policy
+/// restored around a retype, and the layer defines the helper in its place.
+fn retyped_key_helper_lines(op: &Operation, f: &Forward<'_>, names: &ObjectNames) -> Vec<String> {
+    let Operation::CreateVersionsTable {
+        table,
+        versions_table,
+        ..
+    } = op
+    else {
+        return Vec::new();
+    };
+    let reshaped = f
+        .diff
+        .versions_reshapes
+        .iter()
+        .any(|r| r.table == *table && r.from.len() > 1 && r.to.len() > 1);
+    let model = f.ast.models.iter().find(|m| m.table_name() == table);
+    let (true, Some(model)) = (reshaped, model) else {
+        return Vec::new();
+    };
+    let key = crate::generator::sql::composite_versions::composite_key(model);
+    let sql = crate::generator::sql::composite_versions::sees_draft_helper_sql(
+        f.schema,
+        table,
+        versions_table,
+        &key,
+        names,
+    );
+    vec![
+        "-- The helper for the new key types, before anything that asks it is made again"
+            .to_string(),
+        sql.trim_end().to_string(),
+        String::new(),
+    ]
+}
+
+/// The snapshot tables the push drops to make them again for a key of another shape, first of all.
+///
+/// Before the reconcile's removals, not in the operations' place: the live table's old key cannot
+/// be dropped while the snapshot table's foreign key to it exists, and the removals drop that key.
+fn reshape_lines(diff: &DiffOutput, schema: &str, ast: &SchemaAst) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for op in &diff.operations {
+        if !matches!(op, Operation::ReshapeVersionsTable { .. }) {
+            continue;
+        }
+        lines.push(format!("-- {}", op_description(op)));
+        lines.push(render_operation(op, schema, ast)?);
+        lines.push(String::new());
+    }
     Ok(lines)
 }
 
@@ -691,6 +765,7 @@ impl Migration {
         let removals: Vec<String> = early.iter().filter_map(removal).collect();
         let late_removals: Vec<String> = late.iter().filter_map(removal).collect();
         let mut body = search_path_section();
+        body.extend(reshape_lines(diff, schema, ast)?);
         body.extend(reconciled_section(removals.clone()));
         let forward = Forward {
             diff,
@@ -991,6 +1066,9 @@ fn op_description(op: &Operation) -> String {
         Operation::CreateVersionsTable { versions_table, .. } => {
             format!("Create versions table: {versions_table}")
         }
+        Operation::ReshapeVersionsTable { versions_table, .. } => {
+            format!("Drop versions table for a new key: {versions_table}")
+        }
         Operation::EnableExtension { name, .. } => format!("Enable extension: {name}"),
         Operation::RelocateExtension { name, from, to, .. } => {
             format!("Move extension: {name} from {from} to {to}")
@@ -1103,6 +1181,17 @@ fn render_operation_reconciled(
             super::versions::drop_views_in_schema_sql("draft", &[table]),
             super::versions::drop_views_in_schema_sql(super::field_views::VIEW_SCHEMA, &[table]),
             quote_qualified(schema, table),
+        )),
+        // The snapshot table goes, with the draft view that reads it; `CreateVersionsTable` makes it
+        // again for the new key.
+        Operation::ReshapeVersionsTable {
+            table,
+            versions_table,
+            ..
+        } => Ok(format!(
+            "{}DROP TABLE IF EXISTS {};",
+            super::versions::drop_views_in_schema_sql("draft", &[table]),
+            quote_qualified(schema, versions_table),
         )),
         // A serial's sequence is named after its table, and keeps the old name through a rename
         // unless it is renamed too: the desired set and the ledger know it by the new one.
@@ -1229,14 +1318,35 @@ fn render_operation_reconciled(
             versions_table,
             record_id_type,
             primary_key,
+            record_columns,
+            foreign_key,
             ..
-        } => Ok(crate::generator::sql::versions::create_versions_table_sql(
-            schema,
+        } if record_columns.is_empty() => {
+            Ok(crate::generator::sql::versions::create_versions_table_sql(
+                schema,
+                table,
+                versions_table,
+                record_id_type,
+                primary_key,
+                *foreign_key,
+            ))
+        }
+        Operation::CreateVersionsTable {
             table,
             versions_table,
-            record_id_type,
-            primary_key,
-        )),
+            record_columns,
+            foreign_key,
+            ..
+        } => Ok(
+            crate::generator::sql::composite_versions::create_composite_versions_table_sql(
+                schema,
+                table,
+                versions_table,
+                record_columns,
+                names,
+                *foreign_key,
+            ),
+        ),
         Operation::EnableExtension { name, .. } => Ok(super::extensions::create_sql(name)),
         Operation::RelocateExtension { name, to, .. } => {
             Ok(super::extensions::relocate_sql(name, to))
@@ -2490,10 +2600,10 @@ fn generated_column_sql(
 }
 
 /// `"a", "b"`: each name quoted, comma-separated, for a column list.
-pub(crate) fn quote_ident_list(names: &[String]) -> String {
+pub(crate) fn quote_ident_list<S: AsRef<str>>(names: &[S]) -> String {
     names
         .iter()
-        .map(|n| quote_ident(n))
+        .map(|n| quote_ident(n.as_ref()))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -2824,6 +2934,7 @@ mod tests {
             field_view_plan: Vec::new(),
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
+            versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,
         };

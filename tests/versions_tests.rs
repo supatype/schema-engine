@@ -539,3 +539,30 @@ fn unscheduling_a_job_touches_only_this_databases() {
         "{drop}"
     );
 }
+
+/// A snapshot table made again leaves its foreign key to the reconcile, and a plan says so as the
+/// boolean it always did: `foreign_key_later` is there when true and absent when not.
+#[test]
+fn a_snapshot_tables_foreign_key_placement_keeps_its_wire_shape() {
+    let op = |foreign_key: differ::ForeignKeyPlacement| Operation::CreateVersionsTable {
+        table: "posts".into(),
+        versions_table: "posts_versions".into(),
+        record_id_type: "UUID".into(),
+        primary_key: "id".into(),
+        record_columns: Vec::new(),
+        foreign_key,
+        risk: differ::Risk::Safe,
+    };
+    let later = serde_json::to_value(op(differ::ForeignKeyPlacement::Reconciled)).unwrap();
+    assert_eq!(later["foreign_key_later"], true);
+    let inline = serde_json::to_value(op(differ::ForeignKeyPlacement::Inline)).unwrap();
+    assert!(inline.get("foreign_key_later").is_none(), "{inline}");
+    let read: Operation = serde_json::from_value(later).unwrap();
+    assert!(matches!(
+        read,
+        Operation::CreateVersionsTable {
+            foreign_key: differ::ForeignKeyPlacement::Reconciled,
+            ..
+        }
+    ));
+}

@@ -257,6 +257,7 @@ const FIXTURES: &[&str] = &[
     "standup_relations",
     "vector_search",
     "versioned_blog",
+    "versioned_composite",
 ];
 
 fn tests_dir() -> PathBuf {

@@ -937,9 +937,32 @@ struct Sides<'a> {
     live: BTreeMap<ObjectKey, &'a ObjectFingerprint>,
 }
 
+/// The names of the tables this push drops and the schema still declares: made again, so nothing
+/// live on them (the table, its columns and everything on them) survives to be found unchanged.
+fn remade_tables<'a>(inputs: &Inputs<'a>) -> BTreeSet<&'a str> {
+    inputs
+        .dropped_tables
+        .iter()
+        .filter(|table| inputs.desired.iter().any(|d| d.key == **table))
+        .map(|table| table.name.as_str())
+        .collect()
+}
+
+/// Whether a live object is on one of `remade`, or is one.
+fn on_remade_table(f: &ObjectFingerprint, remade: &BTreeSet<&str>) -> bool {
+    remade.iter().any(|table| {
+        f.parent == *table
+            || f.parent
+                .strip_prefix(table)
+                .is_some_and(|rest| rest.starts_with('.'))
+            || (f.kind == ObjectKind::Table && f.name == *table)
+    })
+}
+
 impl<'a> Sides<'a> {
     fn of(inputs: &Inputs<'a>) -> Sides<'a> {
         let kinds: BTreeSet<ObjectKind> = inputs.kinds.iter().copied().collect();
+        let remade = remade_tables(inputs);
         Sides {
             desired: inputs
                 .desired
@@ -956,7 +979,7 @@ impl<'a> Sides<'a> {
             live: inputs
                 .live
                 .iter()
-                .filter(|f| kinds.contains(&f.kind))
+                .filter(|f| kinds.contains(&f.kind) && !on_remade_table(f, &remade))
                 .map(|f| (f.key(), f))
                 .collect(),
         }
@@ -986,6 +1009,15 @@ fn recorded(
         return Action::Released { key };
     }
     match (d, l) {
+        // On a table the push drops and the schema still declares (a snapshot table made again for
+        // a key of another shape): it is gone with its table, and made again with it, which is no
+        // one's edit.
+        (Some(d), None) if goes_with_its_table(inputs, &key) => Action::Create {
+            inline: inputs.created_by_parent.contains(&key) || altered_by_the_differ(key.kind),
+            key,
+            create_sql: d.create_sql.clone(),
+            status,
+        },
         (Some(d), None) => Action::Recreate {
             inline: inputs.created_by_parent.contains(&key) || altered_by_the_differ(key.kind),
             key,

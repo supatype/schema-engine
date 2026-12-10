@@ -59,3 +59,22 @@ pub fn parse_with(fields: Value) -> Result<SchemaAst, String> {
 pub fn parsed(fields: Value) -> SchemaAst {
     parse_with(fields).expect("the schema parses")
 }
+
+/// The variable that turns the one-field-key drafts suites into a run against a mixed schema.
+const MIXED_VERSIONS: &str = "SUPATYPE_TEST_MIXED_VERSIONS";
+
+/// `doc` as the suite runs it: with a drafts model keyed on two fields beside its own models when
+/// `SUPATYPE_TEST_MIXED_VERSIONS` is set. Every shared function then carries its composite-aware
+/// body, and a suite written for one-field keys has to mean the same thing against it.
+pub fn with_composite_companion(mut doc: Value) -> Value {
+    if std::env::var_os(MIXED_VERSIONS).is_some() {
+        let companion: Value =
+            serde_json::from_str(include_str!("../fixtures/composite_companion.json"))
+                .expect("the companion model parses");
+        doc["models"]
+            .as_array_mut()
+            .expect("a schema has models")
+            .push(companion);
+    }
+    doc
+}

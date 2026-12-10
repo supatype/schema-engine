@@ -898,6 +898,7 @@ mod tests {
             field_view_plan: Vec::new(),
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
+            versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,
         };

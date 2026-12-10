@@ -12,6 +12,7 @@ pub mod renames;
 pub mod rewrites;
 pub mod rls_diff;
 pub mod table_diff;
+pub mod versions_reshape;
 
 use crate::parser::ast::{FieldAst, IndexAst, ModelAst, RelationFieldAst, SchemaAst};
 use crate::state::database_state::DatabaseState;
@@ -55,6 +56,11 @@ pub struct DiffOutput {
     /// database how large its tables are; a push refuses one that needs consent without `force`.
     #[serde(default)]
     pub rewrites: Vec<rewrites::TableRewrite>,
+    /// The snapshot tables a push makes again because their model's key changed shape, with what
+    /// each holds once the plan has counted it. A table holding versions is refused without
+    /// `force` ([`versions_reshape`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions_reshapes: Vec<versions_reshape::VersionsReshape>,
     /// Realtime channels the push adds, removes or changes, and which operation's rule moved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<channel_diff::ChannelChange>,
@@ -92,6 +98,40 @@ pub enum FieldMaskingTier {
     /// The fallback for a database that cannot load an extension, which is most managed Postgres, and
     /// therefore most of what `database.external` made possible.
     Views,
+}
+
+/// Where a snapshot table's foreign key to its model's key is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum ForeignKeyPlacement {
+    /// In the `CREATE TABLE`, as for a table made with its model.
+    #[default]
+    Inline,
+    /// By the reconcile, afterwards: the table is made again for a key the model's own table does
+    /// not have yet, and the reconcile puts that in place after the operations.
+    Reconciled,
+}
+
+impl ForeignKeyPlacement {
+    pub fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline)
+    }
+}
+
+impl From<bool> for ForeignKeyPlacement {
+    fn from(later: bool) -> Self {
+        if later {
+            Self::Reconciled
+        } else {
+            Self::Inline
+        }
+    }
+}
+
+impl From<ForeignKeyPlacement> for bool {
+    fn from(placement: ForeignKeyPlacement) -> bool {
+        placement == ForeignKeyPlacement::Reconciled
+    }
 }
 
 /// Each operation carries enough data for the SQL generator to produce DDL
@@ -204,6 +244,27 @@ pub enum Operation {
         record_id_type: String,
         /// Column name of that primary key.
         primary_key: String,
+        /// For a model keyed on several fields: each key column and its type, in key order. The
+        /// table then has one `record_<column>` per entry, and `record_id_type` and `primary_key`
+        /// are not used. Empty for a one-field key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        record_columns: Vec<crate::generator::sql::composite_versions::RecordColumn>,
+        /// Where the table's foreign key to the model comes from. Serialised as the boolean it was,
+        /// `foreign_key_later`, so a plan reads as it always has.
+        #[serde(
+            default,
+            rename = "foreign_key_later",
+            skip_serializing_if = "ForeignKeyPlacement::is_inline"
+        )]
+        foreign_key: ForeignKeyPlacement,
+        risk: Risk,
+    },
+    /// A snapshot table dropped so [`Operation::CreateVersionsTable`] can make it again for a key
+    /// of another shape (see [`versions_reshape`]). Destructive until the plan has counted the
+    /// table and found it empty.
+    ReshapeVersionsTable {
+        table: String,
+        versions_table: String,
         risk: Risk,
     },
     EnableExtension {
@@ -305,6 +366,7 @@ pub fn diff_with_previous(
     warnings.extend(crate::generator::sql::storage::rule_warnings(ast));
 
     let ordered_ops = ordering::topological_sort(ops)?;
+    let reshapes = versions_reshape::all(ast, db);
 
     // Which mechanism will enforce the field rules here. `Views` is not a preference: it is what is
     // left when the extension is absent, and the alternative was refusing the push outright.
@@ -341,6 +403,7 @@ pub fn diff_with_previous(
         field_view_plan,
         warnings,
         rewrites: Vec::new(),
+        versions_reshapes: reshapes,
         channels,
         realtime_mode,
     })
@@ -451,6 +514,7 @@ pub fn risk_of(op: &Operation) -> &Risk {
         | Operation::CreateRlsPolicy { risk, .. }
         | Operation::CreateJunctionTable { risk, .. }
         | Operation::CreateVersionsTable { risk, .. }
+        | Operation::ReshapeVersionsTable { risk, .. }
         | Operation::EnableExtension { risk, .. }
         | Operation::RelocateExtension { risk, .. } => risk,
     }

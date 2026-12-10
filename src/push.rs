@@ -434,7 +434,11 @@ fn dropped_tables(diff: &DiffOutput, schema: &str) -> BTreeSet<ObjectKey> {
     diff.operations
         .iter()
         .filter_map(|op| match op {
-            Operation::DropTable { table, .. } => Some(ObjectKey {
+            Operation::DropTable { table, .. }
+            | Operation::ReshapeVersionsTable {
+                versions_table: table,
+                ..
+            } => Some(ObjectKey {
                 kind: ObjectKind::Table,
                 schema: schema.to_string(),
                 parent: String::new(),
@@ -483,6 +487,7 @@ pub(crate) async fn plan_on<'a>(
     flag_rewrites(&mut diff, &sizes);
     let online = online_tables(&state, &reconcile, &sizes, schema);
     let block_moves = crate::flat_blocks::plan(conn, ast, (&state, &mut diff), schema).await?;
+    crate::versions_reshape::plan(conn, &mut diff, schema).await?;
     let baselines = crate::baseline_versions::plan(conn, ast, &mut diff, schema).await?;
 
     Ok(Plan {

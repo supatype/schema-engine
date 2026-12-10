@@ -1,6 +1,8 @@
 use super::{column_diff, renames};
-use super::{Operation, Risk};
+use super::{ForeignKeyPlacement, Operation, Risk};
+use crate::generator::sql::composite_versions::composite_record_columns;
 use crate::introspector::constraints::DbConstraintType;
+use crate::managed::record_column_name;
 use crate::parser::accessors;
 use crate::parser::ast::{JunctionTableAst, ModelAst, SchemaAst};
 use crate::sql_quote::quote_ident;
@@ -209,23 +211,59 @@ pub fn diff(
     // `record_id` follows the model's own primary key rather than assuming `UUID`: a model keyed by
     // a `Serial` would otherwise get a foreign key Postgres refuses to create, and the push would
     // fail on a type mismatch that names neither the model nor the reason.
+    crate::generator::sql::composite_versions::assert_versions_keys_supported(ast)?;
     for model in crate::generator::sql::versions::versioned_models(ast) {
         let table = model.table_name();
         let versions_table = crate::parser::accessors::versions_table_name(table);
         if db_table_names.contains(versions_table.as_str()) {
+            // A key of another shape than the one the snapshot table names records by: made again,
+            // and refused when it holds versions unless forced.
+            let snapshot = db.tables.iter().find(|t| t.name == versions_table);
+            if snapshot
+                .and_then(|s| super::versions_reshape::detect(model, s))
+                .is_some()
+            {
+                ops.push(Operation::ReshapeVersionsTable {
+                    table: table.to_string(),
+                    versions_table: versions_table.clone(),
+                    risk: Risk::Destructive,
+                });
+                ops.push(create_versions_table_op(
+                    model,
+                    versions_table,
+                    ForeignKeyPlacement::Reconciled,
+                ));
+            }
             continue;
         }
-        let (primary_key, record_id_type) = versions_record_id(model);
-        ops.push(Operation::CreateVersionsTable {
-            table: table.to_string(),
+        ops.push(create_versions_table_op(
+            model,
             versions_table,
-            record_id_type,
-            primary_key,
-            risk: Risk::Safe,
-        });
+            ForeignKeyPlacement::Inline,
+        ));
     }
 
     Ok(())
+}
+
+/// The operation that creates `model`'s snapshot table: with a `record_id` for a one-field key,
+/// and a `record_<column>` for each column of a composite one.
+pub(crate) fn create_versions_table_op(
+    model: &ModelAst,
+    versions_table: String,
+    foreign_key: ForeignKeyPlacement,
+) -> Operation {
+    let (primary_key, record_id_type) = versions_record_id(model);
+    let record_columns = composite_record_columns(model);
+    Operation::CreateVersionsTable {
+        table: model.table_name().to_string(),
+        versions_table,
+        record_id_type,
+        primary_key,
+        record_columns,
+        foreign_key,
+        risk: Risk::Safe,
+    }
 }
 
 /// A junction an older engine created under its old name, renamed to the one it has now (B6).
@@ -296,6 +334,19 @@ fn two_junctions_message(jt: &JunctionTableAst, found: &[&str]) -> String {
 /// Falls back to `id UUID`, which is what every scaffolded model has, rather than failing: a model
 /// with no primary key at all cannot be versioned meaningfully and will have failed earlier for
 /// reasons that name the real problem.
+/// A snapshot's column for a record and the model column it references, in key order: one pair
+/// (`record_id` and the key) for a one-field key, one per key column for a composite one.
+pub(crate) fn record_key_pairs(model: &ModelAst) -> Vec<(String, String)> {
+    let composite = composite_record_columns(model);
+    if composite.is_empty() {
+        return vec![("record_id".to_string(), versions_record_id(model).0)];
+    }
+    composite
+        .into_iter()
+        .map(|c| (record_column_name(&c.name), c.name))
+        .collect()
+}
+
 pub(crate) fn versions_record_id(model: &crate::parser::ast::ModelAst) -> (String, String) {
     model
         .fields

@@ -26,7 +26,10 @@ use supatype_engine::parser::{self, ast::SchemaAst};
 
 /// The versioned fixture every test here pushes.
 fn versioned_ast() -> SchemaAst {
-    parser::parse(include_str!("fixtures/versioned_blog.json")).unwrap()
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/versioned_blog.json")).unwrap();
+    let doc = common::composite::with_composite_companion(doc);
+    parser::parse(&doc.to_string()).unwrap()
 }
 
 const EDITOR: &str = "11111111-1111-1111-1111-111111111111";
@@ -1737,6 +1740,7 @@ fn numbered_ast() -> SchemaAst {
         "kind": "text", "required": false,
         "generated": { "expression": "lower(title)", "stored": true },
         "annotations": { "db": { "pgType": "TEXT", "serverGenerated": true } } });
+    let doc = common::composite::with_composite_companion(doc);
     parser::parse(&doc.to_string()).unwrap()
 }
 
@@ -1802,6 +1806,7 @@ fn withheld_ast() -> SchemaAst {
         "create": { "type": "role", "roles": ["editor"] },
         "update": { "type": "role", "roles": ["editor"] }
     });
+    let doc = common::composite::with_composite_companion(doc);
     parser::parse(&doc.to_string()).unwrap()
 }
 

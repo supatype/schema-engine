@@ -91,6 +91,28 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
 
 // ─── Model config builder ─────────────────────────────────────────────────────
 
+/// The `versions` object of a versioned model's admin config.
+///
+/// A model keyed on more than one field also names the snapshot columns that hold its record's key
+/// (`recordColumns`), in key order, so Studio can read and filter its versions. A one-field key's
+/// config is unchanged: its snapshots are always `record_id`.
+fn versions_config(
+    model: &ModelAst,
+    options: &crate::parser::ast::VersionsAst,
+    primary_key: &[String],
+) -> Value {
+    let mut versions = json!({
+        "drafts": options.drafts,
+        "keep": options.keep,
+        "versionsTable": crate::parser::accessors::versions_table_name(model.table_name()),
+        "localizedColumns": localized_column_names(model),
+    });
+    if primary_key.len() > 1 {
+        versions["recordColumns"] = json!(crate::managed::versions_record_columns(primary_key));
+    }
+    versions
+}
+
 fn build_model_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) -> Value {
     let has_timestamps = has_composite(model, "timestamps") || model.options.timestamps;
     // From the model's `versions` declaration, not from a field literally named `publishable`.
@@ -169,14 +191,7 @@ fn build_model_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) -
         // editor has to know that drafts are withheld (or that this is an audit model, where they
         // are not), which columns are per locale, and where the versions live.
         "versions": match versioning {
-            Some(options) => json!({
-                "drafts": options.drafts,
-                "keep": options.keep,
-                "versionsTable": crate::parser::accessors::versions_table_name(
-                    model.table_name()
-                ),
-                "localizedColumns": localized_column_names(model),
-            }),
+            Some(options) => versions_config(model, options, &primary_key),
             None => Value::Null,
         },
         "softDelete": has_soft_delete,
