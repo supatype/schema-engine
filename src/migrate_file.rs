@@ -101,7 +101,7 @@ async fn render_recorded(
 ) -> Result<String> {
     // A person is waiting: a lock it cannot take at once is named, not retried (LK1).
     let (mut tx, pid) = crate::push::begin_watched_writer(pool).await?;
-    let work = async move {
+    let work = async {
         migration_history::run_bootstrap(&mut tx, &migration_history::bootstrap_version())
             .await
             .context("rehearse the bootstrap")?;
@@ -117,7 +117,6 @@ async fn render_recorded(
             .await
             .context("rehearse the migration, to record what a push would")?;
         let ledger = recorded(&mut tx, &name, migration_id).await?;
-        tx.rollback().await?;
         let recording = Recording {
             bootstrap,
             ledger,
@@ -125,7 +124,13 @@ async fn render_recorded(
         };
         Ok(migration.file_recording(&recording))
     };
-    crate::online::fail_fast(pool, pid, "migrate --record", work).await
+    let file = crate::online::fail_fast(pool, pid, "migrate --record", work).await;
+    // A rehearsal: rolled back however it went, and before this returns, so the engine's lock is
+    // given back now rather than whenever sqlx gets to a dropped transaction.
+    let rolled_back = tx.rollback().await.context("roll the rehearsal back");
+    let file = file?;
+    rolled_back?;
+    Ok(file)
 }
 
 /// What the file's rollback section runs after undoing the migration, as `supatype rollback` does

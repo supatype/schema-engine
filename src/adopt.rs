@@ -79,15 +79,15 @@ pub async fn run(
     }
     // A person is waiting: a lock it cannot take at once is named, not retried (LK1).
     let (mut tx, pid) = push::begin_watched_writer(pool).await?;
-    let work = async move {
+    let work = async {
         let (state, decision) = push::read_and_decide(&mut tx, ast, schema).await?;
         let (outcome, changes, forgotten) = choose(ast, &state, &decision, request)?;
         ledger::upsert(&mut tx, &changes).await?;
         ledger::delete(&mut tx, &forgotten).await?;
-        tx.commit().await?;
         Ok(outcome)
     };
-    crate::online::fail_fast(pool, pid, "adopt", work).await
+    let result = crate::online::fail_fast(pool, pid, "adopt", work).await;
+    push::finish_writer(tx, result).await
 }
 
 /// The rows adopting would write and those it would remove, and the outcome that says so.

@@ -2328,6 +2328,33 @@ pub(crate) async fn begin_watched_writer(
     Ok((tx, pid))
 }
 
+/// Ends a writer's transaction with `result`: committed when it is `Ok`, rolled back now when it
+/// is not.
+///
+/// A dropped transaction is rolled back too, but by sqlx in a background task some time later,
+/// and until then the engine's lock stays held: the next writer on another pooled connection was
+/// refused as [`EngineBusy::Running`] with nothing running. A refusal is an `Err` here, so it
+/// gives the lock back before it is returned.
+pub(crate) async fn finish_writer<T>(
+    tx: Transaction<'_, Postgres>,
+    result: Result<T>,
+) -> Result<T> {
+    match result {
+        Ok(out) => {
+            tx.commit()
+                .await
+                .context("commit the writer's transaction")?;
+            Ok(out)
+        }
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!("roll back the refused writer's transaction: {rollback}");
+            }
+            Err(error)
+        }
+    }
+}
+
 /// `SET LOCAL` for the writer's timeouts, so they end with its transaction: `lock_timeout` is how
 /// long each statement waits for a lock, and [`WRITER_CLIENT_CHECK`] where the server allows it.
 async fn bound_writer(tx: &mut PgConnection, lock_timeout: &str) -> Result<()> {
