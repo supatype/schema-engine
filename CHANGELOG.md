@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.14.0](https://github.com/supatype/schema-engine/compare/v0.13.0...v0.14.0) (2026-12-10)
+
+
+### Features
+
+* drafts and publishing for a model with a composite primary key ([#180](https://github.com/supatype/schema-engine/issues/180)) ([47c2200](https://github.com/supatype/schema-engine/commit/47c2200d169b6f192b0452946df5b5218350913f))
+* emit supatype.increment, adding to a number in one step ([#176](https://github.com/supatype/schema-engine/issues/176)) ([1d78efd](https://github.com/supatype/schema-engine/commit/1d78efdc3d7df6d197390e4fa18fb56a2b25db8c))
+* relations to a model with a composite primary key ([#179](https://github.com/supatype/schema-engine/issues/179)) ([40778d4](https://github.com/supatype/schema-engine/commit/40778d41345d199d8cf81cafa8dd3b59573a5975))
+* **rls:** MemberOf, a membership rule declared once on the members model ([#173](https://github.com/supatype/schema-engine/issues/173)) ([7a5cb0a](https://github.com/supatype/schema-engine/commit/7a5cb0aceeee26845e22918ccc7a1e78b36ffdec))
+* **state:** add remove_user_studio_membership so the auth login role can delete a user ([#178](https://github.com/supatype/schema-engine/issues/178)) ([6851260](https://github.com/supatype/schema-engine/commit/6851260fdaa4557c21b9b39033f09d4b063a7a5f))
+
+
+### Bug Fixes
+
+* give a model with several key fields one primary key over all of them ([#177](https://github.com/supatype/schema-engine/issues/177)) ([3290635](https://github.com/supatype/schema-engine/commit/3290635ad2e16010b5c82d38b1cf98c9d9485c2f))
+
 ## [0.13.0](https://github.com/supatype/schema-engine/compare/v0.12.0...v0.13.0) (2026-12-02)
 
 
