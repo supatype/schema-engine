@@ -16,7 +16,7 @@ use common::{exec, push};
 const SUBJECT: &str = "8517c5e3-067d-4327-9dfc-ba8f8b4bc4f7";
 const LARGE_ID: i64 = 9_007_199_254_740_993;
 
-/// The rule `Eq<claim at path, "col">`, wrapped by `shape`: `eq`, `ne` or `not`.
+/// The rule `Eq<claim at path, "col">`, wrapped by `shape`: `eq`, `neq` or `not`.
 fn rule(path: &str, shape: &str) -> Value {
     let compare = |op: &str| {
         json!({ "type": "compare", "op": op,
@@ -44,7 +44,7 @@ fn model(table: &str, field: Value, rule: Value) -> Value {
     })
 }
 
-/// One table for each column type, and the `ne`, `not` and nested-path forms over bigint.
+/// One table for each column type, and the `neq`, `not` and nested-path forms over bigint.
 fn schema() -> SchemaAst {
     let field = |kind: &str| json!({ "kind": kind, "required": true });
     let decimal = json!({ "kind": "decimal", "required": true, "precision": 10, "scale": 2 });
@@ -55,7 +55,7 @@ fn schema() -> SchemaAst {
         model("t_num", decimal, rule("shop", "eq")),
         model("t_flag", field("boolean"), rule("shop", "eq")),
         model("t_nested", field("bigInt"), rule("app_metadata.shop", "eq")),
-        model("t_ne", field("bigInt"), rule("shop", "ne")),
+        model("t_ne", field("bigInt"), rule("shop", "neq")),
         model("t_not", field("bigInt"), rule("shop", "not")),
     ];
     let doc = json!({ "astVersion": 2, "models": models });
