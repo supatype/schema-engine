@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.2](https://github.com/supatype/schema-engine/compare/v0.14.1...v0.14.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **rls:** read a claim as the column's type when a rule compares it with a typed column ([#185](https://github.com/supatype/schema-engine/issues/185)) ([751eb09](https://github.com/supatype/schema-engine/commit/751eb09ac40063d4b6ae4aa91aa1be085401b9c9))
+
 ## [0.14.1](https://github.com/supatype/schema-engine/compare/v0.14.0...v0.14.1) (2026-12-10)
 
 
