@@ -438,6 +438,23 @@ pub fn access_rule_to_expr(
     rule: &AccessRule,
     schema: &str,
 ) -> String {
+    rule_expr(ast, model, rule, schema, true)
+}
+
+/// [`access_rule_to_expr`], with `owns_columns` saying whether `model` is the table the rule's
+/// bare columns belong to. A claim is read as a column's type only when it is: against a model
+/// that merely stands in for a table with none, a column of the same name may have another type.
+fn rule_expr(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    rule: &AccessRule,
+    schema: &str,
+    owns_columns: bool,
+) -> String {
+    let side = |operand: &Operand, other: &Operand| match owns_columns {
+        true => compared_in_model(ast, model, operand, other),
+        false => compared_operand_expr(operand, other),
+    };
     match rule {
         // Constraint-only nodes. The CLI refuses them inside `access`, so reaching here means a
         // hand-written AST; rendering FALSE denies rather than silently granting.
@@ -451,18 +468,16 @@ pub fn access_rule_to_expr(
         AccessRule::Authenticated => format!("{AUTH_UID} IS NOT NULL"),
         AccessRule::Owner { field } => owner_access_expr(ast, model, field, schema),
         AccessRule::Role { roles } => role_matches(AUTH_ROLE, roles),
-        AccessRule::Any { rules } => join_rules(ast, model, rules, "OR", schema),
-        AccessRule::All { rules } => join_rules(ast, model, rules, "AND", schema),
+        AccessRule::Any { rules } => join_rules(ast, model, rules, "OR", schema, owns_columns),
+        AccessRule::All { rules } => join_rules(ast, model, rules, "AND", schema, owns_columns),
         AccessRule::Not { rule } => {
-            format!("NOT ({})", access_rule_to_expr(ast, model, rule, schema))
+            format!(
+                "NOT ({})",
+                rule_expr(ast, model, rule, schema, owns_columns)
+            )
         }
         AccessRule::Compare { left, op, right } => {
-            format!(
-                "{} {} {}",
-                compared_operand_expr(left, right),
-                op.sql(),
-                compared_operand_expr(right, left)
-            )
+            format!("{} {} {}", side(left, right), op.sql(), side(right, left))
         }
         AccessRule::NullCheck { operand, is_null } => {
             let test = if *is_null { "IS NULL" } else { "IS NOT NULL" };
@@ -597,7 +612,13 @@ pub(crate) fn rows_filter_sql(
     schema: &str,
 ) -> String {
     let inner_model = ast.models.iter().find(|m| db_table_name(m) == table);
-    let inner_expr = access_rule_to_expr(ast, inner_model.unwrap_or(model), rule, schema);
+    let inner_expr = rule_expr(
+        ast,
+        inner_model.unwrap_or(model),
+        rule,
+        schema,
+        inner_model.is_some(),
+    );
     qualify_bare_columns(&inner_expr, table)
 }
 
@@ -753,11 +774,12 @@ fn join_rules(
     rules: &[AccessRule],
     joiner: &str,
     schema: &str,
+    owns_columns: bool,
 ) -> String {
     let parts: Vec<String> = rules
         .iter()
         .map(|r| {
-            let expr = access_rule_to_expr(ast, model, r, schema);
+            let expr = rule_expr(ast, model, r, schema, owns_columns);
             if matches!(r, AccessRule::Any { .. } | AccessRule::All { .. }) {
                 format!("({expr})")
             } else {
@@ -827,6 +849,85 @@ pub(crate) fn compared_operand_expr(operand: &Operand, other: &Operand) -> Strin
         },
         _ => operand_to_expr(operand),
     }
+}
+
+/// How a claim is read to compare with a column of a given type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnReading {
+    /// smallint, integer or bigint.
+    WholeNumber,
+    /// numeric. Not a float: a numeric claim cast to double precision raises on an out of range
+    /// value such as 1e400, so a float column keeps the text reading and the push is refused.
+    Number,
+    Boolean,
+}
+
+/// [`compared_operand_expr`] for a comparison inside `model`'s rules, where a column operand has
+/// a type to read the claim as.
+///
+/// A claim reads as text, and `bigint = text`, `numeric = text` and `boolean = text` do not exist
+/// in Postgres, so a rule comparing a claim with such a column failed the push. The claim is read
+/// as the column's type instead. The column itself is left uncast, so an index on it stays usable.
+/// Every comparison this changes was refused before, so no schema that pushed gets different SQL.
+fn compared_in_model(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    operand: &Operand,
+    other: &Operand,
+) -> String {
+    let reading = match (operand, other) {
+        (Operand::Claim { .. }, Operand::Column { name }) => column_reading(ast, model, name),
+        _ => None,
+    };
+    match (operand, reading) {
+        (Operand::Claim { path }, Some(ColumnReading::WholeNumber)) => {
+            whole_number_claim_expr(path)
+        }
+        (Operand::Claim { path }, Some(ColumnReading::Number)) => {
+            typed_claim_expr(path, "number", "numeric")
+        }
+        (Operand::Claim { path }, Some(ColumnReading::Boolean)) => {
+            typed_claim_expr(path, "boolean", "boolean")
+        }
+        _ => compared_operand_expr(operand, other),
+    }
+}
+
+/// How a claim is read against `column` of `model`, or `None` where it stays text: a text or uuid
+/// column, and one the model does not have.
+fn column_reading(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<ColumnReading> {
+    use crate::parser::membership::{column_type, KeyType};
+    if let Some(key) = column_type(ast, model, column) {
+        let whole = matches!(key, KeyType::SmallInt | KeyType::Integer | KeyType::BigInt);
+        return whole.then_some(ColumnReading::WholeNumber);
+    }
+    let (_, field) = model.fields.iter().find(|(name, field)| {
+        crate::parser::accessors::column_names_for(name, field)
+            .iter()
+            .any(|declared| declared == column)
+    })?;
+    match field {
+        FieldAst::Boolean(_) => Some(ColumnReading::Boolean),
+        FieldAst::Decimal(_) => Some(ColumnReading::Number),
+        _ => None,
+    }
+}
+
+/// The claim at `path` as a bigint, or NULL unless it is a JSON number or a string holding a whole
+/// number of up to 18 digits.
+///
+/// Strings are accepted because an id past 2^53 does not survive as a JSON number in most token
+/// libraries, so it is put in the token as a string. Eighteen digits always fit a bigint, so the
+/// cast cannot fail the query. It reads as bigint for a smallint or integer column too: Postgres
+/// compares the two widths directly, where a cast to the narrower type could overflow. A word, a
+/// decimal and a boolean read as NULL, so the rule denies.
+fn whole_number_claim_expr(path: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN jsonb_typeof(c) IN ('number', 'string') \
+         AND (c #>> '{{}}') ~ '^-?[0-9]{{1,18}}$' THEN (c #>> '{{}}')::bigint END \
+         FROM {CLAIMS_SCHEMA}.jwt_claim({}) AS c)",
+        quote_literal(path)
+    )
 }
 
 /// The claim at `path` as `sql_type`, or NULL unless the token holds a JSON `json_type` there.

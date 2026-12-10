@@ -8,9 +8,10 @@
 
 use anyhow::{bail, Result};
 
-use super::accessors::{column_names_for, db_table_name};
+use super::accessors::{column_names_for, db_table_name, relation_columns};
 use super::ast::{
-    AccessRule, FieldAst, MembershipAst, MembershipSource, ModelAst, RelationCardinality, SchemaAst,
+    AccessRule, FieldAst, MembershipAst, MembershipSource, ModelAst, RelationCardinality,
+    RelationFieldAst, SchemaAst,
 };
 use crate::managed::MAX_IDENTIFIER_BYTES;
 
@@ -141,14 +142,14 @@ fn listed(all: &[Members<'_>]) -> String {
 /// the relation says otherwise. A relation to Supatype's own users is a uuid. `None` for a column
 /// the model does not have and for a type no id is made of.
 pub fn column_type(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<KeyType> {
-    match field_for_column(model, column)? {
+    let (field_name, field) = field_for_column(model, column)?;
+    match field {
         FieldAst::Relation(rel) if matches!(rel.cardinality, RelationCardinality::BelongsTo) => {
             let Some(target) = ast.models.iter().find(|m| m.name == rel.target) else {
                 return super::resolver::resolve_system_ref(&rel.target).map(|_| KeyType::Uuid);
             };
-            let key = rel.references.as_deref().unwrap_or("id");
             // One hop is enough: a key that is itself a relation is read through its own target.
-            column_type(ast, target, key)
+            column_type(ast, target, &referenced_column(field_name, rel, column))
         }
         FieldAst::Uuid(_) => Some(KeyType::Uuid),
         FieldAst::Text(_)
@@ -163,13 +164,30 @@ pub fn column_type(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<Ke
     }
 }
 
-/// The field of `model` that occupies the column called `column`.
-fn field_for_column<'a>(model: &'a ModelAst, column: &str) -> Option<&'a FieldAst> {
+/// The column of the target that the link column `column` of `rel` holds.
+///
+/// A relation to a composite key has a link column for each key column, so the column asked about
+/// is paired with its own key column ([`relation_columns`]), not with the first one. Any other
+/// relation points at the one column it references, `id` unless it says otherwise.
+fn referenced_column(field_name: &str, rel: &RelationFieldAst, column: &str) -> String {
+    if rel.is_composite() {
+        if let Some((_, key)) = relation_columns(field_name, rel)
+            .into_iter()
+            .find(|(link, _)| link == column)
+        {
+            return key;
+        }
+    }
+    rel.references.clone().unwrap_or_else(|| "id".to_string())
+}
+
+/// The field of `model` that occupies the column called `column`, with its name.
+fn field_for_column<'a>(model: &'a ModelAst, column: &str) -> Option<(&'a str, &'a FieldAst)> {
     model.fields.iter().find_map(|(name, field)| {
         column_names_for(name, field)
             .iter()
             .any(|declared| declared == column)
-            .then_some(field)
+            .then_some((name.as_str(), field))
     })
 }
 

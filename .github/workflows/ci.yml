@@ -88,6 +88,7 @@ jobs:
             --test versions_tests \
             --test composite_versions_tests \
             --test increment_tests \
+            --test claim_column_compare_tests \
             --test admin_labels_tests \
             --test admin_list_columns_tests \
             --test one_field_key_link_type_tests \
@@ -351,6 +352,7 @@ jobs:
             --test doctor_notes_tests \
             --test sequence_grant_tests \
             --test registered_claim_rule_tests \
+            --test claim_column_compare_db_tests \
             --test database_owner_tests
       # The shared functions carry composite-aware bodies only when a schema has a versioned model
       # keyed on several fields. The suites written for one-field keys run again with one beside
