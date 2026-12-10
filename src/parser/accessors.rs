@@ -426,6 +426,17 @@ pub fn primary_key_fields(model: &ModelAst) -> Vec<(String, &FieldAst)> {
         .collect()
 }
 
+/// The key field a link column to the model named `target` holds, which types that column: the
+/// target's first key field, the one the DDL types the column from. `None` when the target is not
+/// in the schema or declares no key.
+pub fn link_target_key_field<'a>(ast: &'a SchemaAst, target: &str) -> Option<&'a FieldAst> {
+    let model = ast.models.iter().find(|m| m.name == target)?;
+    primary_key_fields(model)
+        .into_iter()
+        .next()
+        .map(|(_, field)| field)
+}
+
 /// The columns of a model's key with their Postgres types, in key order.
 pub fn key_columns_with_types(model: &ModelAst) -> Vec<(String, String)> {
     primary_key_fields(model)

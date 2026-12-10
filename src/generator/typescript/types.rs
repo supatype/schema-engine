@@ -186,7 +186,11 @@ pub(crate) fn emit_fields(
                         .map(|f| !matches!(f, FieldAst::Relation(_)))
                         .unwrap_or(false);
                     if !explicitly_declared {
-                        emit_one(&fk_col, "string", !rel.required, false, mode, out, ind);
+                        // Typed as the target's key is: a `number` for a serial key, a string
+                        // for a uuid or text one. A target without a key keeps the UUID default.
+                        let ts = crate::parser::accessors::link_target_key_field(ast, &rel.target)
+                            .map_or_else(|| "string".to_string(), |key| ts_type_of(key).0);
+                        emit_one(&fk_col, &ts, !rel.required, false, mode, out, ind);
                     }
                 }
             }
