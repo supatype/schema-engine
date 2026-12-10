@@ -1,8 +1,8 @@
 //! The columns a Studio list shows, `listColumns` in `admin-config.json`.
 //!
-//! A list row has to say which record it is. The rule is the record's key first (the first key
-//! column of a composite key), then the first two fields in declaration order that read in a table
-//! cell, skipping any that do not (rich text, JSON, blocks, binary, arrays of objects, other bare
+//! A list row has to say which record it is. The rule is the record's key first (every
+//! column of a composite key), then the first fields in declaration order that read in a table
+//! cell, up to three columns in all and always at least one field, skipping any that do not (rich text, JSON, blocks, binary, arrays of objects, other bare
 //! keys such as UUIDs and relation foreign keys) and taking the next one instead. A chat message
 //! used to list only its room, so every message in the lobby read the same.
 
@@ -103,13 +103,25 @@ fn the_key_comes_first_even_when_declared_last() {
 }
 
 #[test]
-fn a_composite_key_shows_its_first_column() {
+fn a_composite_key_shows_every_key_column() {
     let key = |k: &str| json!({ "kind": k, "required": true, "primaryKey": true });
     let got = list_columns(
         json!({ "tenant": key("text"), "code": key("text"), "label": kind("text"), "rank": kind("integer"), "note": kind("text") }),
         json!({}),
     );
-    assert_eq!(got, json!(["tenant", "label", "rank"]));
+    assert_eq!(got, json!(["tenant", "code", "label"]));
+}
+
+/// Two rows that share the first key column must still read apart, and a row must still say
+/// something besides its key, so a key as wide as the list leaves room for one more field.
+#[test]
+fn a_key_as_wide_as_the_list_still_leaves_room_for_one_field() {
+    let key = |k: &str| json!({ "kind": k, "required": true, "primaryKey": true });
+    let got = list_columns(
+        json!({ "a": key("text"), "b": key("text"), "c": key("integer"), "label": kind("text"), "note": kind("text") }),
+        json!({}),
+    );
+    assert_eq!(got, json!(["a", "b", "c", "label"]));
 }
 
 #[test]
