@@ -555,9 +555,18 @@ async fn service_role_adds_to_a_row_the_policies_keep_from_others(pool: PgPool) 
 }
 per_tier!(service_role_adds_to_a_row_the_policies_keep_from_others);
 
+/// Held for the whole of a fifty-at-once burst, so one runs at a time.
+///
+/// Four tests make a burst, and the test harness runs them side by side against one server: four
+/// pools of fifty, beside every other test's own pool, asked a server allowing 100 connections for
+/// more than 200. Those past the limit were refused, the pool retried them until its acquire
+/// timeout, and a call failed with `begin: PoolTimedOut` before it ever reached the function.
+static BURST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Fifty callers add one to the same column of the same row at once, each in a transaction of its
 /// own. Every add must land, so the column ends at fifty.
 async fn fifty_at_once(pool: &PgPool, table: &str, id: &str, column: &str) {
+    let _one_burst_at_a_time = BURST.lock().await;
     let wide = PgPoolOptions::new()
         .max_connections(50)
         .connect_with(pool.connect_options().as_ref().clone())

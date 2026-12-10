@@ -241,6 +241,7 @@ jobs:
             --test slug_trigger_tests \
             --test schema_isolation_tests \
             --test studio_members_tests \
+            --test remove_user_studio_membership_tests \
             --test dollar_tag_tests \
             --test owner_rows_filter_tests \
             --test studio_identity_links_tests \
@@ -319,6 +320,7 @@ jobs:
             --test table_ledger_tests \
             --test rebaseline_tests \
             --test rebaseline_preview_tests \
+            --test writer_lock_release_tests \
             --test security_consent_tests \
             --test rollback_ledger_tests \
             --test rollback_lost_data_tests \
