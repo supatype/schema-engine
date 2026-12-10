@@ -371,16 +371,15 @@ const LIST_COLUMN_COUNT: usize = 3;
 ///
 /// The rule used to be the first text field, a publish status, short enums and `created_at`, which
 /// left a model of plain text columns with one column: every chat message in a room read the same.
-/// The key says which record a row is even when its other values repeat; a composite key shows its
-/// first column. Other keys (UUIDs, relation foreign keys) stay out of the remaining places. A
+/// The key says which record a row is even when its other values repeat; a composite key shows
+/// every one of its columns, since rows that share the first are told apart by the rest, and still
+/// leaves room for one field. Other keys (UUIDs, relation foreign keys) stay out of the remaining places. A
 /// composite field stands for the columns it adds, where it is declared, so `timestamps` last in a
 /// short model fills the list and costs a longer one nothing.
 fn derive_list_columns(model: &ModelAst) -> Vec<String> {
-    let key = crate::parser::accessors::primary_key_columns(model)
-        .into_iter()
-        .next();
-    let mut cols: Vec<String> = key.into_iter().collect();
-    let room = LIST_COLUMN_COUNT - cols.len();
+    let mut cols = crate::parser::accessors::primary_key_columns(model);
+    // A key as wide as the list still leaves one place, so a row says something besides its key.
+    let room = LIST_COLUMN_COUNT.saturating_sub(cols.len()).max(1);
     cols.extend(
         model
             .fields
