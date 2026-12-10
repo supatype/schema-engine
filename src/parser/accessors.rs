@@ -97,6 +97,12 @@ pub fn db_foreign_key(field: &FieldAst, field_name: &str) -> Option<String> {
     None
 }
 
+/// Whether a scalar field is annotated as naming a row of another table. Not a relation's link
+/// columns: those come from [`relation_columns`].
+pub fn scalar_marked_foreign_key(field: &FieldAst) -> bool {
+    crate::parser::ast::scalar_of(field).is_some_and(|f| f.annotations.db.foreign_key.is_some())
+}
+
 pub fn db_read_only(field: &FieldAst) -> bool {
     field_annotations(field).platform.read_only
 }

@@ -907,7 +907,7 @@ fn audit_model_layer(
 /// Replaced wholesale on every push, so a model that stops declaring `versions` stops being
 /// publishable. Deleting the row does not drop the snapshot table, which the differ handles as a
 /// destructive operation needing `--force`: losing history should take a deliberate act.
-fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
+pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
     let mut out = format!(
         "CREATE TABLE IF NOT EXISTS {helper}.versioned_models (\n    \
          \"table_name\" TEXT PRIMARY KEY,\n    \

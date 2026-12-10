@@ -78,6 +78,11 @@ fn anon_reaches(ast: &SchemaAst, rule: &AccessRule, reading: &[&str]) -> bool {
         AccessRule::In { source, .. } | AccessRule::Exists { source } => {
             source_reachable_by_anon(ast, source, reading)
         }
+
+        // The lookup matches the caller's own user id against the members table, and an anonymous
+        // caller has none: the same reasoning as a `Rows` filtered on `AuthUid`, so this alone
+        // never keeps a privilege for anon.
+        AccessRule::MemberOf { .. } => false,
     }
 }
 

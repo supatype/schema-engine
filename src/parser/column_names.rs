@@ -35,7 +35,7 @@ pub fn refuse_clashes(model: &ModelAst) -> Result<()> {
 }
 
 /// Every column name `model` states, as Postgres keeps it: its fields' own, its foreign keys, and
-/// those its indexes, rules, constraints and search list name.
+/// those its indexes, rules, constraints, search list and membership name.
 pub fn keep_as_postgres_does(model: &mut ModelAst) {
     model.fields = std::mem::take(&mut model.fields)
         .into_iter()
@@ -60,6 +60,11 @@ pub fn keep_as_postgres_does(model: &mut ModelAst) {
         .iter_mut()
         .for_each(clip_rule);
     clip_access(model.access_mut());
+    if let Some(membership) = model.options.membership.as_mut() {
+        clip(&mut membership.user);
+        clip(&mut membership.group);
+        membership.role.iter_mut().for_each(clip);
+    }
 }
 
 /// A field's key, which is its column's name when the field is one column of its own name.
@@ -140,6 +145,7 @@ fn clip_rule(rule: &mut AccessRule) {
             clip_source(source);
         }
         AccessRule::Exists { source } => clip_source(source),
+        AccessRule::MemberOf { column, .. } => clip(column),
         AccessRule::NullCheck { operand, .. } => clip_operand(operand),
         AccessRule::Public
         | AccessRule::Private

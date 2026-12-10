@@ -508,10 +508,11 @@ pub fn expected_model_index_name(table: &str, fields: &[String]) -> String {
     make_object_name(table, Some(&name_addition(fields)), "idx")
 }
 
-/// Name of the index an access rule's join column gets (`idx_{table}_{column}_rls`), fitted to the
-/// limit as Postgres fits its own.
-pub fn membership_index_name(table: &str, column: &str) -> String {
-    make_object_name(&format!("idx_{table}"), Some(column), "rls")
+/// Name of the index an access rule's join columns get (`idx_{table}_{columns}_rls`), fitted to the
+/// limit as Postgres fits its own. One column for a `Rows` source, the user, group and role for a
+/// members table's lookups.
+pub fn membership_index_name(table: &str, columns: &[String]) -> String {
+    make_object_name(&format!("idx_{table}"), Some(&columns.join("_")), "rls")
 }
 
 /// Name of the index that makes "the newest version of this record" a lookup rather than a scan.

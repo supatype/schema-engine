@@ -87,6 +87,7 @@ jobs:
             --test field_write_privileges_tests \
             --test versions_tests \
             --test composite_versions_tests \
+            --test increment_tests \
             --test admin_labels_tests \
             --test admin_list_columns_tests \
             --test admin_primary_key_tests \
@@ -266,10 +267,12 @@ jobs:
             --test composite_versions_runtime_tests \
             --test composite_versions_migration_tests \
             --test drafts_edit_tests \
+            --test increment_runtime_tests \
             --test versions_doctor_tests \
             --test junction_access_tests \
             --test push_hooks_marker_tests \
             --test policy_loop_tests \
+            --test member_of_tests \
             --test ownership_evidence_tests \
             --test owner_scalar_field_tests \
             --test introspection_coverage_tests \

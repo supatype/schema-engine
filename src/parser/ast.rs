@@ -759,6 +759,25 @@ pub enum AccessRule {
         column: String,
         source: MembershipSource,
     },
+    /// The caller belongs to the group this row's column names, through the membership its
+    /// members model declares (`ModelOptions::membership`).
+    ///
+    /// Its own node rather than an `In` over `Rows`: the lookup runs as a `SECURITY DEFINER`
+    /// function, so the members table's own read policy is not applied inside it, which is what
+    /// lets a members table be guarded by this same rule without Postgres refusing the query as a
+    /// policy loop. Studio also reads the node as "members of this group", not as a subquery.
+    MemberOf {
+        /// The column on this model holding the group (its `org_id`).
+        column: String,
+        /// The lowest role that passes, when the membership ranks roles. Absent means any
+        /// membership. Renamed explicitly, as `NullCheck::is_null` is: `rename_all` on an enum
+        /// renames its variants, not their fields.
+        #[serde(default, rename = "minRole", skip_serializing_if = "Option::is_none")]
+        min_role: Option<String>,
+        /// The members model's table. Optional while exactly one model declares membership.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<String>,
+    },
     /// The source set is non-empty, independent of any column.
     ///
     /// `In<>` can only ask "is this row's value in the set", which is not the same
@@ -1091,6 +1110,29 @@ pub struct ModelOptions {
     /// [`ModelOptions::label`] when this is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_plural: Option<String>,
+    /// Which columns of this model say who belongs to which group, when it is a members table.
+    /// `MemberOf` rules on any model read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<MembershipAst>,
+}
+
+/// What a members model declares: who belongs to what, and optionally in which role.
+///
+/// `role` and `roles` come together. Both are optional here because a membership with no roles is
+/// just "has a row", but the validator refuses one without the other.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipAst {
+    /// The column holding the member's user id (a uuid).
+    pub user: String,
+    /// The column holding the group the user belongs to.
+    pub group: String,
+    /// The column holding the member's role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// The roles, lowest rank first. A check for one role passes for it and every role after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<String>>,
 }
 
 /// What a model's `versions` declaration asked for.

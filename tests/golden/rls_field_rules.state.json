@@ -3022,6 +3022,33 @@
           "service_role=EXECUTE",
           "supatype_api_owner_<database>=EXECUTE"
         ]
+      },
+      {
+        "schema": "supatype",
+        "name": "increment",
+        "identityArguments": "model_table text, record_id text, deltas jsonb, \"returning\" boolean",
+        "identityTypes": "text, text, jsonb, boolean",
+        "returnType": "jsonb",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  ",
+        "comment": null,
+        "arguments": "model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false",
+        "config": [
+          "search_path=pg_catalog, public, extensions"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.increment(model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
       }
     ],
     "views": [
@@ -3109,6 +3136,61 @@
     ],
     "enumTypes": [],
     "tableGrants": [
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "anon",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "authenticated",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "service_role",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
       {
         "schema": "_supatype",
         "table": "realtime_outbox",
@@ -3615,6 +3697,13 @@
     "rlsAttributes": [
       {
         "schema": "_supatype",
+        "table": "counted_models",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "d"
+      },
+      {
+        "schema": "_supatype",
         "table": "realtime_outbox",
         "enabled": true,
         "forced": false,
@@ -3664,6 +3753,21 @@
       }
     ],
     "policies": [
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "name": "counted_models_reachable",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "anon",
+          "authenticated",
+          "service_role"
+        ],
+        "usingExpr": "has_any_column_privilege(( SELECT c.oid\n   FROM (pg_class c\n     JOIN pg_namespace n ON ((n.oid = c.relnamespace)))\n  WHERE ((n.nspname = counted_models.write_schema) AND (c.relname = counted_models.write_relation))), 'SELECT, INSERT, UPDATE'::text)",
+        "checkExpr": null,
+        "comment": null
+      },
       {
         "schema": "_supatype",
         "table": "realtime_outbox",
@@ -4113,6 +4217,103 @@
         "tables": [
           {
             "schema": "_supatype",
+            "name": "counted_models",
+            "columns": [
+              {
+                "name": "table_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 1,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "schema_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 2,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "model_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 3,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "primary_key",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 4,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "primary_key_type",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 5,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "counted_columns",
+                "dataType": "jsonb",
+                "udtName": "jsonb",
+                "nullable": false,
+                "default": "'{}'::jsonb",
+                "ordinalPosition": 6,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "drafts",
+                "dataType": "boolean",
+                "udtName": "bool",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 7,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "write_schema",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 8,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "write_relation",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 9,
+                "numericPrecision": null,
+                "numericScale": null
+              }
+            ],
+            "comment": null
+          },
+          {
+            "schema": "_supatype",
             "name": "realtime_outbox",
             "columns": [
               {
@@ -4183,6 +4384,22 @@
         ],
         "indexes": [
           {
+            "table": "counted_models",
+            "name": "counted_models_pkey",
+            "columns": [
+              "table_name"
+            ],
+            "unique": true,
+            "method": "btree",
+            "isPrimary": true,
+            "comment": null,
+            "expressions": null,
+            "predicate": null,
+            "definition": "CREATE UNIQUE INDEX counted_models_pkey ON _supatype.counted_models USING btree (table_name)",
+            "include": [],
+            "options": ""
+          },
+          {
             "table": "realtime_outbox",
             "name": "realtime_outbox_pkey",
             "columns": [
@@ -4200,6 +4417,21 @@
           }
         ],
         "constraints": [
+          {
+            "table": "counted_models",
+            "name": "counted_models_pkey",
+            "constraintType": "primaryKey",
+            "columns": [
+              "table_name"
+            ],
+            "foreignTable": null,
+            "foreignSchema": null,
+            "foreignColumns": null,
+            "checkExpression": null,
+            "onDelete": null,
+            "definition": null,
+            "comment": null
+          },
           {
             "table": "realtime_outbox",
             "name": "realtime_outbox_pkey",

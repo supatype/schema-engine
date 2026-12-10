@@ -101,6 +101,11 @@ const STATS_CALLS: [&str; 4] = [
 
 const PERMISSION_DENIED: &str = "42501";
 
+/// The one function in `supatype` that anon may call: adding to a number runs as the caller, so the
+/// table's own grants and policies decide what anon reaches through it, as they do for a direct
+/// write. It must stay `SECURITY INVOKER` for that to hold.
+const ANON_CALLABLE: &str = "supatype.increment(text,text,jsonb,boolean)";
+
 #[tokio::test]
 async fn studio_statistics_answer_only_service_role_and_members() {
     common::with_integration_pool(|pool| async move {
@@ -152,12 +157,13 @@ async fn daily_content_creates_counts_only_declared_model_tables() {
 async fn studio_functions_are_not_executable_by_public_and_pin_their_search_path() {
     common::with_integration_pool(|pool| async move {
         set_up(&pool).await;
-        let rows: Vec<(String, bool, bool, Option<String>)> = sqlx::query_as(
+        let rows: Vec<(String, bool, bool, Option<String>, bool)> = sqlx::query_as(
             "SELECT p.oid::regprocedure::text,
                     has_function_privilege('anon', p.oid, 'EXECUTE'),
                     EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                              WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'),
-                    array_to_string(p.proconfig, ',')
+                    array_to_string(p.proconfig, ','),
+                    p.prosecdef
                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
               WHERE n.nspname = 'supatype'",
         )
@@ -165,8 +171,12 @@ async fn studio_functions_are_not_executable_by_public_and_pin_their_search_path
         .await
         .expect("read the supatype functions");
         assert!(rows.len() >= 4, "the Studio functions are missing: {rows:?}");
-        for (name, anon, public, config) in rows {
-            assert!(!anon, "anon may execute {name}");
+        for (name, anon, public, config, definer) in rows {
+            if name == ANON_CALLABLE {
+                assert!(!definer, "{name} is for anon, so it must run as the caller");
+            } else {
+                assert!(!anon, "anon may execute {name}");
+            }
             assert!(!public, "PUBLIC may execute {name}");
             assert!(
                 config.as_deref().is_some_and(|c| c.contains("search_path=")),
