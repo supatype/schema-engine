@@ -309,6 +309,89 @@ pub fn revoke_studio_membership_audit_function_sql() -> String {
     format!("REVOKE ALL ON FUNCTION {SCHEMA}.audit_studio_membership_change() FROM PUBLIC")
 }
 
+/// The SQLSTATE `remove_user_studio_membership` raises when the user it was asked to remove is the
+/// project's last Studio admin. The auth server maps it to its own last-admin refusal, so the two
+/// must agree on it.
+pub const LAST_STUDIO_ADMIN_SQLSTATE: &str = "ST409";
+
+/// The auth server's login role on Supatype Cloud. NOSUPERUSER and NOINHERIT, with no rights in
+/// `_supatype`, so it can reach what the engine owns only through the functions it is granted.
+const AUTH_ADMIN_ROLE: &str = "supatype_auth_admin";
+
+/// What deleting a project user does to Studio access, as one call the auth server's login role
+/// can make.
+///
+/// The auth server hard-deletes a user in its own transaction and has to drop the user's
+/// `studio_members` row, audit it and refuse for the last admin. On Cloud it logs in as
+/// `supatype_auth_admin`, which has no `USAGE` on `_supatype`, so it cannot even look the tables up.
+/// This function does the three steps as its owner: nothing when `studio_members` is absent (a
+/// project not yet pushed); the last-admin rule exactly as the members API's guard applies it,
+/// locking every admin row it counts so two deletions of the last two admins cannot both pass,
+/// refused with [`LAST_STUDIO_ADMIN_SQLSTATE`]; the delete; then one `user_deleted` audit row per
+/// removed role, when `studio_audit` exists. `p_actor_id` is NULL when no signed-in actor made the
+/// change. SECURITY DEFINER with a pinned `search_path`, as the audit trigger function is.
+pub fn create_remove_user_studio_membership_function_sql() -> String {
+    format!(
+        r#"CREATE OR REPLACE FUNCTION {SCHEMA}.remove_user_studio_membership(p_user_id uuid, p_actor_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, {SCHEMA}
+AS $fn$
+DECLARE
+    target_is_admin boolean;
+    admin_count     bigint;
+    removed         record;
+    has_audit       boolean;
+BEGIN
+    IF to_regclass('{SCHEMA}.studio_members') IS NULL THEN
+        RETURN;
+    END IF;
+    has_audit := to_regclass('{SCHEMA}.studio_audit') IS NOT NULL;
+
+    SELECT COALESCE(bool_or(user_id = p_user_id OR platform_user_id = p_user_id), false),
+           count(*)
+      INTO target_is_admin, admin_count
+      FROM (SELECT user_id, platform_user_id
+              FROM {SCHEMA}.studio_members
+             WHERE role = 'admin'
+             ORDER BY id
+               FOR UPDATE) AS admins;
+    IF target_is_admin AND admin_count <= 1 THEN
+        RAISE EXCEPTION 'this is the last Studio admin; promote someone else to admin first'
+            USING ERRCODE = '{LAST_STUDIO_ADMIN_SQLSTATE}';
+    END IF;
+
+    FOR removed IN
+        DELETE FROM {SCHEMA}.studio_members WHERE user_id = p_user_id RETURNING role
+    LOOP
+        IF has_audit THEN
+            INSERT INTO {SCHEMA}.studio_audit (actor_id, target_id, action, role)
+            VALUES (p_actor_id, p_user_id, 'user_deleted', nullif(btrim(removed.role), ''));
+        END IF;
+    END LOOP;
+END
+$fn$"#
+    )
+}
+
+/// Takes [`create_remove_user_studio_membership_function_sql`]'s function away from `PUBLIC` and
+/// gives it, with `USAGE` on `_supatype` to find it, to the auth server's login role alone. Only
+/// when that role exists, so a self-hosted or dev database, where the auth server logs in with a
+/// privileged role, still pushes.
+pub fn grant_remove_user_studio_membership_function_sql() -> String {
+    format!(
+        r#"REVOKE ALL ON FUNCTION {SCHEMA}.remove_user_studio_membership(uuid, uuid) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{AUTH_ADMIN_ROLE}') THEN
+        GRANT USAGE ON SCHEMA {SCHEMA} TO {AUTH_ADMIN_ROLE};
+        GRANT EXECUTE ON FUNCTION {SCHEMA}.remove_user_studio_membership(uuid, uuid) TO {AUTH_ADMIN_ROLE};
+    END IF;
+END $$"#
+    )
+}
+
 /// Attaches [`create_studio_membership_audit_function_sql`] to `studio_members`. Dropped and
 /// created rather than created if missing, so a changed definition replaces the old one.
 pub fn create_studio_membership_audit_trigger_sql() -> String {
@@ -1338,7 +1421,7 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
     bootstrap_internal_state(pool).await?;
     // A person is waiting: a lock it cannot take at once is named, not retried (LK1).
     let (mut tx, pid) = crate::push::begin_watched_writer(pool).await?;
-    let work = async move {
+    let work = async {
         // The history is one project's; rolling it back from another would undo that project's
         // migration and record this schema as the database's.
         assert_project_schema_on(&mut tx, schema).await?;
@@ -1357,10 +1440,10 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
         restore_studio_metadata(&mut tx, prior.as_ref()).await?;
         let new_state = crate::introspector::introspect_connection(&mut tx, schema).await?;
         save_schema_state(&mut *tx, &new_state).await?;
-        tx.commit().await?;
         Ok((rolled_back(&latest.name, prior, &left), index_drops))
     };
-    let (result, index_drops) = crate::online::fail_fast(pool, pid, "rollback", work).await?;
+    let outcome = crate::online::fail_fast(pool, pid, "rollback", work).await;
+    let (result, index_drops) = crate::push::finish_writer(tx, outcome).await?;
     crate::online::drop_concurrently(pool, &index_drops).await?;
     Ok(result)
 }
@@ -1760,6 +1843,14 @@ fn bootstrap_statements() -> Vec<(&'static str, String)> {
         (
             "studio_members audit trigger",
             create_studio_membership_audit_trigger_sql(),
+        ),
+        (
+            "remove_user_studio_membership function",
+            create_remove_user_studio_membership_function_sql(),
+        ),
+        (
+            "remove_user_studio_membership privileges",
+            grant_remove_user_studio_membership_function_sql(),
         ),
         (
             "studio_identity_links table",
