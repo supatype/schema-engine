@@ -1462,6 +1462,9 @@ fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<P
             error,
         }));
     }
+    if let Some(refusal) = stranded_refusal(plan) {
+        return Ok(Some(refusal));
+    }
     assert_renames_still_planned(plan)?;
     if let Some(refusal) = drift_refusal(plan, opts.overwrite_drift) {
         return Ok(Some(refusal));
@@ -1480,6 +1483,29 @@ fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<P
         objects,
         error,
     }))
+}
+
+/// A foreign key Supatype did not create, over a column this push drops: it cannot be put back
+/// after the key it depends on is replaced, so the push stops before it changes anything.
+fn stranded_refusal(plan: &Plan<'_>) -> Option<PreApplyRefusal> {
+    let stranded = ledger::stranded::stranded_foreign_keys(
+        &plan.reconcile,
+        &plan.inputs.fingerprints,
+        &plan.diff.operations,
+    );
+    if stranded.is_empty() {
+        return None;
+    }
+    let error = anyhow::anyhow!(
+        "{} foreign key(s) not created by Supatype reference a column this push drops: {}. Drop them, or point them at the new key, and push again.",
+        stranded.len(),
+        stranded.join(", ")
+    );
+    Some(PreApplyRefusal {
+        reason: RefusalReason::Conflicts,
+        objects: stranded,
+        error,
+    })
 }
 
 /// Plan 3.5: access changed outside Supatype is put back only with consent (`overwrite_drift`).

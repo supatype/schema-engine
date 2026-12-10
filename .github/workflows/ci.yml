@@ -90,6 +90,7 @@ jobs:
             --test admin_labels_tests \
             --test admin_list_columns_tests \
             --test admin_primary_key_tests \
+            --test admin_composite_relation_tests \
             --test admin_default_sort_tests \
             --test admin_geopoint_widget_tests \
             --test generated_types_contract_tests \
@@ -104,10 +105,13 @@ jobs:
             --test seed_ir_tests \
             --test seed_validate_tests \
             --test seed_plan_tests \
+            --test seed_composite_relation_tests \
             --test conformance_tests \
             --test identity_generated_tests \
             --test table_name_collision_tests \
-            --test sql_quote_lint
+            --test sql_quote_lint \
+            --test relation_columns_tests \
+            --test relation_columns_lint
 
   sdk-exec:
     name: SDK Exec Tests (${{ matrix.os }})
@@ -298,6 +302,8 @@ jobs:
             --test trigger_ledger_tests \
             --test key_guard_tests \
             --test composite_key_tests \
+            --test composite_relation_tests \
+            --test composite_relation_migration_tests \
             --test index_ledger_tests \
             --test versions_ledger_tests \
             --test view_ledger_tests \

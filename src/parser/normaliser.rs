@@ -6,7 +6,13 @@ use super::resolver::to_snake_case;
 use indexmap::IndexMap;
 
 /// Apply naming conventions and fill in defaults.
-pub fn normalise(mut ast: SchemaAst) -> SchemaAst {
+pub fn normalise(ast: SchemaAst) -> SchemaAst {
+    keep_names_and_defaults(give_every_model_a_key(ast))
+}
+
+/// Give every model its table name and, when it declares no key, an `id` key. Relation columns are
+/// resolved from the keys this leaves, so it comes before them.
+pub fn give_every_model_a_key(mut ast: SchemaAst) -> SchemaAst {
     for model in &mut ast.models {
         let model_name = model.name.clone();
         let table_name = db_table_name_mut(model);
@@ -54,6 +60,13 @@ pub fn normalise(mut ast: SchemaAst) -> SchemaAst {
                 }),
             );
         }
+    }
+    ast
+}
+
+/// Fit every column name to Postgres's limit and give a create-rule owner its caller default.
+pub fn keep_names_and_defaults(mut ast: SchemaAst) -> SchemaAst {
+    for model in &mut ast.models {
         super::column_names::keep_as_postgres_does(model);
         default_owner_to_caller(model);
     }

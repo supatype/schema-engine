@@ -195,9 +195,9 @@ pub fn diff(
         if !db_table_names.contains(jt.name.as_str()) && !renamed_from.contains_key(&jt.name) {
             ops.push(Operation::CreateJunctionTable {
                 table: jt.name.clone(),
-                fk_a: jt.fk_a.clone(),
+                fk_a: accessors::junction_side_columns(jt, accessors::JunctionSide::A),
                 table_a: jt.model_a.clone(),
-                fk_b: jt.fk_b.clone(),
+                fk_b: accessors::junction_side_columns(jt, accessors::JunctionSide::B),
                 table_b: jt.model_b.clone(),
                 risk: Risk::Safe,
             });
@@ -303,6 +303,15 @@ pub(crate) fn versions_record_id(model: &crate::parser::ast::ModelAst) -> (Strin
         .find(|(_, field)| column_diff::field_is_primary_key(field))
         .map(|(name, field)| (name.clone(), column_diff::field_pg_type(field)))
         .unwrap_or_else(|| ("id".to_string(), "UUID".to_string()))
+}
+
+/// The columns a junction side references: every key column of the model when the side has one
+/// junction column per key field, else the model's first key field, as it always has.
+pub(crate) fn junction_parent_key(parent: &ModelAst, junction_columns: usize) -> Vec<String> {
+    if junction_columns > 1 {
+        return accessors::primary_key_columns(parent);
+    }
+    vec![versions_record_id(parent).0]
 }
 
 fn previous_model<'a>(

@@ -296,62 +296,7 @@ pub fn column_type_matches_introspected(field: &FieldAst, db_col: &DbColumn) -> 
     column_type_matches(field, db_col)
 }
 
-/// Postgres type used for columns / FK references (SERIAL → INTEGER, etc.).
-pub(crate) fn field_pg_type(field: &FieldAst) -> String {
-    if is_localized(field) {
-        return "JSONB".into();
-    }
-    match field {
-        FieldAst::Text(f) if !f.pg_type.is_empty() => f.pg_type.to_uppercase(),
-        FieldAst::Text(_)
-        | FieldAst::Color(_)
-        | FieldAst::Email(_)
-        | FieldAst::Url(_)
-        | FieldAst::Slug(_)
-        | FieldAst::Enum(_) => "TEXT".into(),
-        // Matches `migration.rs`, which renders this column as XML. See `expected_udt` above.
-        FieldAst::Xml(_) => "XML".into(),
-        // A button is stored as `json` is (`migration.rs` renders both as JSONB). It was missing
-        // here and fell to TEXT, which a seed cast its value to once it took column types from
-        // this function.
-        FieldAst::RichText(_)
-        | FieldAst::Json(_)
-        | FieldAst::Button(_)
-        | FieldAst::Image(_)
-        | FieldAst::File(_)
-        | FieldAst::Blocks(_) => "JSONB".into(),
-        FieldAst::Bytes(_) => "BYTEA".into(),
-        FieldAst::Integer(_) | FieldAst::Serial(_) => "INTEGER".into(),
-        FieldAst::SmallInt(_) => "SMALLINT".into(),
-        FieldAst::BigInt(_) | FieldAst::BigSerial(_) => "BIGINT".into(),
-        FieldAst::Float(_) => "DOUBLE PRECISION".into(),
-        FieldAst::Boolean(_) => "BOOLEAN".into(),
-        FieldAst::Uuid(_) => "UUID".into(),
-        FieldAst::Datetime(_) => "TIMESTAMPTZ".into(),
-        FieldAst::Date(_) => "DATE".into(),
-        FieldAst::Timestamp(_) => "TIMESTAMP".into(),
-        FieldAst::Ip(_) => "INET".into(),
-        FieldAst::Cidr(_) => "CIDR".into(),
-        FieldAst::Macaddr(_) => "MACADDR".into(),
-        FieldAst::Interval(_) => "INTERVAL".into(),
-        FieldAst::TsQuery(_) => "TSQUERY".into(),
-        FieldAst::TsVector(_) => "TSVECTOR".into(),
-        FieldAst::Decimal(d) => match (d.precision, d.scale) {
-            (Some(p), Some(s)) => format!("NUMERIC({p}, {s})"),
-            (Some(p), None) => format!("NUMERIC({p})"),
-            _ => "NUMERIC".into(),
-        },
-        FieldAst::Money(_) => "NUMERIC(19,4)".into(),
-        FieldAst::Array(a) => format!("{}[]", a.element_type.to_uppercase()),
-        FieldAst::Geo(g) => {
-            let srid = g.srid.unwrap_or(4326);
-            format!("GEOGRAPHY({}, {})", g.geo_type.to_uppercase(), srid)
-        }
-        FieldAst::Vector(v) => format!("vector({})", v.dimensions),
-        FieldAst::Custom(c) => c.pg_type.to_uppercase(),
-        _ => "TEXT".into(),
-    }
-}
+pub(crate) use crate::parser::accessors::field_pg_type;
 
 /// What has to come back when `table.column` is dropped and added again: everything `pg_depend`
 /// says depends on it (indexes, constraints, triggers, policies, views), other tables' and other

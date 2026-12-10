@@ -1,7 +1,7 @@
-use crate::parser::accessors::field_annotations;
+use crate::parser::accessors::{field_annotations, junction_side_columns, JunctionSide};
 use crate::parser::ast::{
-    scalar_of, DefaultValueAst, FieldAst, ModelAst, RelationCardinality, RelationFieldAst,
-    ScalarFieldAst, SchemaAst,
+    scalar_of, DefaultValueAst, FieldAst, JunctionTableAst, ModelAst, RelationCardinality,
+    RelationFieldAst, ScalarFieldAst, SchemaAst,
 };
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -500,7 +500,10 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                     "target": target_table,
                     "cardinality": cardinality,
                 });
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+                let composite = rel.is_composite();
+                if composite {
+                    options["keyColumns"] = key_columns(rel);
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                     options["foreignKey"] = json!(fk_col);
                 }
                 // For manyToMany, include junction table metadata for the relation widget.
@@ -509,21 +512,22 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                         (jt.model_a == model.name && jt.model_b == rel.target)
                             || (jt.model_b == model.name && jt.model_a == rel.target)
                     }) {
-                        let (local_key, foreign_key) = if jt.model_a == model.name {
-                            (jt.fk_a.as_str(), jt.fk_b.as_str())
+                        let (local, foreign) = if jt.model_a == model.name {
+                            (JunctionSide::A, JunctionSide::B)
                         } else {
-                            (jt.fk_b.as_str(), jt.fk_a.as_str())
+                            (JunctionSide::B, JunctionSide::A)
                         };
                         options["junctionTable"] = json!(jt.name);
-                        options["localKey"] = json!(local_key);
-                        options["foreignKey"] = json!(foreign_key);
+                        side_options(&mut options, jt, local, "localKey", "localKeys");
+                        side_options(&mut options, jt, foreign, "foreignKey", "foreignKeys");
                     }
                 }
-                let column_name = if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
-                    fk_col.as_str()
-                } else {
-                    name
-                };
+                let column_name =
+                    if matches!(rel.cardinality, RelationCardinality::BelongsTo) && !composite {
+                        fk_col.as_str()
+                    } else {
+                        name
+                    };
                 let mut entry = json!({
                     "name": column_name,
                     "label": to_label(name),
@@ -687,6 +691,40 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
 
 /// Resolve a relation's target to the PostgREST table name (public schema).
 /// System refs like "supatype:user" resolve to their canonical table names.
+/// The link columns of a composite relation, each with the target key field it holds and whether
+/// the model declares it itself.
+fn key_columns(rel: &RelationFieldAst) -> Value {
+    let columns: Vec<Value> = rel
+        .foreign_keys
+        .iter()
+        .zip(&rel.referenced_columns)
+        .map(|(column, references)| {
+            json!({
+                "column": column,
+                "references": references,
+                "shared": rel.shared_columns.contains(column),
+            })
+        })
+        .collect();
+    Value::Array(columns)
+}
+
+/// One side of a junction: a single column under `single`, or a composite side's columns, in key
+/// order, under `plural`.
+fn side_options(
+    options: &mut Value,
+    junction: &JunctionTableAst,
+    side: JunctionSide,
+    single: &str,
+    plural: &str,
+) {
+    let columns = junction_side_columns(junction, side);
+    match columns.as_slice() {
+        [column] => options[single] = json!(column),
+        _ => options[plural] = json!(columns),
+    }
+}
+
 fn resolve_relation_target(rel: &RelationFieldAst, ast: &SchemaAst) -> String {
     if let Some((_sys_schema, sys_table)) = crate::parser::resolver::resolve_system_ref(&rel.target)
     {

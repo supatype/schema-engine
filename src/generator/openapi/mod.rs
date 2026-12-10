@@ -1,5 +1,5 @@
 use crate::generator::sdk::{array_element, ArrayElement};
-use crate::parser::ast::{FieldAst, RelationCardinality, SchemaAst};
+use crate::parser::ast::{FieldAst, RelationCardinality, RelationFieldAst, SchemaAst};
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -22,7 +22,7 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
         let schema_name = &model.name;
 
         // ─── Component schema ─────────────────────────────────────────────────
-        let schema = build_model_schema(model);
+        let schema = build_model_schema(ast, model);
         schemas.insert(schema_name.clone(), schema);
 
         // ─── List + create path ───────────────────────────────────────────────
@@ -164,7 +164,7 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
 
 // ─── Schema builder ───────────────────────────────────────────────────────────
 
-fn build_model_schema(model: &crate::parser::ast::ModelAst) -> Value {
+fn build_model_schema(ast: &SchemaAst, model: &crate::parser::ast::ModelAst) -> Value {
     let mut properties: serde_json::Map<String, Value> = serde_json::Map::new();
     let mut required_fields: Vec<String> = Vec::new();
 
@@ -216,7 +216,13 @@ fn build_model_schema(model: &crate::parser::ast::ModelAst) -> Value {
                 // `<name>_id` that was never created, and a client generated from it sent a column
                 // PostgREST rejects.
                 // BelongsTo only: HasOne, HasMany and ManyToMany hold no column on this table.
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.is_composite() {
+                    // One column per key field. A column the model declares itself is described
+                    // by its own field, so only the ones this relation owns are added.
+                    for column in crate::parser::accessors::column_names_for(name, field) {
+                        properties.insert(column.clone(), link_column_schema(ast, rel, &column));
+                    }
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                     let fk_default = format!("{name}_id");
                     let fk_col = rel.foreign_key.as_deref().unwrap_or(&fk_default);
                     properties.insert(
@@ -257,6 +263,31 @@ fn build_model_schema(model: &crate::parser::ast::ModelAst) -> Value {
         schema["required"] = json!(required_fields);
     }
 
+    schema
+}
+
+/// A link column of a relation to a composite key, typed like the key field it holds and nullable
+/// when the relation is optional.
+fn link_column_schema(ast: &SchemaAst, rel: &RelationFieldAst, column: &str) -> Value {
+    let key_field = ast
+        .models
+        .iter()
+        .find(|m| m.name == rel.target)
+        .and_then(|target| {
+            let at = rel.foreign_keys.iter().position(|c| c == column)?;
+            crate::parser::accessors::primary_key_fields(target)
+                .into_iter()
+                .nth(at)
+                .map(|(_, field)| field.clone())
+        });
+    let mut schema = key_field.map_or_else(|| json!({ "type": "string" }), |f| field_to_schema(&f));
+    if let Some(map) = schema.as_object_mut() {
+        map.remove("nullable");
+        if !rel.required {
+            map.insert("nullable".into(), json!(true));
+        }
+        map.insert("description".into(), json!(format!("FK -> {}", rel.target)));
+    }
     schema
 }
 

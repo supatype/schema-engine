@@ -13,6 +13,9 @@
 //! per side referencing that side's primary key.
 
 use super::types::{emit_one, ts_type_of, Mode};
+use crate::parser::accessors::{
+    junction_side_columns, primary_key_columns, primary_key_fields, JunctionSide as Side,
+};
 use crate::parser::ast::{
     FieldAst, JunctionTableAst, ModelAst, RelationCardinality, RelationFieldAst, SchemaAst,
 };
@@ -20,10 +23,12 @@ use crate::parser::resolver::to_snake_case;
 
 /// One foreign key, described on the table that holds it.
 pub(crate) struct Relationship {
-    column: String,
+    /// The columns holding the key, in the target's key order: one, or one per key field.
+    columns: Vec<String>,
     one_to_one: bool,
     referenced_table: String,
-    referenced_column: String,
+    /// The target's columns the key points at, in the same order.
+    referenced_columns: Vec<String>,
 }
 
 /// The table a relation's target (a model name) lives in.
@@ -51,11 +56,19 @@ pub(crate) fn of_model(ast: &SchemaAst, model: &ModelAst) -> Vec<Relationship> {
             FieldAst::Relation(rel)
                 if matches!(rel.cardinality, RelationCardinality::BelongsTo) =>
             {
+                let (columns, referenced_columns) = if rel.is_composite() {
+                    (rel.foreign_keys.clone(), rel.referenced_columns.clone())
+                } else {
+                    (
+                        vec![foreign_key_column(name, rel)],
+                        vec![rel.references.clone().unwrap_or_else(|| "id".into())],
+                    )
+                };
                 Some(Relationship {
-                    column: foreign_key_column(name, rel),
+                    columns,
                     one_to_one: rel.unique_fk,
                     referenced_table: table_of(ast, &rel.target),
-                    referenced_column: rel.references.clone().unwrap_or_else(|| "id".into()),
+                    referenced_columns,
                 })
             }
             _ => None,
@@ -63,8 +76,45 @@ pub(crate) fn of_model(ast: &SchemaAst, model: &ModelAst) -> Vec<Relationship> {
         .collect()
 }
 
-/// The primary key column of the model named `name`, and the TypeScript type of a key to it.
-fn primary_key_of(ast: &SchemaAst, name: &str) -> (String, String) {
+/// The link columns of a relation to a composite key that `rel` creates, each with the TypeScript
+/// type of the key field it holds. A column another field of the model declares is left to that
+/// field, which emits it.
+pub(crate) fn owned_link_columns(ast: &SchemaAst, rel: &RelationFieldAst) -> Vec<(String, String)> {
+    let types = key_types_of(ast, &rel.target);
+    rel.foreign_keys
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| !rel.shared_columns.contains(column))
+        .map(|(index, column)| {
+            let ts = types.get(index).cloned().unwrap_or_else(|| "string".into());
+            (column.clone(), ts)
+        })
+        .collect()
+}
+
+/// The TypeScript type of each key field of the model named `name`, in key order.
+fn key_types_of(ast: &SchemaAst, name: &str) -> Vec<String> {
+    ast.models
+        .iter()
+        .find(|m| m.name == name)
+        .map(|model| {
+            primary_key_fields(model)
+                .iter()
+                .map(|(_, field)| ts_type_of(field).0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One end of a junction: its columns with their TypeScript types, and what they reference.
+struct JunctionSide {
+    columns: Vec<(String, String)>,
+    referenced_table: String,
+    referenced_columns: Vec<String>,
+}
+
+/// The first key field of the model named `name`, and the TypeScript type of a key to it.
+fn first_key_of(ast: &SchemaAst, name: &str) -> (String, String) {
     ast.models
         .iter()
         .find(|m| m.name == name)
@@ -77,15 +127,36 @@ fn primary_key_of(ast: &SchemaAst, name: &str) -> (String, String) {
         .unwrap_or_else(|| ("id".into(), "string".into()))
 }
 
-/// A junction's two key columns, as `(column, ts type, referenced table, referenced column)`.
-fn junction_sides(ast: &SchemaAst, j: &JunctionTableAst) -> [(String, String, String, String); 2] {
-    [(&j.fk_a, &j.model_a), (&j.fk_b, &j.model_b)].map(|(column, model)| {
-        let (pk_column, pk_ts) = primary_key_of(ast, model);
-        (column.clone(), pk_ts, table_of(ast, model), pk_column)
+/// A junction's two ends. A one-field side is its one `fk_*` column referencing the model's key; a
+/// composite side is a column per key field.
+fn junction_sides(ast: &SchemaAst, j: &JunctionTableAst) -> [JunctionSide; 2] {
+    [(Side::A, &j.model_a), (Side::B, &j.model_b)].map(|(side, model)| {
+        let columns = junction_side_columns(j, side);
+        let referenced_table = table_of(ast, model);
+        if columns.len() > 1 {
+            let types = key_types_of(ast, model);
+            let referenced = ast
+                .models
+                .iter()
+                .find(|m| &m.name == model)
+                .map(primary_key_columns)
+                .unwrap_or_default();
+            return JunctionSide {
+                columns: columns.into_iter().zip(types).collect(),
+                referenced_table,
+                referenced_columns: referenced,
+            };
+        }
+        let (pk_column, pk_ts) = first_key_of(ast, model);
+        JunctionSide {
+            columns: columns.into_iter().map(|c| (c, pk_ts.clone())).collect(),
+            referenced_table,
+            referenced_columns: vec![pk_column],
+        }
     })
 }
 
-/// One junction table's entry: its two keys as Row, Insert and Update, and the keys' targets.
+/// One junction table's entry: its keys as Row, Insert and Update, and the keys' targets.
 pub(crate) fn emit_junction(ast: &SchemaAst, j: &JunctionTableAst, out: &mut String, ind: &str) {
     let sides = junction_sides(ast, j);
     out.push_str(&format!("{ind}{}: {{\n", quote_key(&j.name)));
@@ -97,21 +168,19 @@ pub(crate) fn emit_junction(ast: &SchemaAst, j: &JunctionTableAst, out: &mut Str
         ("Update", Mode::Update),
     ] {
         out.push_str(&format!("{body}{label}: {{\n"));
-        for (column, ts, _, _) in &sides {
+        for (column, ts) in sides.iter().flat_map(|side| &side.columns) {
             emit_one(column, ts, false, false, mode, out, &fields);
         }
         out.push_str(&format!("{body}}}\n"));
     }
     let relationships: Vec<Relationship> = sides
         .into_iter()
-        .map(
-            |(column, _, referenced_table, referenced_column)| Relationship {
-                column,
-                one_to_one: false,
-                referenced_table,
-                referenced_column,
-            },
-        )
+        .map(|side| Relationship {
+            columns: side.columns.into_iter().map(|(column, _)| column).collect(),
+            one_to_one: false,
+            referenced_table: side.referenced_table,
+            referenced_columns: side.referenced_columns,
+        })
         .collect();
     emit(&relationships, out, &body);
     out.push_str(&format!("{ind}}}\n"));
@@ -126,7 +195,7 @@ pub(crate) fn emit(relationships: &[Relationship], out: &mut String, ind: &str) 
     out.push_str(&format!("{ind}Relationships: [\n"));
     for r in relationships {
         out.push_str(&format!("{ind}  {{\n"));
-        out.push_str(&format!("{ind}    columns: [{}]\n", quote(&r.column)));
+        out.push_str(&format!("{ind}    columns: [{}]\n", quote_all(&r.columns)));
         out.push_str(&format!("{ind}    isOneToOne: {}\n", r.one_to_one));
         out.push_str(&format!(
             "{ind}    referencedRelation: {}\n",
@@ -134,11 +203,20 @@ pub(crate) fn emit(relationships: &[Relationship], out: &mut String, ind: &str) 
         ));
         out.push_str(&format!(
             "{ind}    referencedColumns: [{}]\n",
-            quote(&r.referenced_column)
+            quote_all(&r.referenced_columns)
         ));
         out.push_str(&format!("{ind}  }},\n"));
     }
     out.push_str(&format!("{ind}]\n"));
+}
+
+/// Each of `values` quoted, joined as the elements of a tuple.
+fn quote_all(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|v| quote(v))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn quote(value: &str) -> String {

@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::parser::accessors::{junction_side_columns, JunctionSide};
 use crate::parser::ast::{AccessRule, FieldAst, IndexAst, JunctionTableAst, ModelAst, SchemaAst};
 use crate::rule_names::{rule_constraint_name, rule_descriptor};
 use crate::sql_quote::{quote_ident, quote_literal, quote_qualified};
@@ -323,21 +324,56 @@ impl Choosers {
         column: Option<&str>,
         label: &str,
     ) -> String {
+        self.key_covering(table, group, column, column, label)
+    }
+
+    /// A unique constraint over `columns`, named from them joined as Postgres joins them.
+    fn unique(&mut self, table: &str, columns: &[String]) -> String {
+        let addition = name_addition(columns);
+        let covered = columns.join(",");
+        self.key_covering(table, "key", Some(&addition), Some(&covered), "key")
+    }
+
+    /// [`Choosers::key`] where the name is built from `name2` and the ledger's record is matched on
+    /// `columns`, which differ when the key covers more than one column.
+    fn key_covering(
+        &mut self,
+        table: &str,
+        group: &'static str,
+        name2: Option<&str>,
+        columns: Option<&str>,
+        label: &str,
+    ) -> String {
         let seq = Seq {
             name1: table,
-            name2: column,
+            name2,
             label,
         };
         self.recorded
-            .take(table, group, column, seq)
+            .take(table, group, columns, seq)
             .unwrap_or_else(|| {
                 choose_free(
                     &mut [&mut self.relations, &mut self.constraints],
                     table,
-                    column,
+                    name2,
                     label,
                 )
             })
+    }
+
+    /// A foreign key over `columns`, named from them joined as Postgres joins them
+    /// (`ChooseForeignKeyConstraintNameAddition`), and matched to the ledger's record by them.
+    fn foreign_key(&mut self, table: &str, columns: &[String]) -> String {
+        let addition = name_addition(columns);
+        let seq = Seq {
+            name1: table,
+            name2: Some(&addition),
+            label: "fkey",
+        };
+        let covered = columns.join(",");
+        self.recorded
+            .take(table, "fkey", Some(&covered), seq)
+            .unwrap_or_else(|| self.constraints.choose(table, Some(&addition), "fkey"))
     }
 
     /// An index's name.
@@ -403,6 +439,39 @@ pub fn primary_key_name(table: &str) -> String {
 /// Postgres's own default name for a single-column foreign key, before any collision is resolved.
 pub fn foreign_key_name(table: &str, column: &str) -> String {
     make_object_name(table, Some(column), "fkey")
+}
+
+/// Postgres's own default name for a foreign key over `columns` (`ChooseForeignKeyConstraintNameAddition`):
+/// the columns joined with underscores. One column is [`foreign_key_name`].
+pub fn foreign_key_name_over<S: AsRef<str>>(table: &str, columns: &[S]) -> String {
+    match columns {
+        [only] => foreign_key_name(table, only.as_ref()),
+        _ => make_object_name(table, Some(&name_addition(columns)), "fkey"),
+    }
+}
+
+/// `columns` as a ledger record and a desired structure spell them: joined by `,`, in key order.
+pub fn join_columns<S: AsRef<str>>(columns: &[S]) -> String {
+    columns
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// What a foreign key that sets only some of its columns to NULL on delete is said to do, in the
+/// desired set and in what the catalog read reports (`confdelsetcols`): `SET NULL (a, b)`.
+pub fn set_null_columns_spelling(columns: &[String]) -> String {
+    format!("SET NULL ({})", columns.join(", "))
+}
+
+/// Postgres's own default name for a unique constraint over `columns`. One column is
+/// [`expected_unique_constraint_name`].
+pub fn unique_name_over<S: AsRef<str>>(table: &str, columns: &[S]) -> String {
+    match columns {
+        [only] => expected_unique_constraint_name(table, only.as_ref()),
+        _ => make_object_name(table, Some(&name_addition(columns)), "key"),
+    }
 }
 
 /// Postgres's own default name for the check a field type carries (an `Email` regex, a `URL`
@@ -613,31 +682,47 @@ fn claim_stated_names(models: &[&ModelAst], junctions: &[&JunctionTableAst], ch:
     }
 }
 
-/// The columns a model's unique constraints cover, in order of their fields' names: a unique
-/// field's columns, and a one-to-one relation's foreign key column.
-pub(crate) fn unique_columns(model: &ModelAst) -> Vec<String> {
-    use crate::parser::accessors::{
-        column_names_for, db_foreign_key, db_unique, default_foreign_key_column,
-    };
+/// The columns each of a model's unique constraints covers, in order of their fields' names: one
+/// column for a unique field, and every link column of a one-to-one relation (several when its
+/// target is keyed by several fields).
+pub(crate) fn unique_column_sets(model: &ModelAst) -> Vec<Vec<String>> {
+    use crate::parser::accessors::{column_names_for, db_unique, relation_columns};
     use crate::parser::ast::RelationCardinality;
     let mut out = Vec::new();
     for (field_name, field) in sorted_fields(model) {
-        let unique_fk = matches!(
-            field,
+        match field {
             FieldAst::Relation(rel)
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk
-        );
-        if unique_fk {
-            out.push(
-                db_foreign_key(field, field_name)
-                    .unwrap_or_else(|| default_foreign_key_column(field_name)),
-            );
-        } else if db_unique(field) && !matches!(field, FieldAst::Relation(_)) {
-            out.extend(column_names_for(field_name, field));
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk =>
+            {
+                let link = relation_columns(field_name, rel);
+                out.push(link.into_iter().map(|(column, _)| column).collect());
+            }
+            FieldAst::Relation(_) => {}
+            _ if db_unique(field) => {
+                out.extend(
+                    column_names_for(field_name, field)
+                        .into_iter()
+                        .filter(|column| !column.is_empty())
+                        .map(|column| vec![column]),
+                );
+            }
+            _ => {}
         }
     }
-    out.retain(|c| !c.is_empty());
     out
+}
+
+/// The columns of the unique constraints that cover one column each, in the order
+/// [`unique_column_sets`] gives them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unique_columns(model: &ModelAst) -> Vec<String> {
+    unique_column_sets(model)
+        .into_iter()
+        .filter_map(|set| match set.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 impl ObjectNames {
@@ -674,9 +759,10 @@ impl ObjectNames {
             names.model_constraints(model, &mut ch);
         }
         for junction in &junctions {
-            for column in [&junction.fk_a, &junction.fk_b] {
-                names.pick(&junction.name, "fkey", column, || {
-                    ch.constraint(&junction.name, "fkey", Some(column), "fkey")
+            for side in [JunctionSide::A, JunctionSide::B] {
+                let columns = junction_side_columns(junction, side);
+                names.pick(&junction.name, "fkey", &columns.join(","), || {
+                    ch.foreign_key(&junction.name, &columns)
                 });
             }
         }
@@ -708,9 +794,9 @@ impl ObjectNames {
         if model.fields.values().any(engine::field_is_primary_key) {
             self.pick(table, "pkey", "", || ch.key(table, "pkey", None, "pkey"));
         }
-        for column in unique_columns(model) {
-            self.pick(table, "key", &column, || {
-                ch.key(table, "key", Some(&column), "key")
+        for columns in unique_column_sets(model) {
+            self.pick(table, "key", &columns.join(","), || {
+                ch.unique(table, &columns)
             });
         }
         for index in sorted_indexes(model.indexes().iter()) {
@@ -741,25 +827,23 @@ impl ObjectNames {
 
     /// A model's foreign keys, type checks, declared bounds and model rules.
     fn model_constraints(&mut self, model: &ModelAst, ch: &mut Choosers) {
-        use crate::parser::accessors::{
-            auth_user_link, column_names_for, db_foreign_key, default_foreign_key_column,
-        };
+        use crate::parser::accessors::{auth_user_link, column_names_for, relation_columns};
         use crate::parser::ast::RelationCardinality;
         let table = model.table_name();
         for (field_name, field) in sorted_fields(model) {
-            let column = match field {
+            let columns: Vec<String> = match field {
                 FieldAst::Relation(rel)
                     if matches!(rel.cardinality, RelationCardinality::BelongsTo) =>
                 {
-                    db_foreign_key(field, field_name)
-                        .unwrap_or_else(|| default_foreign_key_column(field_name))
+                    let link = relation_columns(field_name, rel);
+                    link.into_iter().map(|(column, _)| column).collect()
                 }
                 // A `SupatypeAuthUserId` linked to `auth.users`, named as a relation's key is.
-                _ if auth_user_link(field).is_some() => field_name.to_string(),
+                _ if auth_user_link(field).is_some() => vec![field_name.to_string()],
                 _ => continue,
             };
-            self.pick(table, "fkey", &column, || {
-                ch.constraint(table, "fkey", Some(&column), "fkey")
+            self.pick(table, "fkey", &columns.join(","), || {
+                ch.foreign_key(table, &columns)
             });
         }
         for (field_name, field) in sorted_fields(model) {
@@ -1165,8 +1249,14 @@ impl ObjectNames {
 
     /// A single-column unique constraint.
     pub fn unique(&self, table: &str, column: &str) -> String {
-        self.get(table, "key", column)
-            .unwrap_or_else(|| expected_unique_constraint_name(table, column))
+        self.unique_over(table, &[column])
+    }
+
+    /// The unique constraint over `columns`.
+    pub fn unique_over<S: AsRef<str>>(&self, table: &str, columns: &[S]) -> String {
+        let covered = join_columns(columns);
+        self.get(table, "key", &covered)
+            .unwrap_or_else(|| unique_name_over(table, columns))
     }
 
     /// A model index, declared or implicit: its stated name as Postgres stores it, or the chosen one.
@@ -1194,8 +1284,14 @@ impl ObjectNames {
 
     /// A single-column foreign key.
     pub fn foreign_key(&self, table: &str, column: &str) -> String {
-        self.get(table, "fkey", column)
-            .unwrap_or_else(|| foreign_key_name(table, column))
+        self.foreign_key_over(table, &[column])
+    }
+
+    /// The foreign key over `columns`, in the order the key lists them.
+    pub fn foreign_key_over<S: AsRef<str>>(&self, table: &str, columns: &[S]) -> String {
+        let covered = join_columns(columns);
+        self.get(table, "fkey", &covered)
+            .unwrap_or_else(|| foreign_key_name_over(table, columns))
     }
 
     /// The check a field type carries.

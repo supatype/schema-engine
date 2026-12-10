@@ -105,7 +105,7 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
                 RelationCardinality::HasMany => "hasMany",
                 RelationCardinality::ManyToMany => "manyToMany",
             };
-            json!({
+            let mut entry = json!({
                 "name": name,
                 "kind": "relation",
                 "cardinality": cardinality,
@@ -116,7 +116,12 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
                 "onDelete": rel.on_delete,
                 "onUpdate": rel.on_update,
                 "uniqueFk": rel.unique_fk,
-            })
+            });
+            if rel.is_composite() {
+                entry["foreignKeys"] = json!(rel.foreign_keys);
+                entry["referencedColumns"] = json!(rel.referenced_columns);
+            }
+            entry
         }
         FieldAst::Enum(e) => json!({
             "name": name,

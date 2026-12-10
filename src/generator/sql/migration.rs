@@ -1,3 +1,4 @@
+use super::composite_links;
 use crate::differ::column_diff::field_pg_type;
 use crate::differ::{ColumnDependencySnapshot, DiffOutput, Operation, Risk};
 use crate::generator::sql::column_conversion::{
@@ -1219,8 +1220,8 @@ fn render_operation_reconciled(
             schema,
             table,
             [
-                (fk_a, junction_ref_for_model(ast, table_a)),
-                (fk_b, junction_ref_for_model(ast, table_b)),
+                (fk_a, junction_ref_for_model(ast, table_a, fk_a.len())),
+                (fk_b, junction_ref_for_model(ast, table_b, fk_b.len())),
             ],
         )),
         Operation::CreateVersionsTable {
@@ -1257,9 +1258,14 @@ fn add_column_sql(
     // the FK constraint is a separate AddForeignKey operation.
     if let FieldAst::Relation(rel) = field {
         if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
-            let uniq = unique_clause(names, table, column, rel.unique_fk);
+            // Over several columns, the one-to-one's unique is its own constraint, not a column's.
+            let uniq = unique_clause(names, table, column, rel.unique_fk && !rel.is_composite());
             let req = if rel.required { " NOT NULL" } else { "" };
-            let pg_type = fk_pg_type_for_model(ast, &rel.target);
+            let pg_type = if rel.is_composite() {
+                composite_links::link_column_type(ast, rel, column)
+            } else {
+                fk_pg_type_for_model(ast, &rel.target)
+            };
             return Ok(format!(
                 "ALTER TABLE {target} ADD COLUMN {} {pg_type}{uniq}{req};",
                 quote_ident(column)
@@ -1273,7 +1279,9 @@ fn add_column_sql(
             "ALTER TABLE {target} ADD COLUMN IF NOT EXISTS {definition};"
         ));
     }
-    let col_def = field_to_column_def(names, table, column, field)?;
+    // The table's key is made by the primary key reconcile, which drops the old one first: a column
+    // added with its own `PRIMARY KEY` is a second key while the old one is still there.
+    let col_def = field_to_column_def_without_key(names, table, column, field)?;
     if let Some(backfill) = add_column_backfill_default(field) {
         return Ok(format!(
             "ALTER TABLE {target} ADD COLUMN {col_def} DEFAULT {backfill};\n\
@@ -1322,29 +1330,67 @@ fn create_junction_table_sql(
     names: &ObjectNames,
     schema: &str,
     table: &str,
-    sides: [(&String, (String, String, String)); 2],
+    sides: [(&Vec<String>, JunctionRef); 2],
 ) -> String {
     // Ours by its ledger row, like any table Supatype creates (Phase 4.11), so a removed
     // many-to-many takes its junction with it.
-    let keys = [sides[0].0, sides[1].0];
-    let columns = sides.map(|(fk, (ref_table, pk, pg_type))| {
-        format!(
-            "{} {pg_type} NOT NULL CONSTRAINT {} REFERENCES {} ({}) ON DELETE CASCADE,\n    ",
-            quote_ident(fk),
-            quote_ident(&names.foreign_key(table, fk)),
-            quote_qualified(schema, &ref_table),
-            quote_ident(&pk)
-        )
-    });
-    format!(
-        "CREATE TABLE IF NOT EXISTS {} (\n    {}{}CONSTRAINT {} PRIMARY KEY ({}, {})\n);",
-        quote_qualified(schema, table),
-        columns[0],
-        columns[1],
+    let keys: Vec<&String> = sides
+        .iter()
+        .flat_map(|(columns, _)| columns.iter())
+        .collect();
+    let mut parts: Vec<String> = sides
+        .iter()
+        .flat_map(|(columns, target)| junction_side_sql(names, schema, table, columns, target))
+        .collect();
+    let primary_key: Vec<String> = keys.iter().map(|key| quote_ident(key)).collect();
+    parts.push(format!(
+        "CONSTRAINT {} PRIMARY KEY ({})",
         quote_ident(&names.primary_key(table)),
-        quote_ident(keys[0]),
-        quote_ident(keys[1])
+        primary_key.join(", ")
+    ));
+    format!(
+        "CREATE TABLE IF NOT EXISTS {} (\n    {}\n);",
+        quote_qualified(schema, table),
+        parts.join(",\n    ")
     )
+}
+
+/// The model a junction side references: its table, key columns and their types.
+struct JunctionRef {
+    table: String,
+    key: Vec<String>,
+    types: Vec<String>,
+}
+
+/// The definitions one side of a junction adds: its columns and the foreign key to its model. A
+/// one-column side declares the key inline; a side over several columns writes it once, over all.
+fn junction_side_sql(
+    names: &ObjectNames,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+    target: &JunctionRef,
+) -> Vec<String> {
+    let constraint = quote_ident(&names.foreign_key_over(table, columns));
+    let reference = quote_qualified(schema, &target.table);
+    if let ([column], [key], [pg_type]) = (columns, &target.key[..], &target.types[..]) {
+        return vec![format!(
+            "{} {pg_type} NOT NULL CONSTRAINT {constraint} REFERENCES {reference} ({}) ON DELETE CASCADE",
+            quote_ident(column),
+            quote_ident(key)
+        )];
+    }
+    let mut parts: Vec<String> = columns
+        .iter()
+        .zip(&target.types)
+        .map(|(column, pg_type)| format!("{} {pg_type} NOT NULL", quote_ident(column)))
+        .collect();
+    parts.push(format!(
+        "CONSTRAINT {constraint} FOREIGN KEY ({}) REFERENCES {reference} ({}) ON DELETE CASCADE",
+        quote_ident_list(columns),
+        quote_ident_list(&target.key)
+    ));
+    parts
 }
 
 // ─── CREATE TABLE ────────────────────────────────────────────────────────────
@@ -1389,11 +1435,18 @@ impl SharedKey {
         }
     }
 
-    /// A column's definition without the key it would have claimed for itself.
-    fn column(&self, definition: String) -> String {
-        match &self.shared {
-            Some((inline, _)) => definition.replacen(inline.as_str(), "", 1),
-            None => definition,
+    /// A column's definition, without the key it would have claimed for itself when the key is
+    /// shared.
+    fn column(
+        &self,
+        names: &ObjectNames,
+        table: &str,
+        name: &str,
+        field: &FieldAst,
+    ) -> Result<String> {
+        match self.shared {
+            Some(_) => field_to_column_def_without_key(names, table, name, field),
+            None => field_to_column_def(names, table, name, field),
         }
     }
 
@@ -1418,7 +1471,9 @@ fn create_table_sql(
     for (field_name, field) in &model.fields {
         match field {
             FieldAst::Relation(rel) => {
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.is_composite() {
+                    col_defs.extend(composite_links::column_definitions(ast, rel));
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                     let fk_col = rel
                         .foreign_key
                         .clone()
@@ -1459,8 +1514,8 @@ fn create_table_sql(
                 col_defs.push("    \"deleted_at\" TIMESTAMPTZ".into());
             }
             other => {
-                let definition = field_to_column_def(names, table, field_name, other)?;
-                col_defs.push(format!("    {}", shared_key.column(definition)));
+                let definition = shared_key.column(names, table, field_name, other)?;
+                col_defs.push(format!("    {definition}"));
             }
         }
     }
@@ -1469,6 +1524,13 @@ fn create_table_sql(
         col_defs.push(format!("    {} {definition}", quote_ident(column)));
     }
     col_defs.extend(shared_key.constraint());
+    for field in model.fields.values() {
+        if let FieldAst::Relation(rel) = field {
+            if rel.is_composite() {
+                col_defs.extend(composite_links::unique_constraint(names, table, rel));
+            }
+        }
+    }
 
     let target = quote_qualified(schema, table);
     let mut statements = vec![format!(
@@ -1525,9 +1587,32 @@ pub(super) fn field_to_column_def(
     name: &str,
     field: &FieldAst,
 ) -> Result<String> {
+    column_def(names, table, name, field, true)
+}
+
+/// [`field_to_column_def`] without the `PRIMARY KEY` a key column would carry: for a column that
+/// is part of a key written as a table constraint, or added while the old key is still there.
+fn field_to_column_def_without_key(
+    names: &ObjectNames,
+    table: &str,
+    name: &str,
+    field: &FieldAst,
+) -> Result<String> {
+    column_def(names, table, name, field, false)
+}
+
+/// The definition of one column; `inline_key` says whether a key column carries its own
+/// `PRIMARY KEY`.
+fn column_def(
+    names: &ObjectNames,
+    table: &str,
+    name: &str,
+    field: &FieldAst,
+    inline_key: bool,
+) -> Result<String> {
     let qname = quote_ident(name);
     match field {
-        FieldAst::Uuid(f) => Ok(scalar_col(names, table, name, "UUID", f, false)),
+        FieldAst::Uuid(f) => Ok(scalar_col(names, table, name, inline_key, "UUID", f, false)),
         FieldAst::Text(f) | FieldAst::RichText(f) | FieldAst::Bytes(f) | FieldAst::Color(f) => {
             let pg = if matches!(field, FieldAst::RichText(_)) {
                 "JSONB"
@@ -1537,10 +1622,10 @@ pub(super) fn field_to_column_def(
                 "TEXT"
             };
             let rich_text = matches!(field, FieldAst::RichText(_));
-            Ok(scalar_col(names, table, name, pg, f, rich_text))
+            Ok(scalar_col(names, table, name, inline_key, pg, f, rich_text))
         }
         FieldAst::Email(f) => {
-            let mut def = scalar_col(names, table, name, "TEXT", f, false);
+            let mut def = scalar_col(names, table, name, inline_key, "TEXT", f, false);
             def.push_str(&format!(
                 " CONSTRAINT {} CHECK ({})",
                 quote_ident(&names.type_check(table, name)),
@@ -1548,29 +1633,69 @@ pub(super) fn field_to_column_def(
             ));
             Ok(def)
         }
-        FieldAst::Integer(f) => Ok(scalar_col(names, table, name, "INTEGER", f, false)),
-        FieldAst::Float(f) => Ok(scalar_col(names, table, name, "DOUBLE PRECISION", f, false)),
-        FieldAst::Boolean(f) => Ok(scalar_col(names, table, name, "BOOLEAN", f, false)),
-        FieldAst::Datetime(f) => Ok(scalar_col(names, table, name, "TIMESTAMPTZ", f, false)),
-        FieldAst::BigInt(f) => Ok(scalar_col(names, table, name, "BIGINT", f, false)),
-        FieldAst::SmallInt(f) => Ok(scalar_col(names, table, name, "SMALLINT", f, false)),
-        FieldAst::Date(f) => Ok(scalar_col(names, table, name, "DATE", f, false)),
-        FieldAst::Timestamp(f) => Ok(scalar_col(names, table, name, "TIMESTAMP", f, false)),
+        FieldAst::Integer(f) => Ok(scalar_col(
+            names, table, name, inline_key, "INTEGER", f, false,
+        )),
+        FieldAst::Float(f) => Ok(scalar_col(
+            names,
+            table,
+            name,
+            inline_key,
+            "DOUBLE PRECISION",
+            f,
+            false,
+        )),
+        FieldAst::Boolean(f) => Ok(scalar_col(
+            names, table, name, inline_key, "BOOLEAN", f, false,
+        )),
+        FieldAst::Datetime(f) => Ok(scalar_col(
+            names,
+            table,
+            name,
+            inline_key,
+            "TIMESTAMPTZ",
+            f,
+            false,
+        )),
+        FieldAst::BigInt(f) => Ok(scalar_col(
+            names, table, name, inline_key, "BIGINT", f, false,
+        )),
+        FieldAst::SmallInt(f) => Ok(scalar_col(
+            names, table, name, inline_key, "SMALLINT", f, false,
+        )),
+        FieldAst::Date(f) => Ok(scalar_col(names, table, name, inline_key, "DATE", f, false)),
+        FieldAst::Timestamp(f) => Ok(scalar_col(
+            names,
+            table,
+            name,
+            inline_key,
+            "TIMESTAMP",
+            f,
+            false,
+        )),
         FieldAst::Serial(f) => {
             // SERIAL is self-declaring: NOT NULL + sequence default are implicit.
             // primary_key / unique flags still apply.
-            let pk = primary_key_clause(names, table, f.primary_key);
+            let pk = primary_key_clause(names, table, f.primary_key && inline_key);
             let uniq = unique_clause(names, table, name, f.unique && !f.primary_key);
             Ok(format!("{qname} SERIAL{pk}{uniq}"))
         }
         FieldAst::BigSerial(f) => {
-            let pk = primary_key_clause(names, table, f.primary_key);
+            let pk = primary_key_clause(names, table, f.primary_key && inline_key);
             let uniq = unique_clause(names, table, name, f.unique && !f.primary_key);
             Ok(format!("{qname} BIGSERIAL{pk}{uniq}"))
         }
-        FieldAst::Money(f) => Ok(scalar_col(names, table, name, "NUMERIC(19,4)", f, false)),
+        FieldAst::Money(f) => Ok(scalar_col(
+            names,
+            table,
+            name,
+            inline_key,
+            "NUMERIC(19,4)",
+            f,
+            false,
+        )),
         FieldAst::Url(f) => {
-            let mut def = scalar_col(names, table, name, "TEXT", f, false);
+            let mut def = scalar_col(names, table, name, inline_key, "TEXT", f, false);
             def.push_str(&format!(
                 " CONSTRAINT {} CHECK ({})",
                 quote_ident(&names.type_check(table, name)),
@@ -1578,18 +1703,24 @@ pub(super) fn field_to_column_def(
             ));
             Ok(def)
         }
-        FieldAst::Ip(f) => Ok(scalar_col(names, table, name, "INET", f, false)),
-        FieldAst::Cidr(f) => Ok(scalar_col(names, table, name, "CIDR", f, false)),
-        FieldAst::Macaddr(f) => Ok(scalar_col(names, table, name, "MACADDR", f, false)),
-        FieldAst::Interval(f) => Ok(scalar_col(names, table, name, "INTERVAL", f, false)),
-        FieldAst::TsQuery(f) => Ok(scalar_col(names, table, name, "TSQUERY", f, false)),
+        FieldAst::Ip(f) => Ok(scalar_col(names, table, name, inline_key, "INET", f, false)),
+        FieldAst::Cidr(f) => Ok(scalar_col(names, table, name, inline_key, "CIDR", f, false)),
+        FieldAst::Macaddr(f) => Ok(scalar_col(
+            names, table, name, inline_key, "MACADDR", f, false,
+        )),
+        FieldAst::Interval(f) => Ok(scalar_col(
+            names, table, name, inline_key, "INTERVAL", f, false,
+        )),
+        FieldAst::TsQuery(f) => Ok(scalar_col(
+            names, table, name, inline_key, "TSQUERY", f, false,
+        )),
         FieldAst::TsVector(f) => {
             // tsvector is typically NOT NULL; index is GIN.
             let req = if f.required { " NOT NULL" } else { "" };
             let generation = generation_clause(f);
             Ok(format!("{qname} TSVECTOR{generation}{req}"))
         }
-        FieldAst::Xml(f) => Ok(scalar_col(names, table, name, "XML", f, false)),
+        FieldAst::Xml(f) => Ok(scalar_col(names, table, name, inline_key, "XML", f, false)),
         FieldAst::Array(f) => {
             let req = if f.required { " NOT NULL" } else { "" };
             let uniq = unique_clause(names, table, name, f.unique);
@@ -1639,6 +1770,7 @@ pub(super) fn field_to_column_def(
             names,
             table,
             name,
+            inline_key,
             "JSONB",
             &ScalarFieldAst {
                 pg_type: "JSONB".into(),
@@ -1652,6 +1784,7 @@ pub(super) fn field_to_column_def(
             names,
             table,
             name,
+            inline_key,
             "JSONB",
             &ScalarFieldAst {
                 pg_type: "JSONB".into(),
@@ -1900,13 +2033,14 @@ fn scalar_col(
     names: &ObjectNames,
     table: &str,
     name: &str,
+    inline_key: bool,
     pg_type: &str,
     f: &ScalarFieldAst,
     rich_text: bool,
 ) -> String {
     // Localized fields are stored as JSONB regardless of their base type.
     let effective_type = if f.localized { "JSONB" } else { pg_type };
-    let pk = primary_key_clause(names, table, f.primary_key);
+    let pk = primary_key_clause(names, table, f.primary_key && inline_key);
     let req = if f.required && !f.primary_key {
         " NOT NULL"
     } else {
@@ -2356,7 +2490,7 @@ fn generated_column_sql(
 }
 
 /// `"a", "b"`: each name quoted, comma-separated, for a column list.
-pub(super) fn quote_ident_list(names: &[String]) -> String {
+pub(crate) fn quote_ident_list(names: &[String]) -> String {
     names
         .iter()
         .map(|n| quote_ident(n))
@@ -2416,7 +2550,7 @@ fn add_unique_constraint_sql(
 /// A relation's `ON UPDATE` when it declares no `onUpdate`. Every key was made `ON UPDATE CASCADE`
 /// before the option was read, so a project that never set it keeps exactly the keys it has: no
 /// diff on its next push, and the same behaviour when a referenced key changes.
-const DEFAULT_ON_UPDATE: &str = "cascade";
+pub(super) const DEFAULT_ON_UPDATE: &str = "cascade";
 
 /// A relation's `onDelete` or `onUpdate`, as the SQL action it names. Case, spaces, `_` and `-`
 /// are ignored (`set null`, `setNull`, `SET_NULL`); anything unrecognised is `RESTRICT`.
@@ -2440,6 +2574,15 @@ fn add_fk_sql(
     schema: &str,
     ref_schema: &str,
 ) -> Result<String> {
+    if rel.is_composite() {
+        return Ok(composite_links::add_foreign_key_sql(
+            names,
+            table,
+            rel,
+            ref_table,
+            (schema, ref_schema),
+        ));
+    }
     // Derive FK column from field name when not explicitly set: "author" → "author_id".
     let derived;
     let fk_col = match rel.foreign_key.as_deref() {
@@ -2515,16 +2658,35 @@ fn fk_pg_type_for_model(ast: &SchemaAst, model_name: &str) -> String {
     }
 }
 
-/// `(table_name, pk_column, fk_pg_type)` for junction REFERENCES clauses.
-fn junction_ref_for_model(ast: &SchemaAst, model_name: &str) -> (String, String, String) {
+/// The table, key columns and key types a junction side references. A side with `columns` junction
+/// columns (more than one) references every key field of its model; any other, its first.
+fn junction_ref_for_model(ast: &SchemaAst, model_name: &str, columns: usize) -> JunctionRef {
     let Some(model) = ast.models.iter().find(|m| m.name == model_name) else {
-        return (to_snake_case(model_name), "id".into(), "UUID".into());
+        return JunctionRef {
+            table: to_snake_case(model_name),
+            key: vec!["id".into()],
+            types: vec!["UUID".into()],
+        };
     };
+    if columns > 1 {
+        let (key, types) = crate::parser::accessors::key_columns_with_types(model)
+            .into_iter()
+            .unzip();
+        return JunctionRef {
+            table: model.table_name().to_string(),
+            key,
+            types,
+        };
+    }
     let (pk_col, pk_type) = match model_primary_key(ast, model_name) {
         Some((col, field)) => (col.to_string(), field_pg_type(field)),
         None => ("id".into(), "UUID".into()),
     };
-    (model.table_name().to_string(), pk_col, pk_type)
+    JunctionRef {
+        table: model.table_name().to_string(),
+        key: vec![pk_col],
+        types: vec![pk_type],
+    }
 }
 
 fn model_primary_key<'a>(ast: &'a SchemaAst, model_name: &str) -> Option<(&'a str, &'a FieldAst)> {
@@ -2612,9 +2774,9 @@ mod tests {
         let jt = &ast.junction_tables[0];
         let op = Operation::CreateJunctionTable {
             table: jt.name.clone(),
-            fk_a: jt.fk_a.clone(),
+            fk_a: vec![jt.fk_a.clone()],
             table_a: jt.model_a.clone(),
-            fk_b: jt.fk_b.clone(),
+            fk_b: vec![jt.fk_b.clone()],
             table_b: jt.model_b.clone(),
             risk: Risk::Safe,
         };

@@ -19,6 +19,7 @@ pub mod compare;
 pub mod drift;
 pub mod probe;
 pub mod reconcile;
+pub mod stranded;
 pub mod undo;
 pub mod unrecorded;
 

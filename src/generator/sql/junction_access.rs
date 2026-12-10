@@ -21,9 +21,11 @@
 //! row-dependent rule decides and says so in a push warning.
 
 use crate::differ::rls_diff::{expected_policies, intersect_access};
-use crate::differ::table_diff::versions_record_id;
+use crate::differ::table_diff::junction_parent_key;
 use crate::generator::sql::rls;
-use crate::parser::accessors::{db_table_name, platform_access};
+use crate::parser::accessors::{
+    db_table_name, junction_side_columns, platform_access, JunctionSide,
+};
 use crate::parser::ast::{
     AccessAst, AccessRule, JunctionTableAst, MembershipSource, ModelAst, SchemaAst,
 };
@@ -35,10 +37,10 @@ const READ: &str = "select";
 const WRITES: [&str; 3] = ["insert", "update", "delete"];
 
 /// One end of a link: the model, and the junction column naming its row.
-#[derive(Clone, Copy)]
 pub(crate) struct End<'a> {
     pub model: &'a ModelAst,
-    pub fk: &'a str,
+    /// The junction columns naming its row: one, or one per field of a composite key.
+    pub fks: Vec<String>,
     /// Whether this model's update right writes the link (it declares the relation).
     pub owns: bool,
 }
@@ -77,12 +79,12 @@ pub(crate) fn junction_access<'a>(
     JunctionAccess::Linked([
         End {
             model: a,
-            fk: &junction.fk_a,
+            fks: junction_side_columns(junction, JunctionSide::A),
             owns: owns(a),
         },
         End {
             model: b,
-            fk: &junction.fk_b,
+            fks: junction_side_columns(junction, JunctionSide::B),
             owns: owns(b),
         },
     ])
@@ -179,7 +181,7 @@ fn linked_expr(
 ) -> String {
     let read = ends
         .iter()
-        .map(|end| end_expr(schema, ast, junction, *end, None))
+        .map(|end| end_expr(schema, ast, junction, end, None))
         .collect::<Vec<_>>()
         .join("\n    AND ");
     if !write {
@@ -190,7 +192,7 @@ fn linked_expr(
         .filter(|end| end.owns)
         .filter_map(|end| {
             let rule = platform_access(end.model).update.as_ref()?;
-            Some(end_expr(schema, ast, junction, *end, Some(rule)))
+            Some(end_expr(schema, ast, junction, end, Some(rule)))
         })
         .collect::<Vec<_>>()
         .join("\n      OR ");
@@ -204,18 +206,28 @@ fn end_expr(
     schema: &str,
     ast: &SchemaAst,
     junction: &str,
-    end: End<'_>,
+    end: &End<'_>,
     rule: Option<&AccessRule>,
 ) -> String {
     let table = db_table_name(end.model);
-    let (key, _) = versions_record_id(end.model);
+    let key = junction_parent_key(end.model, end.fks.len());
+    let joined: Vec<String> = key
+        .iter()
+        .zip(&end.fks)
+        .map(|(column, fk)| {
+            format!(
+                "{}.{} = {}.{}",
+                quote_ident(table),
+                quote_ident(column),
+                quote_ident(junction),
+                quote_ident(fk)
+            )
+        })
+        .collect();
     let mut expr = format!(
-        "EXISTS (SELECT 1 FROM {} WHERE {}.{} = {}.{}",
+        "EXISTS (SELECT 1 FROM {} WHERE {}",
         quote_qualified(schema, table),
-        quote_ident(table),
-        quote_ident(&key),
-        quote_ident(junction),
-        quote_ident(end.fk),
+        joined.join(" AND "),
     );
     if let Some(rule) = rule {
         let admitted = rls::access_rule_to_expr(ast, end.model, rule, schema);

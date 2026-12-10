@@ -15,7 +15,7 @@ use super::{Condition, DataMap, Operation, SeedIr, Value, IR_VERSION};
 use crate::generator::seed_model::{describe, RelationKind, SeedRelation, SeedSchema};
 use crate::managed::clip_identifier;
 use crate::parser::accessors::{column_names_for, db_foreign_key};
-use crate::parser::ast::{AccessRule, FieldAst, ModelAst, Operand, SchemaAst};
+use crate::parser::ast::{AccessRule, FieldAst, ModelAst, Operand, RelationFieldAst, SchemaAst};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// How deep a group may nest.
@@ -100,6 +100,10 @@ struct ModelIndex {
     relation_targets: HashMap<String, String>,
     /// Columns a time operand may be written to.
     time_columns: HashSet<String>,
+    /// How many fields make up the primary key. With more than one, no field is unique alone.
+    key_fields: usize,
+    /// Each relation to a composite key, and the link columns a `connect` on it fills.
+    composite_links: HashMap<String, Vec<String>>,
 }
 
 /// Read a field's serialised shape.
@@ -152,9 +156,18 @@ impl ModelIndex {
             has_default: HashSet::new(),
             relation_targets: HashMap::new(),
             time_columns: HashSet::new(),
+            key_fields: crate::parser::accessors::primary_key_columns(model).len(),
+            composite_links: HashMap::new(),
         };
         for (name, field) in &model.fields {
             index.add_field(name, field);
+        }
+        if index.key_fields > 1 {
+            index.unique_composites.push(
+                crate::parser::accessors::primary_key_columns(model)
+                    .into_iter()
+                    .collect(),
+            );
         }
         for declared in &model.annotations.db.indexes {
             if !declared.unique {
@@ -182,11 +195,16 @@ impl ModelIndex {
         if let FieldAst::Relation(relation) = field {
             // A relation is satisfied by `connect` or by writing its FK column, so it is
             // never counted as a missing required field in its own right.
-            self.add_relation(name, field, &relation.target, relation.unique_fk);
+            if relation.is_composite() {
+                self.add_composite_relation(name, relation);
+            } else {
+                self.add_relation(name, field, &relation.target, relation.unique_fk);
+            }
             return;
         }
         let json = field_json(field);
-        if json_flag_either(&json, "unique") || json_flag_either(&json, "primaryKey") {
+        let alone = json_flag_either(&json, "primaryKey") && self.key_fields <= 1;
+        if json_flag_either(&json, "unique") || alone {
             self.unique_columns.insert(name.to_string());
         }
         let has_default = json.get("default").is_some_and(|d| !d.is_null());
@@ -200,6 +218,23 @@ impl ModelIndex {
         if TIME_KINDS.contains(&json_text(&json, "kind").as_str()) {
             self.time_columns.insert(name.to_string());
         }
+    }
+
+    /// A relation to a composite key, writable by its own name and by each of its link columns.
+    fn add_composite_relation(&mut self, name: &str, relation: &RelationFieldAst) {
+        self.composite_links
+            .insert(name.to_string(), relation.foreign_keys.clone());
+        for column in &relation.foreign_keys {
+            self.writable.insert(column.clone());
+            self.relation_targets
+                .insert(column.clone(), relation.target.clone());
+        }
+        if relation.unique_fk {
+            self.unique_composites
+                .push(relation.foreign_keys.iter().cloned().collect());
+        }
+        self.relation_targets
+            .insert(name.to_string(), relation.target.clone());
     }
 
     /// A relation, writable by its own name and by its foreign-key column.
@@ -514,7 +549,14 @@ fn validate_data(
         validate_value(value, Some((key, model_index)), index, scope, &at)?;
     }
 
-    let supplied: HashSet<&String> = data.keys().collect();
+    let mut supplied: HashSet<&String> = data.keys().collect();
+    // A `connect` on a relation to a composite key fills each of its link columns, whether
+    // the relation owns them or the model declares them itself.
+    for (field, columns) in &model_index.composite_links {
+        if data.contains_key(field) {
+            supplied.extend(columns);
+        }
+    }
     let missing: Vec<&str> = model_index
         .required_without_default
         .iter()
@@ -617,6 +659,7 @@ fn validate_value(
             if columns.is_empty() {
                 return Err(err(path, "`connect` names no columns."));
             }
+            check_composite_connect(index, &model_index.name, name, &columns, path)?;
             if !target_index.is_conflict_target(&columns) {
                 return Err(err(
                     path,
@@ -626,7 +669,9 @@ fn validate_value(
                     ),
                 ));
             }
-            check_connectable(index, &model_index.name, name, columns.len(), path)?;
+            if !is_composite_relation(index, &model_index.name, name) {
+                check_connectable(index, &model_index.name, name, columns.len(), path)?;
+            }
             for (key, inner) in connect {
                 validate_value(inner, None, index, scope, &format!("{path}.{key}"))?;
             }
@@ -720,6 +765,41 @@ fn check_bindable(value: &Value, path: &str) -> Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+fn is_composite_relation(index: &SchemaIndex, model: &str, field: &str) -> bool {
+    index
+        .relation(model, field)
+        .is_some_and(|relation| !relation.foreign_keys.is_empty())
+}
+
+/// A `connect` on a relation to a composite key names every key field of the target, since a
+/// part of a key points at no one row. Any other relation is checked by [`check_connectable`].
+fn check_composite_connect(
+    index: &SchemaIndex,
+    model: &str,
+    field: &str,
+    named: &BTreeSet<String>,
+    path: &str,
+) -> Result<()> {
+    let Some(relation) = index.relation(model, field) else {
+        return Ok(());
+    };
+    if relation.kind != RelationKind::BelongsTo || relation.foreign_keys.is_empty() {
+        return Ok(());
+    }
+    let key: BTreeSet<String> = relation.referenced_columns.iter().cloned().collect();
+    if *named == key {
+        return Ok(());
+    }
+    Err(err(
+        path,
+        format!(
+            "connect on '{field}' must name every key field of {} ({})",
+            relation.target,
+            relation.referenced_columns.join(", ")
+        ),
+    ))
 }
 
 /// Whether a `connect` on this relation can be lowered into a foreign key.
@@ -829,6 +909,11 @@ fn check_nestable(
             ));
         }
         RelationKind::HasOne | RelationKind::HasMany => {}
+    }
+
+    // A parent keyed by several fields hands each key column to the child, whatever it is called.
+    if !relation.foreign_keys.is_empty() {
+        return Ok(());
     }
 
     let Some(key) = &relation.foreign_key else {

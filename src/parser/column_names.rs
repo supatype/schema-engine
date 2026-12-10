@@ -84,6 +84,10 @@ fn clip_relation_columns(name: &str, field: &mut FieldAst) {
         return;
     };
     rel.references.iter_mut().for_each(clip);
+    if rel.is_composite() {
+        // Resolved, and clipped when it was (see `relation_columns`): there is no one column.
+        return;
+    }
     let stated = rel
         .annotations
         .db

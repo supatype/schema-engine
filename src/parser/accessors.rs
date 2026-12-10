@@ -1,7 +1,7 @@
 use super::annotations::{AuthUserOnDelete, FieldAnnotations};
 use super::ast::{
-    AccessAst, FieldAst, IndexAst, IndexMethod, ModelAst, RelationCardinality, SchemaAst,
-    VersionsAst,
+    AccessAst, FieldAst, IndexAst, IndexMethod, JunctionTableAst, ModelAst, RelationCardinality,
+    RelationFieldAst, SchemaAst, VersionsAst,
 };
 use super::resolver::to_snake_case;
 
@@ -95,6 +95,12 @@ pub fn db_foreign_key(field: &FieldAst, field_name: &str) -> Option<String> {
         return Some(default_foreign_key_column(field_name));
     }
     None
+}
+
+/// Whether a scalar field is annotated as naming a row of another table. Not a relation's link
+/// columns: those come from [`relation_columns`].
+pub fn scalar_marked_foreign_key(field: &FieldAst) -> bool {
+    crate::parser::ast::scalar_of(field).is_some_and(|f| f.annotations.db.foreign_key.is_some())
 }
 
 pub fn db_read_only(field: &FieldAst) -> bool {
@@ -326,6 +332,7 @@ pub(crate) fn is_localized(field: &FieldAst) -> bool {
 pub fn column_names_for(field_name: &str, field: &FieldAst) -> Vec<String> {
     match field {
         FieldAst::Relation(rel) => match rel.cardinality {
+            RelationCardinality::BelongsTo if rel.is_composite() => owned_link_columns(rel),
             RelationCardinality::BelongsTo => {
                 vec![rel
                     .foreign_key
@@ -342,6 +349,106 @@ pub fn column_names_for(field_name: &str, field: &FieldAst) -> Vec<String> {
         ],
         FieldAst::SoftDelete => vec!["deleted_at".into()],
         _ => vec![field_name.to_string()],
+    }
+}
+
+/// The link columns a composite relation owns: all of them but those another field of the model
+/// declares.
+pub fn owned_link_columns(rel: &RelationFieldAst) -> Vec<String> {
+    rel.foreign_keys
+        .iter()
+        .filter(|column| !rel.shared_columns.contains(column))
+        .cloned()
+        .collect()
+}
+
+/// The link columns of a relation, each with the column of the target it holds, in key order.
+///
+/// A relation to a model with a composite key lists every key pair. Any other relation is one pair:
+/// its foreign key column (the default when none is named) and the target column it references
+/// (`id` when none is named). Every reader of "which columns link this relation" goes through here.
+pub fn relation_columns(field_name: &str, rel: &RelationFieldAst) -> Vec<(String, String)> {
+    if rel.is_composite() {
+        return rel
+            .foreign_keys
+            .iter()
+            .cloned()
+            .zip(rel.referenced_columns.iter().cloned())
+            .collect();
+    }
+    let column = rel
+        .foreign_key
+        .clone()
+        .or_else(|| {
+            rel.annotations
+                .db
+                .foreign_key
+                .clone()
+                .filter(|key| !key.is_empty())
+        })
+        .unwrap_or_else(|| default_foreign_key_column(field_name));
+    let referenced = rel.references.clone().unwrap_or_else(|| "id".to_string());
+    vec![(column, referenced)]
+}
+
+/// One end of a junction table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JunctionSide {
+    A,
+    B,
+}
+
+/// The junction columns that hold one side's key, in that model's key order: the side's composite
+/// key columns, or its one `fk_*` column.
+pub fn junction_side_columns(junction: &JunctionTableAst, side: JunctionSide) -> Vec<String> {
+    let (keys, single) = match side {
+        JunctionSide::A => (&junction.keys_a, &junction.fk_a),
+        JunctionSide::B => (&junction.keys_b, &junction.fk_b),
+    };
+    if keys.is_empty() {
+        vec![single.clone()]
+    } else {
+        keys.clone()
+    }
+}
+
+/// The fields that make up a model's primary key, in declared order, each with its column.
+pub fn primary_key_fields(model: &ModelAst) -> Vec<(String, &FieldAst)> {
+    model
+        .fields
+        .iter()
+        .filter(|(_, field)| is_primary_key(field))
+        .flat_map(|(name, field)| {
+            column_names_for(name, field)
+                .into_iter()
+                .map(move |column| (column, field))
+        })
+        .collect()
+}
+
+/// The columns of a model's key with their Postgres types, in key order.
+pub fn key_columns_with_types(model: &ModelAst) -> Vec<(String, String)> {
+    primary_key_fields(model)
+        .into_iter()
+        .map(|(column, field)| (column, field_pg_type(field)))
+        .collect()
+}
+
+/// Whether the column a field holds is NOT NULL.
+pub fn is_required(field: &FieldAst) -> bool {
+    match field {
+        FieldAst::Relation(f) => f.required,
+        FieldAst::Slug(f) => f.required,
+        FieldAst::Enum(f) => f.required,
+        FieldAst::Json(f) | FieldAst::Button(f) => f.required,
+        FieldAst::Decimal(f) => f.required,
+        FieldAst::Image(f) | FieldAst::File(f) => f.required,
+        FieldAst::Geo(f) => f.required,
+        FieldAst::Vector(f) => f.required,
+        FieldAst::Blocks(f) => f.required,
+        FieldAst::Array(f) => f.required,
+        FieldAst::Custom(f) => f.required,
+        other => super::ast::scalar_of(other).is_some_and(|f| f.required),
     }
 }
 
@@ -544,4 +651,61 @@ fn key_columns_where(model: &ModelAst, keep: impl Fn(&FieldAst) -> bool) -> Vec<
         .filter(|(_, field)| keep(field))
         .flat_map(|(name, field)| column_names_for(name, field))
         .collect()
+}
+
+/// Postgres type used for columns / FK references (SERIAL → INTEGER, etc.).
+pub fn field_pg_type(field: &FieldAst) -> String {
+    if is_localized(field) {
+        return "JSONB".into();
+    }
+    match field {
+        FieldAst::Text(f) if !f.pg_type.is_empty() => f.pg_type.to_uppercase(),
+        FieldAst::Text(_)
+        | FieldAst::Color(_)
+        | FieldAst::Email(_)
+        | FieldAst::Url(_)
+        | FieldAst::Slug(_)
+        | FieldAst::Enum(_) => "TEXT".into(),
+        // Matches `migration.rs`, which renders this column as XML. See `expected_udt` above.
+        FieldAst::Xml(_) => "XML".into(),
+        // A button is stored as `json` is (`migration.rs` renders both as JSONB). It was missing
+        // here and fell to TEXT, which a seed cast its value to once it took column types from
+        // this function.
+        FieldAst::RichText(_)
+        | FieldAst::Json(_)
+        | FieldAst::Button(_)
+        | FieldAst::Image(_)
+        | FieldAst::File(_)
+        | FieldAst::Blocks(_) => "JSONB".into(),
+        FieldAst::Bytes(_) => "BYTEA".into(),
+        FieldAst::Integer(_) | FieldAst::Serial(_) => "INTEGER".into(),
+        FieldAst::SmallInt(_) => "SMALLINT".into(),
+        FieldAst::BigInt(_) | FieldAst::BigSerial(_) => "BIGINT".into(),
+        FieldAst::Float(_) => "DOUBLE PRECISION".into(),
+        FieldAst::Boolean(_) => "BOOLEAN".into(),
+        FieldAst::Uuid(_) => "UUID".into(),
+        FieldAst::Datetime(_) => "TIMESTAMPTZ".into(),
+        FieldAst::Date(_) => "DATE".into(),
+        FieldAst::Timestamp(_) => "TIMESTAMP".into(),
+        FieldAst::Ip(_) => "INET".into(),
+        FieldAst::Cidr(_) => "CIDR".into(),
+        FieldAst::Macaddr(_) => "MACADDR".into(),
+        FieldAst::Interval(_) => "INTERVAL".into(),
+        FieldAst::TsQuery(_) => "TSQUERY".into(),
+        FieldAst::TsVector(_) => "TSVECTOR".into(),
+        FieldAst::Decimal(d) => match (d.precision, d.scale) {
+            (Some(p), Some(s)) => format!("NUMERIC({p}, {s})"),
+            (Some(p), None) => format!("NUMERIC({p})"),
+            _ => "NUMERIC".into(),
+        },
+        FieldAst::Money(_) => "NUMERIC(19,4)".into(),
+        FieldAst::Array(a) => format!("{}[]", a.element_type.to_uppercase()),
+        FieldAst::Geo(g) => {
+            let srid = g.srid.unwrap_or(4326);
+            format!("GEOGRAPHY({}, {})", g.geo_type.to_uppercase(), srid)
+        }
+        FieldAst::Vector(v) => format!("vector({})", v.dimensions),
+        FieldAst::Custom(c) => c.pg_type.to_uppercase(),
+        _ => "TEXT".into(),
+    }
 }

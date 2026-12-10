@@ -26,11 +26,14 @@ use anyhow::Result;
 
 pub(crate) use policy_loops::refuse_policy_loops;
 
+use crate::differ::table_diff::junction_parent_key;
 use crate::differ::{
     column_diff::expected_udt, constraint_diff::expected_column_uniques,
     rls_diff::expected_policies, table_diff::versions_record_id, Operation, Risk,
 };
+use crate::generator::sql::composite_links;
 use crate::generator::sql::membership as membership_sql;
+use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
     constraint_helpers,
@@ -54,13 +57,14 @@ use crate::introspector::fingerprint::{
     definition_value, normalise_sql, replica_identity_sql, rls_enable_sql, ObjectKind,
     REPLICA_IDENTITY, REPLICA_IDENTITY_FULL,
 };
+use crate::managed::join_columns;
 use crate::managed::{
     comment_on_constraint, comment_on_index, comment_on_table, comment_value,
     membership_index_name, policy_name, ObjectNames,
 };
 use crate::parser::accessors::{
-    auth_user_link, column_names_for, db_foreign_key, default_foreign_key_column,
-    primary_key_columns, versions_of, versions_table_name,
+    auth_user_link, column_names_for, junction_side_columns, primary_key_columns, relation_columns,
+    versions_of, versions_table_name, JunctionSide,
 };
 use crate::parser::ast::{AccessAst, FieldAst, IndexAst, ModelAst, RelationCardinality, SchemaAst};
 use crate::parser::membership::{Members, CHECK_FUNCTION_PREFIX, GROUPS_FUNCTION_PREFIX};
@@ -588,9 +592,17 @@ impl<'a> Builder<'a> {
         // inline and `expected_column_uniques` leaves out because it skips relation fields.
         for (field_name, field) in &model.fields {
             if let FieldAst::Relation(rel) = field {
-                if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk {
-                    let column = db_foreign_key(field, field_name)
-                        .unwrap_or_else(|| default_foreign_key_column(field_name));
+                if matches!(rel.cardinality, RelationCardinality::BelongsTo)
+                    && rel.unique_fk
+                    && rel.is_composite()
+                {
+                    let name = self.names.unique_over(table, &rel.foreign_keys);
+                    let create =
+                        composite_links::add_unique_sql(&self.names, self.schema, table, rel);
+                    self.unique(table, &name, &rel.foreign_keys, create);
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk
+                {
+                    let (column, _) = relation_columns(field_name, rel).remove(0);
                     let name = self.names.unique(table, &column);
                     let create = format!(
                         "{} ADD CONSTRAINT {} UNIQUE ({});",
@@ -607,11 +619,11 @@ impl<'a> Builder<'a> {
 
     fn foreign_key(&mut self, table: &str, name: &str, fk: ForeignKeyRef<'_>, create: String) {
         let mut structure = BTreeMap::new();
-        structure.insert("columns", fk.column.to_string());
+        structure.insert("columns", join_columns(fk.columns));
         // Schema-qualified, as the live side reports it: a key to `auth.users` and one to a
         // `users` model are different keys.
         structure.insert("references", format!("{}.{}", fk.ref_schema, fk.ref_table));
-        structure.insert("referenced_columns", fk.ref_column.to_string());
+        structure.insert("referenced_columns", join_columns(fk.ref_columns));
         structure.insert("on_delete", fk.on_delete.to_string());
         // The rest of what the key does, read off the statement that makes it.
         let options = foreign_key_options(&create);
@@ -640,8 +652,8 @@ impl<'a> Builder<'a> {
             if !matches!(rel.cardinality, RelationCardinality::BelongsTo) {
                 continue;
             }
-            let column = db_foreign_key(field, field_name)
-                .unwrap_or_else(|| default_foreign_key_column(field_name));
+            let (columns, ref_columns): (Vec<String>, Vec<String>) =
+                relation_columns(field_name, rel).into_iter().unzip();
             let (ref_table, ref_schema) = match resolve_system_ref(&rel.target) {
                 Some((sys_schema, sys_table)) => {
                     (sys_table.to_string(), Some(sys_schema.to_string()))
@@ -656,9 +668,12 @@ impl<'a> Builder<'a> {
                     None,
                 ),
             };
-            let name = self.names.foreign_key(table, &column);
-            let ref_column = rel.references.clone().unwrap_or_else(|| "id".to_string());
-            let on_delete = normalize_fk_action(rel.on_delete.as_deref().unwrap_or("restrict"));
+            let on_delete = if rel.is_composite() {
+                composite_links::on_delete_spelling(rel)
+            } else {
+                normalize_fk_action(rel.on_delete.as_deref().unwrap_or("restrict")).to_string()
+            };
+            let name = self.names.foreign_key_over(table, &columns);
             let create = self.render(Operation::AddForeignKey {
                 table: table.to_string(),
                 field_name: field_name.clone(),
@@ -672,11 +687,11 @@ impl<'a> Builder<'a> {
                 table,
                 &name,
                 ForeignKeyRef {
-                    column: &column,
+                    columns: &columns,
                     ref_schema: &schema_of_ref,
                     ref_table: &ref_table,
-                    ref_column: &ref_column,
-                    on_delete,
+                    ref_columns: &ref_columns,
+                    on_delete: &on_delete,
                 },
                 create,
             );
@@ -703,10 +718,10 @@ impl<'a> Builder<'a> {
                 on_delete.sql()
             );
             let target = ForeignKeyRef {
-                column,
+                columns: std::slice::from_ref(column),
                 ref_schema: AUTH_USERS.0,
                 ref_table: AUTH_USERS.1,
-                ref_column: "id",
+                ref_columns: &["id".to_string()],
                 on_delete: on_delete.sql(),
             };
             self.foreign_key(table, &name, target, create);
@@ -1286,10 +1301,10 @@ impl<'a> Builder<'a> {
             &vt,
             &fk,
             ForeignKeyRef {
-                column: "record_id",
+                columns: &["record_id".to_string()],
                 ref_schema: self.schema,
                 ref_table: table,
-                ref_column: &primary_key,
+                ref_columns: std::slice::from_ref(&primary_key),
                 on_delete: "CASCADE",
             },
             fk_create,
@@ -1326,47 +1341,61 @@ impl<'a> Builder<'a> {
 
     // --- junction tables ----------------------------------------------------------------------
 
+    /// The foreign key from one side of a junction table to the model it joins, when the schema
+    /// has that model.
+    fn junction_side_key(&mut self, table: &str, columns: &[String], model_name: &str) {
+        let Some(parent) = self.ast.models.iter().find(|m| m.name == model_name) else {
+            return;
+        };
+        let parent_key = junction_parent_key(parent, columns.len());
+        let ref_table = parent.table_name().to_string();
+        let name = self.names.foreign_key_over(table, columns);
+        let create = format!(
+            "{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE;",
+            self.alter(table),
+            quote_ident(&name),
+            quote_ident_list(columns),
+            quote_qualified(self.schema, &ref_table),
+            quote_ident_list(&parent_key)
+        );
+        self.foreign_key(
+            table,
+            &name,
+            ForeignKeyRef {
+                columns,
+                ref_schema: self.schema,
+                ref_table: &ref_table,
+                ref_columns: &parent_key,
+                on_delete: "CASCADE",
+            },
+            create,
+        );
+    }
+
     fn junction(&mut self, jt: &crate::parser::ast::JunctionTableAst) -> Result<()> {
         let table = jt.name.as_str();
+        let sides = [
+            (junction_side_columns(jt, JunctionSide::A), &jt.model_a),
+            (junction_side_columns(jt, JunctionSide::B), &jt.model_b),
+        ];
         let create = self.render(Operation::CreateJunctionTable {
             table: table.to_string(),
-            fk_a: jt.fk_a.clone(),
+            fk_a: sides[0].0.clone(),
             table_a: jt.model_a.clone(),
-            fk_b: jt.fk_b.clone(),
+            fk_b: sides[1].0.clone(),
             table_b: jt.model_b.clone(),
             risk: Risk::Safe,
         })?;
         self.push(self.table_key(table), BTreeMap::new(), create, Vec::new());
 
-        self.primary_key(table, &[jt.fk_a.clone(), jt.fk_b.clone()]);
+        let key: Vec<String> = sides
+            .iter()
+            .flat_map(|(columns, _)| columns.clone())
+            .collect();
+        self.primary_key(table, &key);
 
-        for (fk_col, model_name) in [(&jt.fk_a, &jt.model_a), (&jt.fk_b, &jt.model_b)] {
-            let Some(parent) = self.ast.models.iter().find(|m| &m.name == model_name) else {
-                continue;
-            };
-            let (pk, _) = versions_record_id(parent);
-            let ref_table = parent.table_name().to_string();
-            let name = self.names.foreign_key(table, fk_col);
-            let create = format!(
-                "{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE;",
-                self.alter(table),
-                quote_ident(&name),
-                quote_ident(fk_col),
-                quote_qualified(self.schema, &ref_table),
-                quote_ident(&pk)
-            );
-            self.foreign_key(
-                table,
-                &name,
-                ForeignKeyRef {
-                    column: fk_col,
-                    ref_schema: self.schema,
-                    ref_table: &ref_table,
-                    ref_column: &pk,
-                    on_delete: "CASCADE",
-                },
-                create,
-            );
+        for (columns, model_name) in &sides {
+            self.junction_side_key(table, columns, model_name);
         }
 
         // An end missing from the schema leaves the intersection of nothing: no policies.
@@ -1416,10 +1445,10 @@ fn index_structure(
 
 /// Where a foreign key points, and what happens on delete.
 struct ForeignKeyRef<'a> {
-    column: &'a str,
+    columns: &'a [String],
     ref_schema: &'a str,
     ref_table: &'a str,
-    ref_column: &'a str,
+    ref_columns: &'a [String],
     on_delete: &'a str,
 }
 

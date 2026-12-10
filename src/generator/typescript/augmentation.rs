@@ -54,7 +54,7 @@ fn emit_model(ast: &SchemaAst, model: &ModelAst, out: &mut String) {
         ("Update", Mode::Update),
     ] {
         out.push_str(&format!("      {label}: {{\n"));
-        emit_fields(model, mode, out, indent);
+        emit_fields(ast, model, mode, out, indent);
         out.push_str("      }\n");
     }
     emit_drafts_mark(model, out, "      ");

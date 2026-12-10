@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+pub mod composite;
 pub mod locks;
 
 use std::future::Future;

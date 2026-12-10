@@ -55,7 +55,9 @@ use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
 use crate::generator::sql::field_rules::{FieldRules, RuleSet};
 use crate::generator::sql::graphql_names::model_relation_names;
 use crate::generator::sql::rls::{studio_writer_sql, AUTH_ROLE};
-use crate::parser::accessors::{db_table_name, platform_access};
+use crate::parser::accessors::{
+    db_table_name, junction_side_columns, platform_access, JunctionSide,
+};
 use crate::parser::ast::{JunctionTableAst, ModelAst, SchemaAst};
 use crate::sql_quote::{
     comment_text, do_block, dollar_quote, quote_ident, quote_literal, quote_qualified,
@@ -462,7 +464,10 @@ fn junction_view_plan(
     db: &DatabaseState,
     owner: &str,
 ) -> FieldViewTable {
-    let declared = vec![junction.fk_a.clone(), junction.fk_b.clone()];
+    let declared: Vec<String> = [JunctionSide::A, JunctionSide::B]
+        .into_iter()
+        .flat_map(|side| junction_side_columns(junction, side))
+        .collect();
     let columns = match db.tables.iter().find(|t| t.name == junction.name) {
         Some(t) => t.columns.iter().map(|c| c.name.clone()).collect(),
         None => declared.clone(),
@@ -836,9 +841,9 @@ fn model_foreign_keys(ast: &SchemaAst, model: &ModelAst) -> Vec<ViewForeignKey> 
         .into_iter()
         .map(|key| ViewForeignKey {
             names: key.view_directive(),
-            local_columns: vec![key.column],
+            local_columns: key.columns,
             foreign_table: key.foreign_table,
-            foreign_columns: vec![key.foreign_column],
+            foreign_columns: key.foreign_columns,
         })
         .collect()
 }
@@ -846,17 +851,23 @@ fn model_foreign_keys(ast: &SchemaAst, model: &ModelAst) -> Vec<ViewForeignKey> 
 /// A junction's two foreign keys, each to its model's primary key, as the junction table has them.
 fn junction_foreign_keys(ast: &SchemaAst, junction: &JunctionTableAst) -> Vec<ViewForeignKey> {
     [
-        (&junction.fk_a, &junction.model_a),
-        (&junction.fk_b, &junction.model_b),
+        (
+            junction_side_columns(junction, JunctionSide::A),
+            &junction.model_a,
+        ),
+        (
+            junction_side_columns(junction, JunctionSide::B),
+            &junction.model_b,
+        ),
     ]
     .into_iter()
-    .filter_map(|(column, model_name)| {
+    .filter_map(|(columns, model_name)| {
         let parent = ast.models.iter().find(|m| &m.name == model_name)?;
-        let (key, _) = crate::differ::table_diff::versions_record_id(parent);
+        let key = crate::differ::table_diff::junction_parent_key(parent, columns.len());
         Some(ViewForeignKey {
-            local_columns: vec![column.clone()],
+            local_columns: columns,
             foreign_table: db_table_name(parent).to_string(),
-            foreign_columns: vec![key],
+            foreign_columns: key,
             names: None,
         })
     })

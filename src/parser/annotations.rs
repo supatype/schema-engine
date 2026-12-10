@@ -71,6 +71,10 @@ pub struct DbFieldAnnotations {
     pub index: bool,
     #[serde(default)]
     pub foreign_key: Option<String>,
+    /// The link columns of a relation to a model with a composite key, one per key field in the
+    /// order the target declares them. Empty for every other relation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<String>,
     #[serde(default)]
     pub server_generated: bool,
     /// Array element type (kind `array`).

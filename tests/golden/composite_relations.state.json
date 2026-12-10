@@ -1,0 +1,2690 @@
+{
+  "database": {
+    "schema": "public",
+    "tables": [
+      {
+        "schema": "public",
+        "name": "assignment",
+        "columns": [
+          {
+            "name": "id",
+            "dataType": "uuid",
+            "udtName": "uuid",
+            "nullable": false,
+            "default": "gen_random_uuid()",
+            "ordinalPosition": 1,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "org",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 2,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "seat_ref",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": true,
+            "default": null,
+            "ordinalPosition": 3,
+            "numericPrecision": null,
+            "numericScale": null
+          }
+        ],
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "name": "badge",
+        "columns": [
+          {
+            "name": "id",
+            "dataType": "uuid",
+            "udtName": "uuid",
+            "nullable": false,
+            "default": "gen_random_uuid()",
+            "ordinalPosition": 1,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "membership_org",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 2,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "membership_seat",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 3,
+            "numericPrecision": null,
+            "numericScale": null
+          }
+        ],
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "name": "membership",
+        "columns": [
+          {
+            "name": "org",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 1,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "seat",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 2,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "label",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": true,
+            "default": null,
+            "ordinalPosition": 3,
+            "numericPrecision": null,
+            "numericScale": null
+          }
+        ],
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "name": "membership_tag",
+        "columns": [
+          {
+            "name": "membership_org",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 1,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "membership_seat",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 2,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "tag_id",
+            "dataType": "uuid",
+            "udtName": "uuid",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 3,
+            "numericPrecision": null,
+            "numericScale": null
+          }
+        ],
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "name": "tag",
+        "columns": [
+          {
+            "name": "id",
+            "dataType": "uuid",
+            "udtName": "uuid",
+            "nullable": false,
+            "default": "gen_random_uuid()",
+            "ordinalPosition": 1,
+            "numericPrecision": null,
+            "numericScale": null
+          },
+          {
+            "name": "name",
+            "dataType": "text",
+            "udtName": "text",
+            "nullable": false,
+            "default": null,
+            "ordinalPosition": 2,
+            "numericPrecision": null,
+            "numericScale": null
+          }
+        ],
+        "comment": null
+      }
+    ],
+    "indexes": [
+      {
+        "table": "assignment",
+        "name": "assignment_pkey",
+        "columns": [
+          "id"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": true,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX assignment_pkey ON public.assignment USING btree (id)",
+        "include": [],
+        "options": ""
+      },
+      {
+        "table": "badge",
+        "name": "badge_membership_org_membership_seat_key",
+        "columns": [
+          "membership_org",
+          "membership_seat"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": false,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX badge_membership_org_membership_seat_key ON public.badge USING btree (membership_org, membership_seat)",
+        "include": [],
+        "options": ""
+      },
+      {
+        "table": "badge",
+        "name": "badge_pkey",
+        "columns": [
+          "id"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": true,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX badge_pkey ON public.badge USING btree (id)",
+        "include": [],
+        "options": ""
+      },
+      {
+        "table": "membership",
+        "name": "membership_pkey",
+        "columns": [
+          "org",
+          "seat"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": true,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX membership_pkey ON public.membership USING btree (org, seat)",
+        "include": [],
+        "options": ""
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_pkey",
+        "columns": [
+          "membership_org",
+          "membership_seat",
+          "tag_id"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": true,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX membership_tag_pkey ON public.membership_tag USING btree (membership_org, membership_seat, tag_id)",
+        "include": [],
+        "options": ""
+      },
+      {
+        "table": "tag",
+        "name": "tag_pkey",
+        "columns": [
+          "id"
+        ],
+        "unique": true,
+        "method": "btree",
+        "isPrimary": true,
+        "comment": null,
+        "expressions": null,
+        "predicate": null,
+        "definition": "CREATE UNIQUE INDEX tag_pkey ON public.tag USING btree (id)",
+        "include": [],
+        "options": ""
+      }
+    ],
+    "constraints": [
+      {
+        "table": "assignment",
+        "name": "assignment_org_seat_ref_fkey",
+        "constraintType": "foreignKey",
+        "columns": [
+          "org",
+          "seat_ref"
+        ],
+        "foreignTable": "membership",
+        "foreignSchema": "public",
+        "foreignColumns": [
+          "org",
+          "seat"
+        ],
+        "checkExpression": null,
+        "onDelete": "SET NULL (seat_ref)",
+        "definition": "FOREIGN KEY (org, seat_ref) REFERENCES membership(org, seat) ON UPDATE CASCADE ON DELETE SET NULL (seat_ref)",
+        "comment": "@graphql({\"foreign_name\":\"membership\",\"local_name\":\"assignments\"})",
+        "foreignKeyOptions": {
+          "onUpdate": "CASCADE",
+          "matchType": "SIMPLE",
+          "deferrable": false,
+          "initiallyDeferred": false
+        }
+      },
+      {
+        "table": "assignment",
+        "name": "assignment_pkey",
+        "constraintType": "primaryKey",
+        "columns": [
+          "id"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      },
+      {
+        "table": "badge",
+        "name": "badge_membership_org_membership_seat_fkey",
+        "constraintType": "foreignKey",
+        "columns": [
+          "membership_org",
+          "membership_seat"
+        ],
+        "foreignTable": "membership",
+        "foreignSchema": "public",
+        "foreignColumns": [
+          "org",
+          "seat"
+        ],
+        "checkExpression": null,
+        "onDelete": "CASCADE",
+        "definition": "FOREIGN KEY (membership_org, membership_seat) REFERENCES membership(org, seat) ON UPDATE CASCADE ON DELETE CASCADE",
+        "comment": "@graphql({\"foreign_name\":\"membership\"})",
+        "foreignKeyOptions": {
+          "onUpdate": "CASCADE",
+          "matchType": "SIMPLE",
+          "deferrable": false,
+          "initiallyDeferred": false
+        }
+      },
+      {
+        "table": "badge",
+        "name": "badge_membership_org_membership_seat_key",
+        "constraintType": "unique",
+        "columns": [
+          "membership_org",
+          "membership_seat"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      },
+      {
+        "table": "badge",
+        "name": "badge_pkey",
+        "constraintType": "primaryKey",
+        "columns": [
+          "id"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      },
+      {
+        "table": "membership",
+        "name": "membership_pkey",
+        "constraintType": "primaryKey",
+        "columns": [
+          "org",
+          "seat"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_membership_org_membership_seat_fkey",
+        "constraintType": "foreignKey",
+        "columns": [
+          "membership_org",
+          "membership_seat"
+        ],
+        "foreignTable": "membership",
+        "foreignSchema": "public",
+        "foreignColumns": [
+          "org",
+          "seat"
+        ],
+        "checkExpression": null,
+        "onDelete": "CASCADE",
+        "definition": "FOREIGN KEY (membership_org, membership_seat) REFERENCES membership(org, seat) ON DELETE CASCADE",
+        "comment": null,
+        "foreignKeyOptions": {
+          "onUpdate": "NO ACTION",
+          "matchType": "SIMPLE",
+          "deferrable": false,
+          "initiallyDeferred": false
+        }
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_pkey",
+        "constraintType": "primaryKey",
+        "columns": [
+          "membership_org",
+          "membership_seat",
+          "tag_id"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_tag_id_fkey",
+        "constraintType": "foreignKey",
+        "columns": [
+          "tag_id"
+        ],
+        "foreignTable": "tag",
+        "foreignSchema": "public",
+        "foreignColumns": [
+          "id"
+        ],
+        "checkExpression": null,
+        "onDelete": "CASCADE",
+        "definition": "FOREIGN KEY (tag_id) REFERENCES tag(id) ON DELETE CASCADE",
+        "comment": null,
+        "foreignKeyOptions": {
+          "onUpdate": "NO ACTION",
+          "matchType": "SIMPLE",
+          "deferrable": false,
+          "initiallyDeferred": false
+        }
+      },
+      {
+        "table": "tag",
+        "name": "tag_pkey",
+        "constraintType": "primaryKey",
+        "columns": [
+          "id"
+        ],
+        "foreignTable": null,
+        "foreignSchema": null,
+        "foreignColumns": null,
+        "checkExpression": null,
+        "onDelete": null,
+        "definition": null,
+        "comment": null
+      }
+    ],
+    "rlsPolicies": [
+      {
+        "table": "assignment",
+        "name": "assignment_studio_read",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "assignment",
+        "name": "assignment_studio_write",
+        "command": "*",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "managed": false
+      },
+      {
+        "table": "badge",
+        "name": "badge_studio_read",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "badge",
+        "name": "badge_studio_write",
+        "command": "*",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "managed": false
+      },
+      {
+        "table": "membership",
+        "name": "membership_studio_read",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "membership",
+        "name": "membership_studio_write",
+        "command": "*",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "managed": false
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_select",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((EXISTS ( SELECT 1\n   FROM membership\n  WHERE ((membership.org = membership_tag.membership_org) AND (membership.seat = membership_tag.membership_seat)))) AND (EXISTS ( SELECT 1\n   FROM tag\n  WHERE (tag.id = membership_tag.tag_id))))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_studio_read",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "membership_tag",
+        "name": "membership_tag_studio_write",
+        "command": "*",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "managed": false
+      },
+      {
+        "table": "tag",
+        "name": "tag_studio_read",
+        "command": "r",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "managed": false
+      },
+      {
+        "table": "tag",
+        "name": "tag_studio_write",
+        "command": "*",
+        "permissive": true,
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "managed": false
+      }
+    ],
+    "triggers": [
+      {
+        "table": "assignment",
+        "name": "assignment_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_assignment()"
+      },
+      {
+        "table": "assignment",
+        "name": "assignment_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_assignment()"
+      },
+      {
+        "table": "badge",
+        "name": "badge_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_badge()"
+      },
+      {
+        "table": "badge",
+        "name": "badge_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_badge()"
+      },
+      {
+        "table": "membership",
+        "name": "membership_key_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.key_guard_membership()"
+      },
+      {
+        "table": "tag",
+        "name": "tag_studio_guard_trigger",
+        "event": "INSERT",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tag()"
+      },
+      {
+        "table": "tag",
+        "name": "tag_studio_guard_trigger",
+        "event": "UPDATE",
+        "timing": "BEFORE",
+        "functionName": "EXECUTE FUNCTION _platform.studio_guard_tag()"
+      }
+    ],
+    "extensions": [
+      "pgcrypto",
+      "plpgsql",
+      "unaccent"
+    ],
+    "installedExtensions": [
+      {
+        "name": "pgcrypto",
+        "schema": "extensions",
+        "relocatable": true
+      },
+      {
+        "name": "plpgsql",
+        "schema": "pg_catalog",
+        "relocatable": false
+      },
+      {
+        "name": "unaccent",
+        "schema": "extensions",
+        "relocatable": true
+      }
+    ],
+    "enums": [],
+    "rlsEnabledTables": [
+      "assignment",
+      "badge",
+      "membership",
+      "membership_tag",
+      "tag"
+    ]
+  },
+  "catalog": {
+    "expressionIndexes": [],
+    "triggers": [
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "name": "realtime_outbox_delete_row",
+        "timing": "AFTER",
+        "events": [
+          "INSERT"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_supatype.realtime_outbox_delete_row",
+        "definition": "CREATE TRIGGER realtime_outbox_delete_row AFTER INSERT ON _supatype.realtime_outbox FOR EACH ROW EXECUTE FUNCTION _supatype.realtime_outbox_delete_row()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "assignment",
+        "name": "assignment_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_assignment",
+        "definition": "CREATE TRIGGER assignment_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.assignment FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_assignment()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "badge",
+        "name": "badge_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_badge",
+        "definition": "CREATE TRIGGER badge_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.badge FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_badge()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership",
+        "name": "membership_key_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "UPDATE"
+        ],
+        "columns": [
+          "org",
+          "seat"
+        ],
+        "forEachRow": true,
+        "function": "_platform.key_guard_membership",
+        "definition": "CREATE TRIGGER membership_key_guard_trigger BEFORE UPDATE OF org, seat ON public.membership FOR EACH ROW WHEN (((old.org IS DISTINCT FROM new.org) OR (old.seat IS DISTINCT FROM new.seat))) EXECUTE FUNCTION _platform.key_guard_membership()",
+        "enabled": true,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "tag",
+        "name": "tag_studio_guard_trigger",
+        "timing": "BEFORE",
+        "events": [
+          "INSERT",
+          "UPDATE"
+        ],
+        "columns": [],
+        "forEachRow": true,
+        "function": "_platform.studio_guard_tag",
+        "definition": "CREATE TRIGGER tag_studio_guard_trigger BEFORE INSERT OR UPDATE ON public.tag FOR EACH ROW WHEN ((_supatype.jwt_claim_text('supatype_studio'::text) = 'write'::text)) EXECUTE FUNCTION _platform.studio_guard_tag()",
+        "enabled": true,
+        "comment": null
+      }
+    ],
+    "functions": [
+      {
+        "schema": "_platform",
+        "name": "key_guard_membership",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\nBEGIN\n  RAISE EXCEPTION USING\n    ERRCODE = 'P0001',\n    MESSAGE = 'Cannot change org, seat on \"membership\": it is the record''s key',\n    DETAIL = 'A record''s key stays the value it was created with',\n    HINT = 'Create a new record with the new value instead',\n    TABLE = 'membership',\n    COLUMN = 'org';\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.key_guard_membership()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\nBEGIN\n  RAISE EXCEPTION USING\n    ERRCODE = 'P0001',\n    MESSAGE = 'Cannot change org, seat on \"membership\": it is the record''s key',\n    DETAIL = 'A record''s key stays the value it was created with',\n    HINT = 'Create a new record with the new value instead',\n    TABLE = 'membership',\n    COLUMN = 'org';\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "set_updated_at",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\nBEGIN\n  NEW.updated_at = NOW();\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.set_updated_at()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  NEW.updated_at = NOW();\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "slugify",
+        "identityArguments": "val text",
+        "identityTypes": "text",
+        "returnType": "text",
+        "language": "plpgsql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n",
+        "comment": null,
+        "arguments": "val text",
+        "config": [
+          "search_path=pg_catalog, extensions, public"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_assignment",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"assignment\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"assignment\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'assignment',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_assignment()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"assignment\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"assignment\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'assignment',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_badge",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"badge\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"badge\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'badge',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_badge()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"badge\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"badge\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'badge',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_platform",
+        "name": "studio_guard_tag",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tag\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tag\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tag',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_tag()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tag\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tag\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tag',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_items_max",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(jsonb_array_length(value::jsonb) <= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_items_max(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(jsonb_array_length(value::jsonb) <= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_items_min",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(jsonb_array_length(value::jsonb) >= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_items_min(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(jsonb_array_length(value::jsonb) >= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_length_max",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(char_length(value) <= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_length_max(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(char_length(value) <= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_length_min",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(char_length(value) >= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_length_min(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(char_length(value) >= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_number_max",
+        "identityArguments": "v jsonb, n numeric",
+        "identityTypes": "jsonb, numeric",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value::numeric <= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n numeric",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_number_max(v jsonb, n numeric)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value::numeric <= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_number_min",
+        "identityArguments": "v jsonb, n numeric",
+        "identityTypes": "jsonb, numeric",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value::numeric >= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n numeric",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_number_min(v jsonb, n numeric)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value::numeric >= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_richtext_length_max",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(char_length(_supatype.richtext_text(value::jsonb)) <= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_richtext_length_max(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(char_length(_supatype.richtext_text(value::jsonb)) <= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_richtext_length_min",
+        "identityArguments": "v jsonb, n integer",
+        "identityTypes": "jsonb, integer",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(char_length(_supatype.richtext_text(value::jsonb)) >= n) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n integer",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_richtext_length_min(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(char_length(_supatype.richtext_text(value::jsonb)) >= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_temporal_max",
+        "identityArguments": "v jsonb, n text",
+        "identityTypes": "jsonb, text",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value::timestamptz <= n::timestamptz) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n text",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_temporal_max(v jsonb, n text)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value::timestamptz <= n::timestamptz) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_temporal_min",
+        "identityArguments": "v jsonb, n text",
+        "identityTypes": "jsonb, text",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value::timestamptz >= n::timestamptz) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, n text",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_temporal_min(v jsonb, n text)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value::timestamptz >= n::timestamptz) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_channel_access",
+        "identityArguments": "topic text",
+        "identityTypes": "text",
+        "returnType": "TABLE(channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean)",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n#variable_conflict use_column\nBEGIN\n  IF pg_catalog.char_length($1) > 255 THEN\n    RETURN;\n  END IF;\n\n  RETURN;\nEND;\n",
+        "comment": null,
+        "arguments": "topic text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "1000",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_access(topic text)\n RETURNS TABLE(channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean)\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n#variable_conflict use_column\nBEGIN\n  IF pg_catalog.char_length($1) > 255 THEN\n    RETURN;\n  END IF;\n\n  RETURN;\nEND;\n$function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_channel_content_ok",
+        "identityArguments": "channel text, event text, payload jsonb",
+        "identityTypes": "text, text, jsonb",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": " SELECT TRUE ",
+        "comment": null,
+        "arguments": "channel text, event text, payload jsonb",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_content_ok(channel text, event text, payload jsonb)\n RETURNS boolean\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$ SELECT TRUE $function$\n",
+        "acl": [
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_channel_dependencies",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "TABLE(channel text, table_schema text, table_name text)",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT NULL::text, NULL::text, NULL::text\n  WHERE FALSE\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "1000",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_dependencies()\n RETURNS TABLE(channel text, table_schema text, table_name text)\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT NULL::text, NULL::text, NULL::text\n  WHERE FALSE\n$function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_channel_mode",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": " SELECT 'open'::text ",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_mode()\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$ SELECT 'open'::text $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_channel_send_checks",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "TABLE(channel text, checks jsonb)",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT NULL::text, NULL::jsonb\n  WHERE FALSE\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "1000",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_send_checks()\n RETURNS TABLE(channel text, checks jsonb)\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT NULL::text, NULL::jsonb\n  WHERE FALSE\n$function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_outbox_delete_row",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "trigger",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\nBEGIN\n  DELETE FROM \"_supatype\".\"realtime_outbox\" WHERE id = NEW.id;\n  RETURN NULL;\nEND;\n",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_outbox_delete_row()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\nBEGIN\n  DELETE FROM \"_supatype\".\"realtime_outbox\" WHERE id = NEW.id;\n  RETURN NULL;\nEND;\n$function$\n",
+        "acl": [
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_send",
+        "identityArguments": "topic text, event text, payload jsonb",
+        "identityTypes": "text, text, jsonb",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\nDECLARE\n  refusal text := \"_supatype\".realtime_send_refusal(topic, event, payload);\nBEGIN\n  IF refusal IS NOT NULL THEN\n    RAISE EXCEPTION '%', refusal USING ERRCODE = '42501';\n  END IF;\n  INSERT INTO \"_supatype\".\"realtime_outbox\" (topic, event, payload, sender)\n    VALUES (topic, event, payload, \"_supatype\".jwt_uid());\nEND;\n",
+        "comment": null,
+        "arguments": "topic text, event text, payload jsonb DEFAULT '{}'::jsonb",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send(topic text, event text, payload jsonb DEFAULT '{}'::jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\nDECLARE\n  refusal text := \"_supatype\".realtime_send_refusal(topic, event, payload);\nBEGIN\n  IF refusal IS NOT NULL THEN\n    RAISE EXCEPTION '%', refusal USING ERRCODE = '42501';\n  END IF;\n  INSERT INTO \"_supatype\".\"realtime_outbox\" (topic, event, payload, sender)\n    VALUES (topic, event, payload, \"_supatype\".jwt_uid());\nEND;\n$function$\n",
+        "acl": [
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "realtime_send_refusal",
+        "identityArguments": "topic text, event text, payload jsonb",
+        "identityTypes": "text, text, jsonb",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT CASE\n      WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL\n      WHEN a.channel IS NULL THEN\n        CASE WHEN \"_supatype\".realtime_channel_mode() = 'declared' THEN\n          $1 || ' matches no declared channel, and this project refuses broadcast and presence on undeclared channels (realtime.channels is \"declared\")'\n        END\n      WHEN NOT a.fits THEN $1 || ' does not fit ' || a.pattern || ': ' || a.param_error\n      WHEN a.can_send IS NULL THEN a.channel || ' declares no send rule, so only the service role may broadcast on ' || $1\n      WHEN NOT a.can_send THEN 'not allowed to broadcast on ' || $1 || ': the send rule of ' || a.channel || ' denied it'\n      WHEN NOT \"_supatype\".realtime_channel_content_ok(a.channel, $2, $3) THEN\n        'not allowed to broadcast ' || $2 || ' on ' || $1 || ': the send rule of ' || a.channel || ' refused the payload'\n    END\n    FROM (SELECT 1) AS one\n    LEFT JOIN \"_supatype\".realtime_channel_access($1) AS a ON TRUE\n  ",
+        "comment": null,
+        "arguments": "topic text, event text, payload jsonb",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send_refusal(topic text, event text, payload jsonb)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT CASE\n      WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL\n      WHEN a.channel IS NULL THEN\n        CASE WHEN \"_supatype\".realtime_channel_mode() = 'declared' THEN\n          $1 || ' matches no declared channel, and this project refuses broadcast and presence on undeclared channels (realtime.channels is \"declared\")'\n        END\n      WHEN NOT a.fits THEN $1 || ' does not fit ' || a.pattern || ': ' || a.param_error\n      WHEN a.can_send IS NULL THEN a.channel || ' declares no send rule, so only the service role may broadcast on ' || $1\n      WHEN NOT a.can_send THEN 'not allowed to broadcast on ' || $1 || ': the send rule of ' || a.channel || ' denied it'\n      WHEN NOT \"_supatype\".realtime_channel_content_ok(a.channel, $2, $3) THEN\n        'not allowed to broadcast ' || $2 || ' on ' || $1 || ': the send rule of ' || a.channel || ' refused the payload'\n    END\n    FROM (SELECT 1) AS one\n    LEFT JOIN \"_supatype\".realtime_channel_access($1) AS a ON TRUE\n  $function$\n",
+        "acl": [
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "richtext_text",
+        "identityArguments": "v jsonb",
+        "identityTypes": "jsonb",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT coalesce(string_agg(t, ''), '')\n  FROM jsonb_path_query(v, 'strict $.**.text ? (@.type() == \"string\")') AS q(j),\n       LATERAL (SELECT j #>> '{}') AS s(t)\n",
+        "comment": null,
+        "arguments": "v jsonb",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.richtext_text(v jsonb)\n RETURNS text\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT coalesce(string_agg(t, ''), '')\n  FROM jsonb_path_query(v, 'strict $.**.text ? (@.type() == \"string\")') AS q(j),\n       LATERAL (SELECT j #>> '{}') AS s(t)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "claim",
+        "identityArguments": "claim_path text",
+        "identityTypes": "text",
+        "returnType": "jsonb",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT _supatype.jwt_claim(claim_path);\n",
+        "comment": null,
+        "arguments": "claim_path text",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.claim(claim_path text)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT _supatype.jwt_claim(claim_path);\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "claim_text",
+        "identityArguments": "claim_path text",
+        "identityTypes": "text",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT _supatype.jwt_claim_text(claim_path);\n",
+        "comment": null,
+        "arguments": "claim_path text",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.claim_text(claim_path text)\n RETURNS text\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT _supatype.jwt_claim_text(claim_path);\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "email",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT COALESCE(_supatype.jwt_claims() ->> 'email', '');\n",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.email()\n RETURNS text\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT COALESCE(_supatype.jwt_claims() ->> 'email', '');\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "jwt",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "jsonb",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT _supatype.jwt_claims();\n",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.jwt()\n RETURNS jsonb\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT _supatype.jwt_claims();\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "role",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "text",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT _supatype.jwt_role();\n",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.role()\n RETURNS text\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT _supatype.jwt_role();\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "roles",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "text[]",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT ARRAY(\n      SELECT jsonb_array_elements_text(\n        COALESCE(_supatype.jwt_claims() -> 'roles', '[]'::jsonb)\n      )\n    );\n  ",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.roles()\n RETURNS text[]\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT ARRAY(\n      SELECT jsonb_array_elements_text(\n        COALESCE(_supatype.jwt_claims() -> 'roles', '[]'::jsonb)\n      )\n    );\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "auth",
+        "name": "uid",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "uuid",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  SELECT _supatype.jwt_uid();\n",
+        "comment": null,
+        "arguments": "",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION auth.uid()\n RETURNS uuid\n LANGUAGE sql\n STABLE\nAS $function$\n  SELECT _supatype.jwt_uid();\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_create_assignment",
+        "identityArguments": "assignment public.assignment, not_in_graphql boolean",
+        "identityTypes": "public.assignment, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  ",
+        "comment": null,
+        "arguments": "assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_create_assignment(assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_create_badge",
+        "identityArguments": "badge public.badge, not_in_graphql boolean",
+        "identityTypes": "public.badge, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  ",
+        "comment": null,
+        "arguments": "badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_create_badge(badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_create_membership",
+        "identityArguments": "membership public.membership, not_in_graphql boolean",
+        "identityTypes": "public.membership, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  ",
+        "comment": null,
+        "arguments": "membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_create_membership(membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_create_tag",
+        "identityArguments": "tag public.tag, not_in_graphql boolean",
+        "identityTypes": "public.tag, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  ",
+        "comment": null,
+        "arguments": "tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_create_tag(tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_delete_assignment",
+        "identityArguments": "assignment public.assignment, not_in_graphql boolean",
+        "identityTypes": "public.assignment, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  ",
+        "comment": null,
+        "arguments": "assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_delete_assignment(assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_delete_badge",
+        "identityArguments": "badge public.badge, not_in_graphql boolean",
+        "identityTypes": "public.badge, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  ",
+        "comment": null,
+        "arguments": "badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_delete_badge(badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_delete_membership",
+        "identityArguments": "membership public.membership, not_in_graphql boolean",
+        "identityTypes": "public.membership, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  ",
+        "comment": null,
+        "arguments": "membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_delete_membership(membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_delete_tag",
+        "identityArguments": "tag public.tag, not_in_graphql boolean",
+        "identityTypes": "public.tag, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  ",
+        "comment": null,
+        "arguments": "tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_delete_tag(tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_read_assignment",
+        "identityArguments": "assignment public.assignment, not_in_graphql boolean",
+        "identityTypes": "public.assignment, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  ",
+        "comment": null,
+        "arguments": "assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_read_assignment(assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_read_badge",
+        "identityArguments": "badge public.badge, not_in_graphql boolean",
+        "identityTypes": "public.badge, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  ",
+        "comment": null,
+        "arguments": "badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_read_badge(badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_read_membership",
+        "identityArguments": "membership public.membership, not_in_graphql boolean",
+        "identityTypes": "public.membership, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  ",
+        "comment": null,
+        "arguments": "membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_read_membership(membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_read_tag",
+        "identityArguments": "tag public.tag, not_in_graphql boolean",
+        "identityTypes": "public.tag, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  ",
+        "comment": null,
+        "arguments": "tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_read_tag(tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_update_assignment",
+        "identityArguments": "assignment public.assignment, not_in_graphql boolean",
+        "identityTypes": "public.assignment, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  ",
+        "comment": null,
+        "arguments": "assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_update_assignment(assignment public.assignment, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"assignment\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_update_badge",
+        "identityArguments": "badge public.badge, not_in_graphql boolean",
+        "identityTypes": "public.badge, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  ",
+        "comment": null,
+        "arguments": "badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_update_badge(badge public.badge, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"badge\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_update_membership",
+        "identityArguments": "membership public.membership, not_in_graphql boolean",
+        "identityTypes": "public.membership, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  ",
+        "comment": null,
+        "arguments": "membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_update_membership(membership public.membership, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"membership\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "public",
+        "name": "can_update_tag",
+        "identityArguments": "tag public.tag, not_in_graphql boolean",
+        "identityTypes": "public.tag, boolean",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  ",
+        "comment": null,
+        "arguments": "tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean",
+        "config": [],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION public.can_update_tag(tag public.tag, not_in_graphql boolean DEFAULT NULL::boolean)\n RETURNS boolean\n LANGUAGE sql\n STABLE\nAS $function$\n    SELECT FALSE\n      FROM (SELECT ($1).*) AS \"tag\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "supatype",
+        "name": "increment",
+        "identityArguments": "model_table text, record_id text, deltas jsonb, \"returning\" boolean",
+        "identityTypes": "text, text, jsonb, boolean",
+        "returnType": "jsonb",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  ",
+        "comment": null,
+        "arguments": "model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false",
+        "config": [
+          "search_path=pg_catalog, public, extensions"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.increment(model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      }
+    ],
+    "views": [],
+    "schemas": [
+      {
+        "name": "_platform",
+        "comment": null
+      },
+      {
+        "name": "auth",
+        "comment": null
+      },
+      {
+        "name": "public",
+        "comment": "standard public schema"
+      }
+    ],
+    "sequences": [
+      {
+        "schema": "_supatype",
+        "name": "realtime_outbox_id_seq",
+        "ownedBy": "realtime_outbox.id",
+        "comment": null
+      }
+    ],
+    "enumTypes": [],
+    "tableGrants": [
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "anon",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "authenticated",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "service_role",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "grantee": "authenticated",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "grantee": "service_role",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "public",
+        "table": "assignment",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "public",
+        "table": "badge",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "public",
+        "table": "membership",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "public",
+        "table": "membership_tag",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "public",
+        "table": "tag",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      }
+    ],
+    "columnGrants": [],
+    "securityLabels": [],
+    "cronJobs": [],
+    "rlsAttributes": [
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "d"
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "d"
+      },
+      {
+        "schema": "auth",
+        "table": "users",
+        "enabled": false,
+        "forced": false,
+        "replicaIdentity": "d"
+      },
+      {
+        "schema": "public",
+        "table": "assignment",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "f"
+      },
+      {
+        "schema": "public",
+        "table": "badge",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "f"
+      },
+      {
+        "schema": "public",
+        "table": "membership",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "f"
+      },
+      {
+        "schema": "public",
+        "table": "membership_tag",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "f"
+      },
+      {
+        "schema": "public",
+        "table": "tag",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "f"
+      }
+    ],
+    "policies": [
+      {
+        "schema": "_supatype",
+        "table": "counted_models",
+        "name": "counted_models_reachable",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "anon",
+          "authenticated",
+          "service_role"
+        ],
+        "usingExpr": "has_any_column_privilege(( SELECT c.oid\n   FROM (pg_class c\n     JOIN pg_namespace n ON ((n.oid = c.relnamespace)))\n  WHERE ((n.nspname = counted_models.write_schema) AND (c.relname = counted_models.write_relation))), 'SELECT, INSERT, UPDATE'::text)",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "name": "realtime_outbox_delete",
+        "command": "d",
+        "permissive": true,
+        "roles": [
+          "authenticated"
+        ],
+        "usingExpr": "(NOT (sender IS DISTINCT FROM ( SELECT _supatype.jwt_uid() AS jwt_uid)))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "name": "realtime_outbox_insert",
+        "command": "a",
+        "permissive": true,
+        "roles": [
+          "authenticated"
+        ],
+        "usingExpr": null,
+        "checkExpr": "((_supatype.realtime_send_refusal(topic, event, payload) IS NULL) AND (NOT (sender IS DISTINCT FROM ( SELECT _supatype.jwt_uid() AS jwt_uid))))",
+        "comment": null
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "name": "realtime_outbox_select",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "authenticated"
+        ],
+        "usingExpr": "(NOT (sender IS DISTINCT FROM ( SELECT _supatype.jwt_uid() AS jwt_uid)))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "_supatype",
+        "table": "realtime_outbox",
+        "name": "realtime_outbox_service",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "service_role"
+        ],
+        "usingExpr": "true",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "assignment",
+        "name": "assignment_studio_read",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "assignment",
+        "name": "assignment_studio_write",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "badge",
+        "name": "badge_studio_read",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "badge",
+        "name": "badge_studio_write",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership",
+        "name": "membership_studio_read",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership",
+        "name": "membership_studio_write",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership_tag",
+        "name": "membership_tag_select",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((EXISTS ( SELECT 1\n   FROM public.membership\n  WHERE ((membership.org = membership_tag.membership_org) AND (membership.seat = membership_tag.membership_seat)))) AND (EXISTS ( SELECT 1\n   FROM public.tag\n  WHERE (tag.id = membership_tag.tag_id))))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership_tag",
+        "name": "membership_tag_studio_read",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "membership_tag",
+        "name": "membership_tag_studio_write",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "tag",
+        "name": "tag_studio_read",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = ANY (ARRAY['read'::text, 'write'::text])) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "public",
+        "table": "tag",
+        "name": "tag_studio_write",
+        "command": "*",
+        "permissive": true,
+        "roles": [
+          "public"
+        ],
+        "usingExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "checkExpr": "((( SELECT _supatype.jwt_claim_text('supatype_studio'::text) AS jwt_claim_text) = 'write'::text) AND (current_setting('supatype.in_rule'::text, true) IS DISTINCT FROM 'on'::text))",
+        "comment": null
+      }
+    ],
+    "engineTables": [
+      {
+        "schema": "_supatype",
+        "tables": [
+          {
+            "schema": "_supatype",
+            "name": "counted_models",
+            "columns": [
+              {
+                "name": "table_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 1,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "schema_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 2,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "model_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 3,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "primary_key",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 4,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "primary_key_type",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 5,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "counted_columns",
+                "dataType": "jsonb",
+                "udtName": "jsonb",
+                "nullable": false,
+                "default": "'{}'::jsonb",
+                "ordinalPosition": 6,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "drafts",
+                "dataType": "boolean",
+                "udtName": "bool",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 7,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "write_schema",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 8,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "write_relation",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 9,
+                "numericPrecision": null,
+                "numericScale": null
+              }
+            ],
+            "comment": null
+          },
+          {
+            "schema": "_supatype",
+            "name": "realtime_outbox",
+            "columns": [
+              {
+                "name": "id",
+                "dataType": "bigint",
+                "udtName": "int8",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 1,
+                "numericPrecision": 64,
+                "numericScale": 0,
+                "isIdentity": true,
+                "identityGeneration": "ALWAYS"
+              },
+              {
+                "name": "topic",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 2,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "event",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 3,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "payload",
+                "dataType": "jsonb",
+                "udtName": "jsonb",
+                "nullable": false,
+                "default": "'{}'::jsonb",
+                "ordinalPosition": 4,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "sender",
+                "dataType": "uuid",
+                "udtName": "uuid",
+                "nullable": true,
+                "default": null,
+                "ordinalPosition": 5,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "created_at",
+                "dataType": "timestamp with time zone",
+                "udtName": "timestamptz",
+                "nullable": false,
+                "default": "now()",
+                "ordinalPosition": 6,
+                "numericPrecision": null,
+                "numericScale": null
+              }
+            ],
+            "comment": null
+          }
+        ],
+        "indexes": [
+          {
+            "table": "counted_models",
+            "name": "counted_models_pkey",
+            "columns": [
+              "table_name"
+            ],
+            "unique": true,
+            "method": "btree",
+            "isPrimary": true,
+            "comment": null,
+            "expressions": null,
+            "predicate": null,
+            "definition": "CREATE UNIQUE INDEX counted_models_pkey ON _supatype.counted_models USING btree (table_name)",
+            "include": [],
+            "options": ""
+          },
+          {
+            "table": "realtime_outbox",
+            "name": "realtime_outbox_pkey",
+            "columns": [
+              "id"
+            ],
+            "unique": true,
+            "method": "btree",
+            "isPrimary": true,
+            "comment": null,
+            "expressions": null,
+            "predicate": null,
+            "definition": "CREATE UNIQUE INDEX realtime_outbox_pkey ON _supatype.realtime_outbox USING btree (id)",
+            "include": [],
+            "options": ""
+          }
+        ],
+        "constraints": [
+          {
+            "table": "counted_models",
+            "name": "counted_models_pkey",
+            "constraintType": "primaryKey",
+            "columns": [
+              "table_name"
+            ],
+            "foreignTable": null,
+            "foreignSchema": null,
+            "foreignColumns": null,
+            "checkExpression": null,
+            "onDelete": null,
+            "definition": null,
+            "comment": null
+          },
+          {
+            "table": "realtime_outbox",
+            "name": "realtime_outbox_pkey",
+            "constraintType": "primaryKey",
+            "columns": [
+              "id"
+            ],
+            "foreignTable": null,
+            "foreignSchema": null,
+            "foreignColumns": null,
+            "checkExpression": null,
+            "onDelete": null,
+            "definition": null,
+            "comment": null
+          }
+        ]
+      }
+    ],
+    "pending": []
+  }
+}

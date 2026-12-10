@@ -334,3 +334,30 @@ fn a_key_of_a_type_that_cannot_be_cast_safely_leaves_the_model_out() {
         assert!(!sql.contains("VALUES ('keyed'"), "{pg_type}: {sql}");
     }
 }
+
+/// A number field that is also a link column to a model with a two-field key names a row of that
+/// model, so adding to it re-points the row.
+#[test]
+fn a_number_shared_with_a_composite_link_is_not_counted() {
+    let membership = model(
+        "Membership",
+        "membership",
+        json!({ "org": key("text", "TEXT"), "seat": key("integer", "INTEGER") }),
+    );
+    let link = json!({ "kind": "relation", "cardinality": "belongsTo", "target": "Membership",
+                       "annotations": { "db": { "foreignKeys": ["org", "seat"] } } });
+    let fields = json!({
+        "id": key("uuid", "UUID"),
+        "n": field("integer", "INTEGER"),
+        "org": field("text", "TEXT"),
+        "seat": field("integer", "INTEGER"),
+        "membership": link,
+    });
+    let ast = schema(vec![membership, model("Counter", "counters", fields)]);
+    let row = counted(&ast);
+    assert!(row.contains("\"n\":\"integer\""), "n is counted: {row}");
+    assert!(
+        !row.contains("\"seat\""),
+        "the shared link column is left out: {row}"
+    );
+}
