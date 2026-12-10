@@ -438,6 +438,23 @@ pub fn access_rule_to_expr(
     rule: &AccessRule,
     schema: &str,
 ) -> String {
+    rule_expr(ast, model, rule, schema, true)
+}
+
+/// [`access_rule_to_expr`], with `owns_columns` saying whether `model` is the table the rule's
+/// bare columns belong to. A claim is read as a column's type only when it is: against a model
+/// that merely stands in for a table with none, a column of the same name may have another type.
+fn rule_expr(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    rule: &AccessRule,
+    schema: &str,
+    owns_columns: bool,
+) -> String {
+    let side = |operand: &Operand, other: &Operand| match owns_columns {
+        true => compared_in_model(ast, model, operand, other),
+        false => compared_operand_expr(operand, other),
+    };
     match rule {
         // Constraint-only nodes. The CLI refuses them inside `access`, so reaching here means a
         // hand-written AST; rendering FALSE denies rather than silently granting.
@@ -451,18 +468,16 @@ pub fn access_rule_to_expr(
         AccessRule::Authenticated => format!("{AUTH_UID} IS NOT NULL"),
         AccessRule::Owner { field } => owner_access_expr(ast, model, field, schema),
         AccessRule::Role { roles } => role_matches(AUTH_ROLE, roles),
-        AccessRule::Any { rules } => join_rules(ast, model, rules, "OR", schema),
-        AccessRule::All { rules } => join_rules(ast, model, rules, "AND", schema),
+        AccessRule::Any { rules } => join_rules(ast, model, rules, "OR", schema, owns_columns),
+        AccessRule::All { rules } => join_rules(ast, model, rules, "AND", schema, owns_columns),
         AccessRule::Not { rule } => {
-            format!("NOT ({})", access_rule_to_expr(ast, model, rule, schema))
+            format!(
+                "NOT ({})",
+                rule_expr(ast, model, rule, schema, owns_columns)
+            )
         }
         AccessRule::Compare { left, op, right } => {
-            format!(
-                "{} {} {}",
-                compared_in_model(ast, model, left, right),
-                op.sql(),
-                compared_in_model(ast, model, right, left)
-            )
+            format!("{} {} {}", side(left, right), op.sql(), side(right, left))
         }
         AccessRule::NullCheck { operand, is_null } => {
             let test = if *is_null { "IS NULL" } else { "IS NOT NULL" };
@@ -597,7 +612,13 @@ pub(crate) fn rows_filter_sql(
     schema: &str,
 ) -> String {
     let inner_model = ast.models.iter().find(|m| db_table_name(m) == table);
-    let inner_expr = access_rule_to_expr(ast, inner_model.unwrap_or(model), rule, schema);
+    let inner_expr = rule_expr(
+        ast,
+        inner_model.unwrap_or(model),
+        rule,
+        schema,
+        inner_model.is_some(),
+    );
     qualify_bare_columns(&inner_expr, table)
 }
 
@@ -753,11 +774,12 @@ fn join_rules(
     rules: &[AccessRule],
     joiner: &str,
     schema: &str,
+    owns_columns: bool,
 ) -> String {
     let parts: Vec<String> = rules
         .iter()
         .map(|r| {
-            let expr = access_rule_to_expr(ast, model, r, schema);
+            let expr = rule_expr(ast, model, r, schema, owns_columns);
             if matches!(r, AccessRule::Any { .. } | AccessRule::All { .. }) {
                 format!("({expr})")
             } else {
@@ -834,7 +856,8 @@ pub(crate) fn compared_operand_expr(operand: &Operand, other: &Operand) -> Strin
 enum ColumnReading {
     /// smallint, integer or bigint.
     WholeNumber,
-    /// numeric or floating point.
+    /// numeric. Not a float: a numeric claim cast to double precision raises on an out of range
+    /// value such as 1e400, so a float column keeps the text reading and the push is refused.
     Number,
     Boolean,
 }
@@ -885,7 +908,7 @@ fn column_reading(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<Col
     })?;
     match field {
         FieldAst::Boolean(_) => Some(ColumnReading::Boolean),
-        FieldAst::Decimal(_) | FieldAst::Float(_) => Some(ColumnReading::Number),
+        FieldAst::Decimal(_) => Some(ColumnReading::Number),
         _ => None,
     }
 }

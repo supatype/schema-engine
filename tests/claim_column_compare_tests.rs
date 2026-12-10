@@ -116,3 +116,86 @@ fn the_column_side_is_never_cast_so_its_index_stays_usable() {
         assert!(sql.starts_with(&format!("\"{column}\" = ")), "{sql}");
     }
 }
+
+/// A `Seat` keyed by (org text, id bigint) and a `Booking` whose `seat` link has a column for each,
+/// so one relation holds a text link column and a whole-number one.
+fn composite_schema() -> SchemaAst {
+    let key = |kind: &str| json!({ "kind": kind, "primaryKey": true, "required": true });
+    let seat = json!({
+        "name": "Seat",
+        "fields": { "org": key("text"), "id": key("bigInt") },
+        "options": { "timestamps": false, "softDelete": false },
+        "annotations": { "db": { "tableName": "seat", "indexes": [] }, "platform": {} }
+    });
+    let booking = json!({
+        "name": "Booking",
+        "fields": {
+            "id": { "kind": "serial", "primaryKey": true, "required": true },
+            "seat": { "kind": "relation", "cardinality": "belongsTo", "target": "Seat",
+                      "required": true,
+                      "annotations": { "db": { "foreignKeys": ["seat_org", "seat_id"] } } }
+        },
+        "options": { "timestamps": false, "softDelete": false },
+        "annotations": { "db": { "tableName": "booking", "indexes": [] }, "platform": {} }
+    });
+    parser::parse(&json!({ "astVersion": 2, "models": [seat, booking] }).to_string())
+        .expect("composite fixture parses")
+}
+
+fn compiled_in(ast: &SchemaAst, model: usize, column: &str) -> String {
+    let rule: AccessRule = serde_json::from_value(json!({
+        "type": "compare", "op": "eq",
+        "left": { "kind": "claim", "path": "shop" },
+        "right": { "kind": "column", "name": column } }))
+    .expect("rule parses");
+    access_rule_to_expr(ast, &ast.models[model], &rule, "public")
+}
+
+// Each link column of a composite relation has the type of the key column it pairs with, not the
+// type of the first one: the text link stays text and the bigint one reads as a whole number.
+#[test]
+fn each_column_of_a_composite_link_reads_as_the_key_column_it_pairs_with() {
+    let ast = composite_schema();
+    assert_eq!(
+        compiled_in(&ast, 1, "seat_org"),
+        format!("{TEXT} = \"seat_org\"")
+    );
+    assert_eq!(
+        compiled_in(&ast, 1, "seat_id"),
+        format!("{WHOLE_NUMBER} = \"seat_id\"")
+    );
+}
+
+// A float column is compared as the text it always was: a numeric claim cast to double precision
+// could raise on a value out of range, so the push is refused as before rather than the query.
+#[test]
+fn a_claim_against_a_float_column_keeps_the_text_reading() {
+    let mut doc = json!({ "astVersion": 2, "models": [{
+        "name": "Reading",
+        "fields": { "id": { "kind": "serial", "primaryKey": true, "required": true },
+                    "ratio": { "kind": "float", "required": true } },
+        "options": { "timestamps": false, "softDelete": false },
+        "annotations": { "db": { "tableName": "readings", "indexes": [] } }
+    }]});
+    doc["astVersion"] = json!(2);
+    let ast = parser::parse(&doc.to_string()).expect("float fixture parses");
+    assert_eq!(compiled_in(&ast, 0, "ratio"), format!("{TEXT} = \"ratio\""));
+}
+
+// A `Rows` source that is no model (a junction table) is filtered against the model the rule sits
+// on, which only stands in for it. That model's `big` column says nothing about the junction's
+// column of the same name, so the claim keeps the text reading there.
+#[test]
+fn a_claim_in_a_filter_over_a_table_that_is_no_model_keeps_the_text_reading() {
+    let rule: AccessRule = serde_json::from_value(json!({
+        "type": "in", "column": "id",
+        "source": { "kind": "rows", "table": "widget_tags", "column": "widget_id",
+            "where": { "type": "compare", "op": "eq",
+                "left": { "kind": "claim", "path": "shop" },
+                "right": { "kind": "column", "name": "big" } } } }))
+    .expect("rule parses");
+    let ast = schema();
+    let sql = access_rule_to_expr(&ast, &ast.models[0], &rule, "public");
+    assert!(sql.contains(&format!("{TEXT} = ")), "{sql}");
+    assert!(!sql.contains("::bigint"), "{sql}");
+}
