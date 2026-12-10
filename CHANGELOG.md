@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/supatype/schema-engine/compare/v0.14.0...v0.14.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **generate:** type a one-field link column as its target's key is ([#183](https://github.com/supatype/schema-engine/issues/183)) ([926d486](https://github.com/supatype/schema-engine/commit/926d4868ea9c8f2cd3b8b14061ed16dfd8c7abc9))
+
 ## [0.14.0](https://github.com/supatype/schema-engine/compare/v0.13.0...v0.14.0) (2026-12-10)
 
 
