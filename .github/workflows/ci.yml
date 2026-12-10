@@ -90,6 +90,7 @@ jobs:
             --test increment_tests \
             --test admin_labels_tests \
             --test admin_list_columns_tests \
+            --test one_field_key_link_type_tests \
             --test admin_primary_key_tests \
             --test admin_composite_relation_tests \
             --test admin_default_sort_tests \

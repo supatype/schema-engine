@@ -292,10 +292,14 @@ fn columns_of(ast: &SchemaAst, model: &ModelAst) -> Vec<SeedColumn> {
                 {
                     continue;
                 }
+                // Typed as the target's key is; a target without one keeps the UUID default.
+                let (kind, array) =
+                    crate::parser::accessors::link_target_key_field(ast, &relation.target)
+                        .map_or((ScalarKind::Uuid, false), kind_of);
                 columns.push(SeedColumn {
                     name: key,
-                    kind: ScalarKind::Uuid,
-                    array: false,
+                    kind,
+                    array,
                     nullable: !relation.required,
                     has_default: false,
                     optional_on_insert: !relation.required,
