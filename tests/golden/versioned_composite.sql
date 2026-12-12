@@ -2587,6 +2587,90 @@ CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(
   END;
   $fn$;
 
+-- Whether the caller can read the row of `p_schema.p_table` keyed `p_record`: the table's own read
+-- policy, applied as the caller. The trigger path passes the table's identity, which it knows, so
+-- a caller who may not read the registry (`anon`) is answered too.
+CREATE OR REPLACE FUNCTION _supatype.row_visible(
+  p_schema text, p_table text, p_key text, p_type text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    visible boolean;
+  BEGIN
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)
+      INTO visible USING p_record;
+    RETURN visible;
+  END;
+  $fn$;
+
+-- [`row_visible`] for a record of a versioned model, named by its table.
+CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(p_table);
+  BEGIN
+    RETURN _supatype.row_visible(entry."schema_name", entry."table_name", entry."primary_key",
+      entry."primary_key_type", p_record);
+  END;
+  $fn$;
+
+-- Refuse a caller who cannot read a record: `42501` with a JSON DETAIL the server maps by `code`.
+-- A record that does not exist is refused the same way, so the answer says nothing of which.
+CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table text, p_record text)
+  RETURNS void LANGUAGE plpgsql SET search_path = '' AS $fn$
+  BEGIN
+    RAISE EXCEPTION USING ERRCODE = '42501',
+      MESSAGE = format('record %s of "%s.%s" does not exist or cannot be read', p_record, p_schema, p_table),
+      DETAIL = format('{"code":"record_not_visible","table":%s,"key":%s}',
+        to_json(p_table)::text, to_json(p_record)::text),
+      SCHEMA = p_schema, TABLE = p_table;
+  END;
+  $fn$;
+
+-- Refuse a call from anywhere but a trigger. The functions that take a version run as their owner
+-- and are reached through the version triggers, which check the caller first; called directly,
+-- they would skip that check.
+CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  BEGIN
+    IF pg_catalog.pg_trigger_depth() < 1 THEN
+      RAISE EXCEPTION USING ERRCODE = '42501',
+        MESSAGE = 'a version is taken only by the version triggers, at commit';
+    END IF;
+  END;
+  $fn$;
+
+-- Whether a record exists, whoever can read it. Only from a trigger, which has already found the
+-- caller cannot read it and must tell a record gone from one hidden.
+CREATE OR REPLACE FUNCTION _supatype.record_exists(p_table text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(p_table);
+    found_it boolean;
+  BEGIN
+    PERFORM _supatype.refuse_outside_trigger();
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry."schema_name",
+      entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO found_it USING p_record;
+    RETURN found_it;
+  END;
+  $fn$;
+
+-- The newest version of each record of a model taking one version per save.
+CREATE TABLE IF NOT EXISTS "_supatype"."version_heads" (
+    "table_name" TEXT NOT NULL,
+    "record_id" TEXT NOT NULL,
+    "version" INTEGER NOT NULL,
+    "label" TEXT,
+    PRIMARY KEY ("table_name", "record_id")
+);
+
+ALTER TABLE "_supatype"."version_heads" ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "version_heads_readable" ON "_supatype"."version_heads";
+CREATE POLICY "version_heads_readable" ON "_supatype"."version_heads"
+  FOR SELECT TO authenticated, service_role USING (_supatype.record_visible("table_name", "record_id"));
+REVOKE ALL ON "_supatype"."version_heads" FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON "_supatype"."version_heads" TO authenticated, service_role;
+
 -- The rows of each included relation of a record, keyed by relation: a hasMany's as an array in
 -- key order, a hasOne's as one object or null.
 CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versioned_models, p_record text)
@@ -2616,52 +2700,118 @@ CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versione
   END;
   $fn$;
 
--- Take one version of a record, once per transaction: the first event for it does the work and
--- the rest return. Runs at commit, from the deferred triggers. A record gone by then records
--- nothing; its versions go with it.
+-- Which physical rows a record and its included rows are now: every write makes a new row version
+-- with its own `ctid`, so two equal fingerprints in one transaction mean nothing was written
+-- between them. Far cheaper than the snapshot it stands for.
+CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versioned_models, p_record text)
+  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    inc jsonb;
+    part text;
+    parts text;
+  BEGIN
+    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',
+      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO parts USING p_record;
+    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
+      EXECUTE format(
+        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',
+        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type")
+        INTO part USING p_record;
+      parts := concat_ws('|', parts, inc ->> 'field', part);
+    END LOOP;
+    RETURN md5(parts);
+  END;
+  $fn$;
+
+-- Record the first version of a record in this transaction: checked against the version the
+-- write expected, labelled, and noted as the record's newest for `current_version`.
+CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(
+  entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text)
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    newest jsonb := _supatype.newest_version(entry."table_name", p_record);
+    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;
+    label integer[];
+  BEGIN
+    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);
+    IF entry."labels" IS NOT NULL THEN
+      label := _supatype.next_version_label(newest);
+    END IF;
+    EXECUTE format('INSERT INTO %I.%I ("record_id", "version", "status", "data", "children",
+        "change_summary", "created_by", "taken_in", "fingerprint"%s)
+      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',
+      entry."schema_name", entry."versions_table",
+      CASE WHEN label IS NULL THEN '' ELSE ', "major", "minor", "patch"' END,
+      entry."primary_key_type", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)
+      USING p_record, next_version, data, _supatype.aggregate_children(entry, p_record),
+            _supatype.version_change_summary(), _supatype.jwt_uid(), fingerprint,
+            label[1], label[2], label[3];
+    INSERT INTO _supatype.version_heads ("table_name", "record_id", "version", "label")
+      VALUES (entry."table_name", p_record, next_version, array_to_string(label, '.'))
+      ON CONFLICT ("table_name", "record_id")
+      DO UPDATE SET "version" = EXCLUDED."version", "label" = EXCLUDED."label";
+  END;
+  $fn$;
+
+-- Take a record's version for this transaction. The first event for it records one; a later one
+-- finds it by the transaction that took it and, when the record or its included rows were written
+-- since (a statement after `SET CONSTRAINTS ... IMMEDIATE`), takes it again in place, so the
+-- version is the state the transaction commits. A record gone by then records nothing.
 CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)
   RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(p_table);
-    marker text := p_table || ':' || p_record;
-    done jsonb := COALESCE(NULLIF(current_setting('supatype.versioned', true), ''), '[]')::jsonb;
     data jsonb;
-    newest jsonb;
-    label integer[];
-    columns text := '"record_id", "version", "status", "data", "children", "change_summary", "created_by"';
-    placeholders text := '$1::%s, $2, ''published'', $3, $4, $5, $6';
+    fingerprint text;
+    mine jsonb;
   BEGIN
-    IF done ? marker THEN
-      RETURN;
-    END IF;
-    PERFORM set_config('supatype.versioned', (done || to_jsonb(marker))::text, true);
+    PERFORM _supatype.refuse_outside_trigger();
     -- One save of a record at a time: a second waits here, then sees the first's version.
-    PERFORM pg_advisory_xact_lock(hashtextextended(marker, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));
     EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
       entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
       INTO data USING p_record;
     IF data IS NULL THEN
       RETURN;
     END IF;
-    newest := _supatype.newest_version(p_table, p_record);
-    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);
-    IF entry."labels" IS NOT NULL THEN
-      label := _supatype.next_version_label(newest);
-      columns := columns || ', "major", "minor", "patch"';
-      placeholders := placeholders || ', $7, $8, $9';
-    END IF;
-    EXECUTE format('INSERT INTO %I.%I (' || columns || ') VALUES (' || placeholders || ')',
+    fingerprint := _supatype.aggregate_fingerprint(entry, p_record);
+    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v."record_id" = $1::%s
+        AND v."taken_in" = pg_catalog.pg_current_xact_id() ORDER BY v."version" DESC LIMIT 1',
       entry."schema_name", entry."versions_table", entry."primary_key_type")
-      USING p_record, COALESCE((newest ->> 'version')::integer, 0) + 1, data,
-            _supatype.aggregate_children(entry, p_record), _supatype.version_change_summary(),
-            _supatype.jwt_uid(), label[1], label[2], label[3];
+      INTO mine USING p_record;
+    IF mine IS NULL THEN
+      PERFORM _supatype.insert_aggregate_version(entry, p_record, data, fingerprint);
+    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN
+      EXECUTE format('UPDATE %I.%I SET "data" = $3, "children" = $4, "fingerprint" = $5
+          WHERE "record_id" = $1::%s AND "version" = $2',
+        entry."schema_name", entry."versions_table", entry."primary_key_type")
+        USING p_record, (mine ->> 'version')::integer, data,
+              _supatype.aggregate_children(entry, p_record), fingerprint;
+    END IF;
   END;
   $fn$;
 
--- The function behind every deferred trigger: the record of `TG_ARGV[0]` the row names through
+-- One record a trigger event names: versioned when the caller can read it, refused when it exists
+-- and the caller cannot, so nobody versions, and then reads, a record hidden from them. Runs as
+-- the caller, before anything that runs as the owner.
+CREATE OR REPLACE FUNCTION _supatype.version_record(
+  p_schema text, p_table text, p_key text, p_type text, p_record text)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  BEGIN
+    IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN
+      PERFORM _supatype.take_aggregate_version(p_table, p_record);
+    ELSIF _supatype.record_exists(p_table, p_record) THEN
+      PERFORM _supatype.refuse_hidden_record(p_schema, p_table, p_record);
+    END IF;
+  END;
+  $fn$;
+
+-- The function behind every deferred trigger, as the caller: the record of table `TG_ARGV[0]`
+-- (in schema `TG_ARGV[2]`, keyed by `TG_ARGV[3]` of type `TG_ARGV[4]`) the row names through
 -- column `TG_ARGV[1]`, before and after the write. A child moved to another record versions both.
 CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
   DECLARE
     new_key text;
     old_key text;
@@ -2673,10 +2823,10 @@ CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change() RETURNS trigger
       old_key := to_jsonb(OLD) ->> TG_ARGV[1];
     END IF;
     IF new_key IS NOT NULL THEN
-      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], new_key);
+      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);
     END IF;
     IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN
-      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], old_key);
+      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);
     END IF;
     RETURN NULL;
   END;
@@ -2740,24 +2890,16 @@ CREATE OR REPLACE FUNCTION "supatype".list_versions(model_table text, record_id 
   $fn$;
 
 -- The record's newest version as `{version, label}`, for a form to send back as its expected
--- version, or NULL when the caller cannot see the record or it has no version yet. The record is
--- looked up as the caller, so the number is only told for a record the caller may read.
+-- version, or NULL when the caller cannot read the record or it has no version yet. Read from
+-- `version_heads`, whose policy is the record's own read rule applied as the caller, so nothing
+-- is told about a record the caller cannot read. A model taking its versions per write, not per
+-- save, keeps no heads and answers NULL: it has no expected-version check to fill.
 CREATE OR REPLACE FUNCTION "supatype".current_version(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
-  DECLARE
-    entry _supatype.versioned_models := _supatype.versioned_model(model_table);
-    visible boolean;
-    newest jsonb;
-  BEGIN
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)',
-      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
-      INTO visible USING record_id;
-    newest := CASE WHEN visible THEN _supatype.newest_version(model_table, record_id) END;
-    IF newest IS NULL THEN
-      RETURN NULL;
-    END IF;
-    RETURN jsonb_build_object('version', newest -> 'version', 'label', _supatype.version_label(newest));
-  END;
+  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+    SELECT jsonb_build_object('version', h."version", 'label', h."label")
+      FROM _supatype.version_heads h
+     WHERE h."table_name" = (_supatype.versioned_model(model_table))."table_name"
+       AND h."record_id" = current_version.record_id;
   $fn$;
 
 -- One version with its content: the record's row (`data`) and its included rows (`children`).
@@ -2905,7 +3047,9 @@ CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(
 
 -- Restore a version of a record that keeps no drafts: its row and each included relation's rows
 -- become the snapshot's, in one transaction, as the caller, so the model's rules apply. The
--- restore is itself a new version. `expected_version` refuses it when the record moved on.
+-- restore is itself a new version. A caller who cannot read the record is refused before anything
+-- about it is looked up. `expected_version` refuses it at commit when the record moved on, as any
+-- other save; only a model taking one version per save (`include` or `labels`) checks one.
 CREATE OR REPLACE FUNCTION "supatype".restore_to_version(
   model_table text, record_id text, version text, expected_version text DEFAULT NULL)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
@@ -2918,12 +3062,17 @@ CREATE OR REPLACE FUNCTION "supatype".restore_to_version(
       RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry."model_name"
         USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';
     END IF;
+    IF NOT _supatype.record_visible(model_table, record_id) THEN
+      PERFORM _supatype.refuse_hidden_record(entry."schema_name", entry."table_name", record_id);
+    END IF;
+    IF expected_version IS NOT NULL AND entry."labels" IS NULL AND entry."include" = '[]'::jsonb THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',
+        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';
+    END IF;
     target := _supatype.find_version(entry, record_id, version);
     IF expected_version IS NOT NULL THEN
       PERFORM set_config('supatype.expected_version', expected_version, true);
     END IF;
-    PERFORM _supatype.refuse_stale_version(
-      entry, record_id, _supatype.newest_version(model_table, record_id));
     PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');
     FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
       CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));
@@ -2935,13 +3084,18 @@ CREATE OR REPLACE FUNCTION "supatype".restore_to_version(
   END;
   $fn$;
 
--- The trigger path runs as its owner and is nobody's to call: a direct call could snapshot a record
--- its caller cannot read into a version row they can.
+-- What runs as the owner is nobody's to call but the version triggers'. The triggers run as the
+-- writer, so whoever may write a versioned table needs to reach the two the trigger calls, and
+-- each of those refuses a call from outside a trigger. The rest is reached only through them.
 REVOKE ALL ON FUNCTION _supatype.aggregate_children(_supatype.versioned_models, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.aggregate_fingerprint(_supatype.versioned_models, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.insert_aggregate_version(_supatype.versioned_models, text, jsonb, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION _supatype.take_aggregate_version(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.record_exists(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.take_aggregate_version(text, text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION _supatype.record_exists(text, text) TO anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION _supatype.note_aggregate_change() FROM PUBLIC;
-REVOKE ALL ON FUNCTION _supatype.newest_version(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION _supatype.newest_version(text, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION _supatype.newest_version(text, text) FROM PUBLIC, authenticated, service_role;
 
 GRANT EXECUTE ON FUNCTION "supatype".list_versions(text, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION "supatype".current_version(text, text) TO authenticated, service_role;

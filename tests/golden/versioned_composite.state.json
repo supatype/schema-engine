@@ -1787,6 +1787,29 @@
       },
       {
         "schema": "_supatype",
+        "name": "aggregate_fingerprint",
+        "identityArguments": "entry _supatype.versioned_models, p_record text",
+        "identityTypes": "_supatype.versioned_models, text",
+        "returnType": "text",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    inc jsonb;\n    part text;\n    parts text;\n  BEGIN\n    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO parts USING p_record;\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      EXECUTE format(\n        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',\n        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n        INTO part USING p_record;\n      parts := concat_ws('|', parts, inc ->> 'field', part);\n    END LOOP;\n    RETURN md5(parts);\n  END;\n  ",
+        "comment": null,
+        "arguments": "entry _supatype.versioned_models, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versioned_models, p_record text)\n RETURNS text\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    inc jsonb;\n    part text;\n    parts text;\n  BEGIN\n    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO parts USING p_record;\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      EXECUTE format(\n        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',\n        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n        INTO part USING p_record;\n      parts := concat_ws('|', parts, inc ->> 'field', part);\n    END LOOP;\n    RETURN md5(parts);\n  END;\n  $function$\n",
+        "acl": []
+      },
+      {
+        "schema": "_supatype",
         "name": "as_rows",
         "identityArguments": "v jsonb",
         "identityTypes": "jsonb",
@@ -2108,6 +2131,29 @@
         "acl": [
           "PUBLIC=EXECUTE"
         ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "insert_aggregate_version",
+        "identityArguments": "entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text",
+        "identityTypes": "_supatype.versioned_models, text, jsonb, text",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    newest jsonb := _supatype.newest_version(entry.\"table_name\", p_record);\n    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;\n    label integer[];\n  BEGIN\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (\"record_id\", \"version\", \"status\", \"data\", \"children\",\n        \"change_summary\", \"created_by\", \"taken_in\", \"fingerprint\"%s)\n      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',\n      entry.\"schema_name\", entry.\"versions_table\",\n      CASE WHEN label IS NULL THEN '' ELSE ', \"major\", \"minor\", \"patch\"' END,\n      entry.\"primary_key_type\", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)\n      USING p_record, next_version, data, _supatype.aggregate_children(entry, p_record),\n            _supatype.version_change_summary(), _supatype.jwt_uid(), fingerprint,\n            label[1], label[2], label[3];\n    INSERT INTO _supatype.version_heads (\"table_name\", \"record_id\", \"version\", \"label\")\n      VALUES (entry.\"table_name\", p_record, next_version, array_to_string(label, '.'))\n      ON CONFLICT (\"table_name\", \"record_id\")\n      DO UPDATE SET \"version\" = EXCLUDED.\"version\", \"label\" = EXCLUDED.\"label\";\n  END;\n  ",
+        "comment": null,
+        "arguments": "entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    newest jsonb := _supatype.newest_version(entry.\"table_name\", p_record);\n    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;\n    label integer[];\n  BEGIN\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (\"record_id\", \"version\", \"status\", \"data\", \"children\",\n        \"change_summary\", \"created_by\", \"taken_in\", \"fingerprint\"%s)\n      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',\n      entry.\"schema_name\", entry.\"versions_table\",\n      CASE WHEN label IS NULL THEN '' ELSE ', \"major\", \"minor\", \"patch\"' END,\n      entry.\"primary_key_type\", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)\n      USING p_record, next_version, data, _supatype.aggregate_children(entry, p_record),\n            _supatype.version_change_summary(), _supatype.jwt_uid(), fingerprint,\n            label[1], label[2], label[3];\n    INSERT INTO _supatype.version_heads (\"table_name\", \"record_id\", \"version\", \"label\")\n      VALUES (entry.\"table_name\", p_record, next_version, array_to_string(label, '.'))\n      ON CONFLICT (\"table_name\", \"record_id\")\n      DO UPDATE SET \"version\" = EXCLUDED.\"version\", \"label\" = EXCLUDED.\"label\";\n  END;\n  $function$\n",
+        "acl": []
       },
       {
         "schema": "_supatype",
@@ -2614,10 +2660,7 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    hit jsonb;\n  BEGIN\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\", 'version')\n      INTO hit USING p_record;\n    IF hit IS NULL THEN\n      RETURN NULL;\n    END IF;\n    RETURN jsonb_build_object('version', hit -> 'version', 'major', hit -> 'major',\n      'minor', hit -> 'minor', 'patch', hit -> 'patch');\n  END;\n  $function$\n",
-        "acl": [
-          "authenticated=EXECUTE",
-          "service_role=EXECUTE"
-        ]
+        "acl": []
       },
       {
         "schema": "_supatype",
@@ -2678,8 +2721,8 @@
         "returnType": "trigger",
         "language": "plpgsql",
         "volatility": "v",
-        "securityDefiner": true,
-        "body": "\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  ",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  ",
         "comment": null,
         "arguments": "",
         "config": [
@@ -2690,7 +2733,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -3151,6 +3194,58 @@
       },
       {
         "schema": "_supatype",
+        "name": "record_exists",
+        "identityArguments": "p_table text, p_record text",
+        "identityTypes": "text, text",
+        "returnType": "boolean",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    found_it boolean;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry.\"schema_name\",\n      entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO found_it USING p_record;\n    RETURN found_it;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_table text, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_exists(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    found_it boolean;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry.\"schema_name\",\n      entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO found_it USING p_record;\n    RETURN found_it;\n  END;\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "record_visible",
+        "identityArguments": "p_table text, p_record text",
+        "identityTypes": "text, text",
+        "returnType": "boolean",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n  BEGIN\n    RETURN _supatype.row_visible(entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n      entry.\"primary_key_type\", p_record);\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_table text, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n  BEGIN\n    RETURN _supatype.row_visible(entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n      entry.\"primary_key_type\", p_record);\n  END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "refuse_composite_record_id",
         "identityArguments": "p_table text",
         "identityTypes": "text",
@@ -3174,6 +3269,31 @@
       },
       {
         "schema": "_supatype",
+        "name": "refuse_hidden_record",
+        "identityArguments": "p_schema text, p_table text, p_record text",
+        "identityTypes": "text, text, text",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\n  BEGIN\n    RAISE EXCEPTION USING ERRCODE = '42501',\n      MESSAGE = format('record %s of \"%s.%s\" does not exist or cannot be read', p_record, p_schema, p_table),\n      DETAIL = format('{\"code\":\"record_not_visible\",\"table\":%s,\"key\":%s}',\n        to_json(p_table)::text, to_json(p_record)::text),\n      SCHEMA = p_schema, TABLE = p_table;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_schema text, p_table text, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    RAISE EXCEPTION USING ERRCODE = '42501',\n      MESSAGE = format('record %s of \"%s.%s\" does not exist or cannot be read', p_record, p_schema, p_table),\n      DETAIL = format('{\"code\":\"record_not_visible\",\"table\":%s,\"key\":%s}',\n        to_json(p_table)::text, to_json(p_record)::text),\n      SCHEMA = p_schema, TABLE = p_table;\n  END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "refuse_live_edit",
         "identityArguments": "",
         "identityTypes": "",
@@ -3194,6 +3314,31 @@
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF current_user::text NOT IN ('anon', 'authenticated')\n       OR current_setting('supatype.publishing', true) = 'on'\n       OR _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      RETURN NEW;\n    END IF;\n    RAISE EXCEPTION USING\n      MESSAGE = TG_TABLE_NAME || ' has drafts: save a draft with supatype.create_draft or the client''s update, then publish',\n      ERRCODE = '42501',\n      HINT = 'Publish with supatype.publish, or pass { publish: true } to the client''s update to save and publish in one call.';\n  END;\n  $function$\n",
         "acl": []
+      },
+      {
+        "schema": "_supatype",
+        "name": "refuse_outside_trigger",
+        "identityArguments": "",
+        "identityTypes": "",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  BEGIN\n    IF pg_catalog.pg_trigger_depth() < 1 THEN\n      RAISE EXCEPTION USING ERRCODE = '42501',\n        MESSAGE = 'a version is taken only by the version triggers, at commit';\n    END IF;\n  END;\n  ",
+        "comment": null,
+        "arguments": "",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()\n RETURNS void\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF pg_catalog.pg_trigger_depth() < 1 THEN\n      RAISE EXCEPTION USING ERRCODE = '42501',\n        MESSAGE = 'a version is taken only by the version triggers, at commit';\n    END IF;\n  END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
       },
       {
         "schema": "_supatype",
@@ -3371,6 +3516,31 @@
       },
       {
         "schema": "_supatype",
+        "name": "row_visible",
+        "identityArguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
+        "identityTypes": "text, text, text, text, text",
+        "returnType": "boolean",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": false,
+        "body": "\n  DECLARE\n    visible boolean;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)\n      INTO visible USING p_record;\n    RETURN visible;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.row_visible(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    visible boolean;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)\n      INTO visible USING p_record;\n    RETURN visible;\n  END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "run_due_composite_publishes",
         "identityArguments": "now_at timestamp with time zone",
         "identityTypes": "timestamp with time zone",
@@ -3531,7 +3701,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": true,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    marker text := p_table || ':' || p_record;\n    done jsonb := COALESCE(NULLIF(current_setting('supatype.versioned', true), ''), '[]')::jsonb;\n    data jsonb;\n    newest jsonb;\n    label integer[];\n    columns text := '\"record_id\", \"version\", \"status\", \"data\", \"children\", \"change_summary\", \"created_by\"';\n    placeholders text := '$1::%s, $2, ''published'', $3, $4, $5, $6';\n  BEGIN\n    IF done ? marker THEN\n      RETURN;\n    END IF;\n    PERFORM set_config('supatype.versioned', (done || to_jsonb(marker))::text, true);\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(marker, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    newest := _supatype.newest_version(p_table, p_record);\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n      columns := columns || ', \"major\", \"minor\", \"patch\"';\n      placeholders := placeholders || ', $7, $8, $9';\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (' || columns || ') VALUES (' || placeholders || ')',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      USING p_record, COALESCE((newest ->> 'version')::integer, 0) + 1, data,\n            _supatype.aggregate_children(entry, p_record), _supatype.version_change_summary(),\n            _supatype.jwt_uid(), label[1], label[2], label[3];\n  END;\n  ",
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    data jsonb;\n    fingerprint text;\n    mine jsonb;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    fingerprint := _supatype.aggregate_fingerprint(entry, p_record);\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.\"record_id\" = $1::%s\n        AND v.\"taken_in\" = pg_catalog.pg_current_xact_id() ORDER BY v.\"version\" DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO mine USING p_record;\n    IF mine IS NULL THEN\n      PERFORM _supatype.insert_aggregate_version(entry, p_record, data, fingerprint);\n    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN\n      EXECUTE format('UPDATE %I.%I SET \"data\" = $3, \"children\" = $4, \"fingerprint\" = $5\n          WHERE \"record_id\" = $1::%s AND \"version\" = $2',\n        entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n        USING p_record, (mine ->> 'version')::integer, data,\n              _supatype.aggregate_children(entry, p_record), fingerprint;\n    END IF;\n  END;\n  ",
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
@@ -3542,8 +3712,12 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    marker text := p_table || ':' || p_record;\n    done jsonb := COALESCE(NULLIF(current_setting('supatype.versioned', true), ''), '[]')::jsonb;\n    data jsonb;\n    newest jsonb;\n    label integer[];\n    columns text := '\"record_id\", \"version\", \"status\", \"data\", \"children\", \"change_summary\", \"created_by\"';\n    placeholders text := '$1::%s, $2, ''published'', $3, $4, $5, $6';\n  BEGIN\n    IF done ? marker THEN\n      RETURN;\n    END IF;\n    PERFORM set_config('supatype.versioned', (done || to_jsonb(marker))::text, true);\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(marker, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    newest := _supatype.newest_version(p_table, p_record);\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n      columns := columns || ', \"major\", \"minor\", \"patch\"';\n      placeholders := placeholders || ', $7, $8, $9';\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (' || columns || ') VALUES (' || placeholders || ')',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      USING p_record, COALESCE((newest ->> 'version')::integer, 0) + 1, data,\n            _supatype.aggregate_children(entry, p_record), _supatype.version_change_summary(),\n            _supatype.jwt_uid(), label[1], label[2], label[3];\n  END;\n  $function$\n",
-        "acl": []
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    data jsonb;\n    fingerprint text;\n    mine jsonb;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    fingerprint := _supatype.aggregate_fingerprint(entry, p_record);\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.\"record_id\" = $1::%s\n        AND v.\"taken_in\" = pg_catalog.pg_current_xact_id() ORDER BY v.\"version\" DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO mine USING p_record;\n    IF mine IS NULL THEN\n      PERFORM _supatype.insert_aggregate_version(entry, p_record, data, fingerprint);\n    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN\n      EXECUTE format('UPDATE %I.%I SET \"data\" = $3, \"children\" = $4, \"fingerprint\" = $5\n          WHERE \"record_id\" = $1::%s AND \"version\" = $2',\n        entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n        USING p_record, (mine ->> 'version')::integer, data,\n              _supatype.aggregate_children(entry, p_record), fingerprint;\n    END IF;\n  END;\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
       },
       {
         "schema": "_supatype",
@@ -3616,6 +3790,31 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)\n RETURNS text\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'\n      THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;\n  $function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "version_record",
+        "identityArguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
+        "identityTypes": "text, text, text, text, text",
+        "returnType": "void",
+        "language": "plpgsql",
+        "volatility": "v",
+        "securityDefiner": false,
+        "body": "\n  BEGIN\n    IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN\n      PERFORM _supatype.take_aggregate_version(p_table, p_record);\n    ELSIF _supatype.record_exists(p_table, p_record) THEN\n      PERFORM _supatype.refuse_hidden_record(p_schema, p_table, p_record);\n    END IF;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
+        "config": [
+          "search_path=\"\""
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_record(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN\n      PERFORM _supatype.take_aggregate_version(p_table, p_record);\n    ELSIF _supatype.record_exists(p_table, p_record) THEN\n      PERFORM _supatype.refuse_hidden_record(p_schema, p_table, p_record);\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -4297,10 +4496,10 @@
         "identityArguments": "model_table text, record_id text",
         "identityTypes": "text, text",
         "returnType": "jsonb",
-        "language": "plpgsql",
+        "language": "sql",
         "volatility": "s",
         "securityDefiner": false,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    visible boolean;\n    newest jsonb;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO visible USING record_id;\n    newest := CASE WHEN visible THEN _supatype.newest_version(model_table, record_id) END;\n    IF newest IS NULL THEN\n      RETURN NULL;\n    END IF;\n    RETURN jsonb_build_object('version', newest -> 'version', 'label', _supatype.version_label(newest));\n  END;\n  ",
+        "body": "\n    SELECT jsonb_build_object('version', h.\"version\", 'label', h.\"label\")\n      FROM _supatype.version_heads h\n     WHERE h.\"table_name\" = (_supatype.versioned_model(model_table)).\"table_name\"\n       AND h.\"record_id\" = current_version.record_id;\n  ",
         "comment": null,
         "arguments": "model_table text, record_id text",
         "config": [
@@ -4311,7 +4510,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.current_version(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    visible boolean;\n    newest jsonb;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO visible USING record_id;\n    newest := CASE WHEN visible THEN _supatype.newest_version(model_table, record_id) END;\n    IF newest IS NULL THEN\n      RETURN NULL;\n    END IF;\n    RETURN jsonb_build_object('version', newest -> 'version', 'label', _supatype.version_label(newest));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.current_version(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT jsonb_build_object('version', h.\"version\", 'label', h.\"label\")\n      FROM _supatype.version_heads h\n     WHERE h.\"table_name\" = (_supatype.versioned_model(model_table)).\"table_name\"\n       AND h.\"record_id\" = current_version.record_id;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -4489,7 +4688,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": false,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.refuse_stale_version(\n      entry, record_id, _supatype.newest_version(model_table, record_id));\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  ",
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    IF NOT _supatype.record_visible(model_table, record_id) THEN\n      PERFORM _supatype.refuse_hidden_record(entry.\"schema_name\", entry.\"table_name\", record_id);\n    END IF;\n    IF expected_version IS NOT NULL AND entry.\"labels\" IS NULL AND entry.\"include\" = '[]'::jsonb THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  ",
         "comment": null,
         "arguments": "model_table text, record_id text, version text, expected_version text DEFAULT NULL::text",
         "config": [
@@ -4500,7 +4699,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_to_version(model_table text, record_id text, version text, expected_version text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.refuse_stale_version(\n      entry, record_id, _supatype.newest_version(model_table, record_id));\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_to_version(model_table text, record_id text, version text, expected_version text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    IF NOT _supatype.record_visible(model_table, record_id) THEN\n      PERFORM _supatype.refuse_hidden_record(entry.\"schema_name\", entry.\"table_name\", record_id);\n    END IF;\n    IF expected_version IS NOT NULL AND entry.\"labels\" IS NULL AND entry.\"include\" = '[]'::jsonb THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -4955,6 +5154,49 @@
         }
       },
       {
+        "schema": "_supatype",
+        "table": "version_heads",
+        "grantee": "authenticated",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "version_heads",
+        "grantee": "service_role",
+        "privileges": [
+          "SELECT"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
+        "schema": "_supatype",
+        "table": "version_heads",
+        "grantee": "supatype_admin",
+        "privileges": [
+          "DELETE",
+          "INSERT",
+          "MAINTAIN",
+          "REFERENCES",
+          "SELECT",
+          "TRIGGER",
+          "TRUNCATE",
+          "UPDATE"
+        ],
+        "heldWith": {
+          "grantOption": [],
+          "otherGrantors": []
+        }
+      },
+      {
         "schema": "draft",
         "table": "memberships",
         "grantee": "authenticated",
@@ -5355,6 +5597,13 @@
       },
       {
         "schema": "_supatype",
+        "table": "version_heads",
+        "enabled": true,
+        "forced": false,
+        "replicaIdentity": "d"
+      },
+      {
+        "schema": "_supatype",
         "table": "versioned_composite_models",
         "enabled": false,
         "forced": false,
@@ -5482,6 +5731,20 @@
           "service_role"
         ],
         "usingExpr": "true",
+        "checkExpr": null,
+        "comment": null
+      },
+      {
+        "schema": "_supatype",
+        "table": "version_heads",
+        "name": "version_heads_readable",
+        "command": "r",
+        "permissive": true,
+        "roles": [
+          "authenticated",
+          "service_role"
+        ],
+        "usingExpr": "_supatype.record_visible(table_name, record_id)",
         "checkExpr": null,
         "comment": null
       },
@@ -6209,6 +6472,53 @@
           },
           {
             "schema": "_supatype",
+            "name": "version_heads",
+            "columns": [
+              {
+                "name": "table_name",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 1,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "record_id",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 2,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
+                "name": "version",
+                "dataType": "integer",
+                "udtName": "int4",
+                "nullable": false,
+                "default": null,
+                "ordinalPosition": 3,
+                "numericPrecision": 32,
+                "numericScale": 0
+              },
+              {
+                "name": "label",
+                "dataType": "text",
+                "udtName": "text",
+                "nullable": true,
+                "default": null,
+                "ordinalPosition": 4,
+                "numericPrecision": null,
+                "numericScale": null
+              }
+            ],
+            "comment": null
+          },
+          {
+            "schema": "_supatype",
             "name": "versioned_composite_models",
             "columns": [
               {
@@ -6599,6 +6909,23 @@
             "options": ""
           },
           {
+            "table": "version_heads",
+            "name": "version_heads_pkey",
+            "columns": [
+              "table_name",
+              "record_id"
+            ],
+            "unique": true,
+            "method": "btree",
+            "isPrimary": true,
+            "comment": null,
+            "expressions": null,
+            "predicate": null,
+            "definition": "CREATE UNIQUE INDEX version_heads_pkey ON _supatype.version_heads USING btree (table_name, record_id)",
+            "include": [],
+            "options": ""
+          },
+          {
             "table": "versioned_composite_models",
             "name": "versioned_composite_models_pkey",
             "columns": [
@@ -6737,6 +7064,22 @@
             "constraintType": "primaryKey",
             "columns": [
               "id"
+            ],
+            "foreignTable": null,
+            "foreignSchema": null,
+            "foreignColumns": null,
+            "checkExpression": null,
+            "onDelete": null,
+            "definition": null,
+            "comment": null
+          },
+          {
+            "table": "version_heads",
+            "name": "version_heads_pkey",
+            "constraintType": "primaryKey",
+            "columns": [
+              "table_name",
+              "record_id"
             ],
             "foreignTable": null,
             "foreignSchema": null,

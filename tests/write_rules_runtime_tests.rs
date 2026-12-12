@@ -916,6 +916,95 @@ async fn seeded_docs(
     db
 }
 
+fn assert_hidden_record(e: &PgDatabaseError, table: &str, key: &str) {
+    assert_eq!(e.code(), "42501", "{e:?}");
+    assert_eq!(
+        e.detail(),
+        Some(
+            format!(r#"{{"code":"record_not_visible","table":"{table}","key":"{key}"}}"#).as_str()
+        ),
+        "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_included_relation_must_be_read_by_the_same_rule_as_its_record() {
+    common::with_integration_pool(|pool| async move {
+        let schema = owned_docs(serde_json::json!({ "type": "authenticated" }));
+        let refusal = common::push(&pool, &ast_of(&schema))
+            .await
+            .expect_err("a note anyone may read cannot be held in a document's versions");
+        let message = format!("{refusal:#}");
+        assert!(message.contains("Model 'Doc'"), "{message}");
+        assert!(message.contains("'notes'"), "{message}");
+        assert!(message.contains("read rule"), "{message}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_writer_who_cannot_read_the_record_cannot_version_it() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded_docs(&pool, |_| {}).await;
+        let before = count(&mut db, "SELECT count(*) FROM public.doc_versions").await;
+        // USER_2 may write a note of their own, but cannot read USER_1's document.
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
+        let e = refused(
+            &mut db,
+            &format!(
+                "INSERT INTO public.note (doc_id, owner_id, tenant_id, body)
+                   VALUES ('{DOC}', '{USER_2}', '{TENANT}', 'probe')"
+            ),
+        )
+        .await;
+        assert_hidden_record(&e, "doc", DOC);
+        // Nor restore it, or learn its version, whatever version it names.
+        let e = refused(
+            &mut db,
+            &format!("SELECT supatype.restore_to_version('doc', '{DOC}', '1', '1')"),
+        )
+        .await;
+        assert_hidden_record(&e, "doc", DOC);
+        let current = scalar(
+            &mut db,
+            &format!("SELECT supatype.current_version('doc', '{DOC}')::text"),
+        )
+        .await;
+        assert_eq!(current, None);
+        let e = refused(
+            &mut db,
+            &format!("SELECT _supatype.newest_version('doc', '{DOC}')"),
+        )
+        .await;
+        assert_eq!(e.code(), "42501", "{e:?}");
+        let e = refused(
+            &mut db,
+            &format!("SELECT _supatype.take_aggregate_version('doc', '{DOC}')"),
+        )
+        .await;
+        assert_eq!(e.code(), "42501", "{e:?}");
+        ok(&mut db, "RESET ROLE").await;
+        assert_eq!(
+            count(&mut db, "SELECT count(*) FROM public.doc_versions").await,
+            before
+        );
+        // The owner of the document still versions it, and reads its version number.
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.doc SET title = 'Plans' WHERE id = '{DOC}'"),
+        )
+        .await;
+        let current = scalar(
+            &mut db,
+            &format!("SELECT supatype.current_version('doc', '{DOC}') ->> 'version'"),
+        )
+        .await;
+        assert_eq!(current.as_deref(), Some("2"));
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
     common::with_integration_pool(|pool| async move {
@@ -944,6 +1033,72 @@ async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
         .await;
         let tenant = scalar(&mut db, "SELECT tenant_id::text FROM public.note").await;
         assert_eq!(tenant.as_deref(), Some(TENANT));
+    })
+    .await;
+}
+
+// ─── A version cannot be skipped or taken early ───────────────────────────────
+
+#[tokio::test]
+async fn a_caller_cannot_mark_a_record_already_versioned() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded(&pool).await;
+        ok(&mut db, &save_with_three_fields("")).await; // 1.0.1
+        let e = refused(
+            &mut db,
+            &format!(
+                "BEGIN;
+                 SELECT set_config('supatype.versioned', '[\"interface:{IFACE}\"]', true);
+                 SELECT set_config('supatype.expected_version', '1.0.0', true);
+                 UPDATE public.interface SET name = 'silent' WHERE id = '{IFACE}';
+                 COMMIT;"
+            ),
+        )
+        .await;
+        assert_eq!(e.code(), "PT409", "{e:?}");
+        assert_eq!(labels(&mut db).await, ["1.0.0", "1.0.1"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn checking_constraints_at_once_still_records_the_saved_state() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded(&pool).await;
+        ok(
+            &mut db,
+            &save_with_three_fields("SET CONSTRAINTS ALL IMMEDIATE;").replace(
+                "COMMIT;",
+                "UPDATE public.interface_field SET name = 'last' WHERE position = 3; COMMIT;",
+            ),
+        )
+        .await;
+        assert_eq!(
+            labels(&mut db).await,
+            ["1.0.0", "1.0.1"],
+            "one save, one version"
+        );
+        let held = scalar(
+            &mut db,
+            &format!(
+                "SELECT string_agg(f ->> 'name', ',' ORDER BY (f ->> 'position')::int)
+                   FROM public.interface_versions v, jsonb_array_elements(v.children -> 'fields') f
+                  WHERE v.record_id = '{IFACE}' AND v.version = 2"
+            ),
+        )
+        .await;
+        assert_eq!(held.as_deref(), Some("one,two,last"));
+        let enabled = scalar(
+            &mut db,
+            "SELECT string_agg(DISTINCT tgenabled::text, ',') FROM pg_trigger
+              WHERE tgname LIKE '%versions%' AND tgconstraint <> 0",
+        )
+        .await;
+        assert_eq!(
+            enabled.as_deref(),
+            Some("A"),
+            "the version triggers fire in replica mode too"
+        );
     })
     .await;
 }

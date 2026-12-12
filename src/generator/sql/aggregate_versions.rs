@@ -37,6 +37,10 @@ pub const COLUMNS_TAG: &str = "versions_aggregate_columns";
 /// unlabelled versions again.
 pub const RELAX_TAG: &str = "versions_labels_relax";
 
+const HEADS: &str = "version_heads";
+const HEADS_POLICY: &str = "version_heads_readable";
+const HEADS_READERS: &str = "authenticated, service_role";
+
 /// Whether `model` takes its versions at commit, holding child rows or labels.
 pub fn is_aggregate(model: &ModelAst) -> bool {
     versions_of(model).is_some_and(|v| v.is_aggregate())
@@ -91,21 +95,15 @@ fn include_of(ast: &SchemaAst, model: &ModelAst, name: &str) -> Result<Included>
             model.name
         )
     };
-    let Some(FieldAst::Relation(rel)) = model.fields.get(name) else {
-        return refuse("which is not a relation of the model");
-    };
-    let kind = match rel.cardinality {
-        RelationCardinality::HasMany => "hasMany",
-        RelationCardinality::HasOne => "hasOne",
-        _ => return refuse("which is not a HasMany or HasOne relation"),
+    let (rel, kind) = match relation_to_include(model, name) {
+        Ok(found) => found,
+        Err(why) => return refuse(why),
     };
     let Some(child) = ast.models.iter().find(|m| m.name == rel.target) else {
         return refuse("whose target is not a model of the schema");
     };
-    if !platform_access(child).fields.is_empty() {
-        return refuse(
-            "whose model has per-column read rules, which a snapshot (opaque JSONB) cannot enforce",
-        );
+    if let Some(why) = unreadable_through_versions(model, child) {
+        return refuse(why);
     }
     let Some(link) = child_link(model, rel, child) else {
         return refuse(
@@ -119,6 +117,41 @@ fn include_of(ast: &SchemaAst, model: &ModelAst, name: &str) -> Result<Included>
         link,
         key: primary_key_columns(child),
     })
+}
+
+/// The relation `name` of `model` and its kind, or why it cannot be included.
+fn relation_to_include<'a>(
+    model: &'a ModelAst,
+    name: &str,
+) -> std::result::Result<(&'a RelationFieldAst, &'static str), &'static str> {
+    let Some(FieldAst::Relation(rel)) = model.fields.get(name) else {
+        return Err("which is not a relation of the model");
+    };
+    match rel.cardinality {
+        RelationCardinality::HasMany => Ok((rel, "hasMany")),
+        RelationCardinality::HasOne => Ok((rel, "hasOne")),
+        _ => Err("which is not a HasMany or HasOne relation"),
+    }
+}
+
+/// Why `child`'s rows cannot sit in `parent`'s versions, if they cannot. A version is read by
+/// whoever may read the record it is of, so the rows it holds must be read by the same rule: the
+/// child's row-level `read` rule must be the parent's, compared as the parsed rule (equal type,
+/// fields and operands, in the same order; two rules that mean the same but are written apart are
+/// refused). Per-column rules cannot be enforced on a snapshot, which is opaque JSONB.
+fn unreadable_through_versions(parent: &ModelAst, child: &ModelAst) -> Option<&'static str> {
+    if !platform_access(child).fields.is_empty() {
+        return Some(
+            "whose model has per-column read rules, which a snapshot (opaque JSONB) cannot enforce",
+        );
+    }
+    if platform_access(child).read != platform_access(parent).read {
+        return Some(
+            "whose model's read rule is not this model's: a version is read by whoever may read \
+             the record, so the rows it holds must be read by the same rule",
+        );
+    }
+    None
 }
 
 /// The child's column that holds the parent's key: the one the relation names, or the child's one
@@ -209,59 +242,115 @@ pub fn registry_extra(ast: &SchemaAst, model: &ModelAst, schema: &str) -> (Strin
 
 // ─── One model ────────────────────────────────────────────────────────────────
 
-/// The snapshot table's aggregate columns, and for a labelled model its label, backfilled.
-///
-/// One block that looks before it alters, because the layer runs on every push and an
-/// `ALTER TABLE` takes the table's ACCESS EXCLUSIVE lock before it checks `IF NOT EXISTS` (LK7).
-/// An existing table gaining labels numbers each record's versions `1.0.0`, `1.0.1`, ... in
-/// order, the patch bumps a version with no stated bump would have had.
-pub fn versions_columns_sql(schema: &str, versions_table: &str, labelled: bool) -> String {
-    let target = quote_qualified(schema, versions_table);
-    let (schema_lit, table_lit) = (quote_literal(schema), quote_literal(versions_table));
-    let has = |column: &str, nullable: Option<&str>| {
+/// One aggregate model's snapshot table, as its layer writes to it.
+pub struct SnapshotTable<'a> {
+    pub schema: &'a str,
+    /// The model's own table, which the heads name.
+    pub model_table: &'a str,
+    pub versions_table: &'a str,
+    pub labelled: bool,
+}
+
+/// The columns an aggregate snapshot table has beside the ones every snapshot table has: the
+/// summary, the included rows, and which transaction took the version with a fingerprint of the
+/// rows it held, by which a version is found again within its transaction.
+const AGGREGATE_COLUMNS: [(&str, &str); 4] = [
+    ("change_summary", "TEXT"),
+    ("children", "JSONB NOT NULL DEFAULT '{}'"),
+    ("taken_in", "XID8"),
+    ("fingerprint", "TEXT"),
+];
+
+impl SnapshotTable<'_> {
+    fn target(&self) -> String {
+        quote_qualified(self.schema, self.versions_table)
+    }
+
+    /// `EXISTS (...)`: the table has `column`, and when `nullable` is given, with that nullability.
+    fn has(&self, column: &str, nullable: Option<&str>) -> String {
         format!(
-            "EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = {schema_lit} \
-             AND c.table_name = {table_lit} AND c.column_name = {}{})",
+            "EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = {} \
+             AND c.table_name = {} AND c.column_name = {}{})",
+            quote_literal(self.schema),
+            quote_literal(self.versions_table),
             quote_literal(column),
             nullable
                 .map(|n| format!(" AND c.is_nullable = {}", quote_literal(n)))
                 .unwrap_or_default()
         )
-    };
-    let mut body = format!(
-        "\nBEGIN\n  IF NOT {} THEN\n    ALTER TABLE {target} ADD COLUMN \"change_summary\" TEXT;\n  END IF;\n  \
-         IF NOT {} THEN\n    ALTER TABLE {target} ADD COLUMN \"children\" JSONB NOT NULL DEFAULT '{{}}';\n  END IF;\n",
-        has("change_summary", None),
-        has("children", None),
-    );
-    if labelled {
-        body.push_str(&labels_sql(&target, &has));
     }
-    body.push_str("END\n");
-    format!("{}\n\n", do_block(COLUMNS_TAG, &body))
+
+    /// Add `column` of `ty` unless it is there.
+    fn add_column(&self, column: &str, ty: &str) -> String {
+        format!(
+            "  IF NOT {} THEN\n    ALTER TABLE {} ADD COLUMN {} {ty};\n  END IF;\n",
+            self.has(column, None),
+            self.target(),
+            quote_ident(column)
+        )
+    }
+
+    /// The label columns, their backfill and `NOT NULL`.
+    fn labels_sql(&self) -> String {
+        let target = self.target();
+        let mut out: String = ["major", "minor", "patch"]
+            .iter()
+            .map(|c| self.add_column(c, "INTEGER"))
+            .collect();
+        out.push_str(&format!(
+            "  IF {} THEN\n    \
+             UPDATE {target} v SET \"major\" = 1, \"minor\" = 0, \"patch\" = n.rank - 1\n      \
+             FROM (SELECT k.\"id\", row_number() OVER (PARTITION BY k.\"record_id\" ORDER BY k.\"version\") AS rank\n              \
+             FROM {target} k) n\n     \
+             WHERE n.\"id\" = v.\"id\" AND v.\"major\" IS NULL;\n    \
+             ALTER TABLE {target} ALTER COLUMN \"major\" SET NOT NULL, ALTER COLUMN \"minor\" SET NOT NULL,\n      \
+             ALTER COLUMN \"patch\" SET NOT NULL;\n  END IF;\n",
+            self.has("patch", Some("YES")),
+        ));
+        out
+    }
+
+    /// Each record's newest version into the heads, for a table that had versions before it had
+    /// heads, or whose labels came or went.
+    fn heads_sql(&self) -> String {
+        let label = if self.labelled {
+            "concat_ws('.', v.\"major\", v.\"minor\", v.\"patch\")"
+        } else {
+            "NULL::text"
+        };
+        format!(
+            "  INSERT INTO {HELPER_SCHEMA}.{HEADS} (\"table_name\", \"record_id\", \"version\", \"label\")\n    \
+             SELECT DISTINCT ON (v.\"record_id\") {}, v.\"record_id\"::text, v.\"version\", {label}\n      \
+             FROM {} v ORDER BY v.\"record_id\", v.\"version\" DESC\n    \
+             ON CONFLICT (\"table_name\", \"record_id\") DO UPDATE\n      \
+             SET \"version\" = EXCLUDED.\"version\", \"label\" = EXCLUDED.\"label\"\n      \
+             WHERE ({HEADS}.\"version\", {HEADS}.\"label\") IS DISTINCT FROM (EXCLUDED.\"version\", EXCLUDED.\"label\");\n",
+            quote_literal(self.model_table),
+            self.target(),
+        )
+    }
 }
 
-/// The label columns, their backfill and `NOT NULL`, inside [`versions_columns_sql`]'s block.
-fn labels_sql(target: &str, has: &dyn Fn(&str, Option<&str>) -> String) -> String {
-    let mut out = String::new();
-    for column in ["major", "minor", "patch"] {
-        out.push_str(&format!(
-            "  IF NOT {} THEN\n    ALTER TABLE {target} ADD COLUMN {} INTEGER;\n  END IF;\n",
-            has(column, None),
-            quote_ident(column)
-        ));
+/// The snapshot table's aggregate columns, for a labelled model its label, backfilled, and its
+/// records' heads.
+///
+/// One block that looks before it alters, because the layer runs on every push and an
+/// `ALTER TABLE` takes the table's ACCESS EXCLUSIVE lock before it checks `IF NOT EXISTS` (LK7).
+/// An existing table gaining labels numbers each record's versions `1.0.0`, `1.0.1`, ... in
+/// order, the patch bumps a version with no stated bump would have had.
+pub fn versions_columns_sql(table: &SnapshotTable) -> String {
+    let mut body: String = AGGREGATE_COLUMNS
+        .iter()
+        .map(|(column, ty)| table.add_column(column, ty))
+        .collect();
+    if table.labelled {
+        body.push_str(&table.labels_sql());
     }
-    out.push_str(&format!(
-        "  IF {} THEN\n    \
-         UPDATE {target} v SET \"major\" = 1, \"minor\" = 0, \"patch\" = n.rank - 1\n      \
-         FROM (SELECT k.\"id\", row_number() OVER (PARTITION BY k.\"record_id\" ORDER BY k.\"version\") AS rank\n              \
-         FROM {target} k) n\n     \
-         WHERE n.\"id\" = v.\"id\" AND v.\"major\" IS NULL;\n    \
-         ALTER TABLE {target} ALTER COLUMN \"major\" SET NOT NULL, ALTER COLUMN \"minor\" SET NOT NULL,\n      \
-         ALTER COLUMN \"patch\" SET NOT NULL;\n  END IF;\n",
-        has("patch", Some("YES")),
-    ));
-    out
+    body.push_str(&table.heads_sql());
+    format!(
+        "{}\n\n",
+        do_block(COLUMNS_TAG, &format!("\nBEGIN\n{body}END\n"))
+    )
 }
 
 /// The name of the deferred trigger on `table` that versions records of `parent`.
@@ -273,17 +362,34 @@ pub fn trigger_name(table: &str, parent: &str) -> String {
     }
 }
 
+/// The record a deferred trigger versions: the parent's table and how its key is found and read.
+pub struct Parent<'a> {
+    pub schema: &'a str,
+    pub table: &'a str,
+    pub key: &'a str,
+    pub key_type: &'a str,
+}
+
 /// One deferred trigger: on `table`, noting the record of `parent` its row names through `link`.
-fn constraint_trigger_sql(schema: &str, table: &str, parent: &str, link: &str) -> String {
-    let name = quote_ident(&trigger_name(table, parent));
-    let target = quote_qualified(schema, table);
+/// `ENABLE ALWAYS`, so replication mode does not skip a version or its stale-save check.
+fn constraint_trigger_sql(table: &str, parent: &Parent, link: &str) -> String {
+    let name = quote_ident(&trigger_name(table, parent.table));
+    let target = quote_qualified(parent.schema, table);
+    let args = [
+        parent.table,
+        link,
+        parent.schema,
+        parent.key,
+        parent.key_type,
+    ]
+    .map(quote_literal)
+    .join(", ");
     format!(
         "DROP TRIGGER IF EXISTS {name} ON {target};\n\
          CREATE CONSTRAINT TRIGGER {name} AFTER INSERT OR UPDATE OR DELETE ON {target}\n  \
          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW\n  \
-         EXECUTE FUNCTION {HELPER_SCHEMA}.note_aggregate_change({}, {});\n\n",
-        quote_literal(parent),
-        quote_literal(link),
+         EXECUTE FUNCTION {HELPER_SCHEMA}.note_aggregate_change({args});\n\
+         ALTER TABLE {target} ENABLE ALWAYS TRIGGER {name};\n\n",
     )
 }
 
@@ -291,13 +397,18 @@ fn constraint_trigger_sql(schema: &str, table: &str, parent: &str, link: &str) -
 /// included child table, keyed by the child's link.
 pub fn model_triggers_sql(ast: &SchemaAst, schema: &str, model: &ModelAst) -> String {
     let table = model.table_name();
-    let (key, _) = model_primary_key(model);
-    let mut out = constraint_trigger_sql(schema, table, table, &key);
+    let (key, key_type) = model_primary_key(model);
+    let parent = Parent {
+        schema,
+        table,
+        key: &key,
+        key_type: &key_type,
+    };
+    let mut out = constraint_trigger_sql(table, &parent, &key);
     for include in included(ast, model).unwrap_or_default() {
         out.push_str(&constraint_trigger_sql(
-            schema,
             &include.table,
-            table,
+            &parent,
             &include.link,
         ));
     }
@@ -308,11 +419,16 @@ pub fn model_triggers_sql(ast: &SchemaAst, schema: &str, model: &ModelAst) -> St
 /// aggregate columns, and its deferred triggers.
 pub fn model_layer_sql(ast: &SchemaAst, schema: &str, model: &ModelAst) -> String {
     let versions_table = versions_table_name(model.table_name());
-    let labelled = versions_of(model).is_some_and(|v| v.labels.is_some());
+    let table = SnapshotTable {
+        schema,
+        model_table: model.table_name(),
+        versions_table: &versions_table,
+        labelled: versions_of(model).is_some_and(|v| v.labels.is_some()),
+    };
     format!(
         "REVOKE INSERT, UPDATE ON {} FROM authenticated;\n\n{}{}",
-        quote_qualified(schema, &versions_table),
-        versions_columns_sql(schema, &versions_table, labelled),
+        table.target(),
+        versions_columns_sql(&table),
         model_triggers_sql(ast, schema, model),
     )
 }
@@ -330,18 +446,41 @@ fn fill(template: &str, schema: &str) -> String {
 /// Every function the aggregate layer and app-facing history need, for a schema with a versioned
 /// model keyed on one field. After the registry, whose row type they take.
 pub fn shared_functions_sql(schema: &str) -> String {
-    [
-        SETTINGS_SQL,
-        NEWEST_SQL,
-        TAKE_SQL,
-        HISTORY_SQL,
-        DIFF_SQL,
-        RESTORE_SQL,
-        GRANTS_SQL,
-    ]
-    .iter()
-    .map(|t| fill(t, schema))
-    .collect()
+    let filled =
+        |templates: &[&str]| -> String { templates.iter().map(|t| fill(t, schema)).collect() };
+    // The heads' policy calls `record_visible` and `current_version` reads the heads, so the table
+    // comes between the two.
+    format!(
+        "{}{}{}",
+        filled(&[SETTINGS_SQL, NEWEST_SQL, VISIBILITY_SQL]),
+        heads_sql(),
+        filled(&[TAKE_SQL, HISTORY_SQL, DIFF_SQL, RESTORE_SQL, GRANTS_SQL]),
+    )
+}
+
+/// The newest version of each record of a model taking one version per save, for
+/// `current_version`. Its own table rather than a read of the snapshot table, whose policy shows
+/// a caller only the versions they made: a head says only a version number and label, and its
+/// policy is the record's own read rule, applied as the caller through `record_visible`.
+fn heads_sql() -> String {
+    let table = format!("{}.{}", quote_ident(HELPER_SCHEMA), quote_ident(HEADS));
+    let policy = quote_ident(HEADS_POLICY);
+    format!(
+        "-- The newest version of each record of a model taking one version per save.\n\
+         CREATE TABLE IF NOT EXISTS {table} (\n    \
+         \"table_name\" TEXT NOT NULL,\n    \
+         \"record_id\" TEXT NOT NULL,\n    \
+         \"version\" INTEGER NOT NULL,\n    \
+         \"label\" TEXT,\n    \
+         PRIMARY KEY (\"table_name\", \"record_id\")\n\
+         );\n\n\
+         ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
+         DROP POLICY IF EXISTS {policy} ON {table};\n\
+         CREATE POLICY {policy} ON {table}\n  \
+         FOR SELECT TO {HEADS_READERS} USING ({HELPER_SCHEMA}.record_visible(\"table_name\", \"record_id\"));\n\
+         REVOKE ALL ON {table} FROM PUBLIC, anon, {HEADS_READERS};\n\
+         GRANT SELECT ON {table} TO {HEADS_READERS};\n\n"
+    )
 }
 
 /// The block that lets each snapshot table of a model that no longer labels its versions take an
@@ -502,6 +641,76 @@ CREATE OR REPLACE FUNCTION @helper@.refuse_stale_version(
 
 "#;
 
+const VISIBILITY_SQL: &str = r#"-- Whether the caller can read the row of `p_schema.p_table` keyed `p_record`: the table's own read
+-- policy, applied as the caller. The trigger path passes the table's identity, which it knows, so
+-- a caller who may not read the registry (`anon`) is answered too.
+CREATE OR REPLACE FUNCTION @helper@.row_visible(
+  p_schema text, p_table text, p_key text, p_type text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    visible boolean;
+  BEGIN
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)
+      INTO visible USING p_record;
+    RETURN visible;
+  END;
+  $fn$;
+
+-- [`row_visible`] for a record of a versioned model, named by its table.
+CREATE OR REPLACE FUNCTION @helper@.record_visible(p_table text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    entry @helper@.versioned_models := @helper@.versioned_model(p_table);
+  BEGIN
+    RETURN @helper@.row_visible(entry."schema_name", entry."table_name", entry."primary_key",
+      entry."primary_key_type", p_record);
+  END;
+  $fn$;
+
+-- Refuse a caller who cannot read a record: `42501` with a JSON DETAIL the server maps by `code`.
+-- A record that does not exist is refused the same way, so the answer says nothing of which.
+CREATE OR REPLACE FUNCTION @helper@.refuse_hidden_record(p_schema text, p_table text, p_record text)
+  RETURNS void LANGUAGE plpgsql SET search_path = '' AS $fn$
+  BEGIN
+    RAISE EXCEPTION USING ERRCODE = '42501',
+      MESSAGE = format('record %s of "%s.%s" does not exist or cannot be read', p_record, p_schema, p_table),
+      DETAIL = format('{"code":"record_not_visible","table":%s,"key":%s}',
+        to_json(p_table)::text, to_json(p_record)::text),
+      SCHEMA = p_schema, TABLE = p_table;
+  END;
+  $fn$;
+
+-- Refuse a call from anywhere but a trigger. The functions that take a version run as their owner
+-- and are reached through the version triggers, which check the caller first; called directly,
+-- they would skip that check.
+CREATE OR REPLACE FUNCTION @helper@.refuse_outside_trigger()
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  BEGIN
+    IF pg_catalog.pg_trigger_depth() < 1 THEN
+      RAISE EXCEPTION USING ERRCODE = '42501',
+        MESSAGE = 'a version is taken only by the version triggers, at commit';
+    END IF;
+  END;
+  $fn$;
+
+-- Whether a record exists, whoever can read it. Only from a trigger, which has already found the
+-- caller cannot read it and must tell a record gone from one hidden.
+CREATE OR REPLACE FUNCTION @helper@.record_exists(p_table text, p_record text)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    entry @helper@.versioned_models := @helper@.versioned_model(p_table);
+    found_it boolean;
+  BEGIN
+    PERFORM @helper@.refuse_outside_trigger();
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry."schema_name",
+      entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO found_it USING p_record;
+    RETURN found_it;
+  END;
+  $fn$;
+
+"#;
+
 const TAKE_SQL: &str = r#"-- The rows of each included relation of a record, keyed by relation: a hasMany's as an array in
 -- key order, a hasOne's as one object or null.
 CREATE OR REPLACE FUNCTION @helper@.aggregate_children(entry @helper@.versioned_models, p_record text)
@@ -531,52 +740,118 @@ CREATE OR REPLACE FUNCTION @helper@.aggregate_children(entry @helper@.versioned_
   END;
   $fn$;
 
--- Take one version of a record, once per transaction: the first event for it does the work and
--- the rest return. Runs at commit, from the deferred triggers. A record gone by then records
--- nothing; its versions go with it.
+-- Which physical rows a record and its included rows are now: every write makes a new row version
+-- with its own `ctid`, so two equal fingerprints in one transaction mean nothing was written
+-- between them. Far cheaper than the snapshot it stands for.
+CREATE OR REPLACE FUNCTION @helper@.aggregate_fingerprint(entry @helper@.versioned_models, p_record text)
+  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    inc jsonb;
+    part text;
+    parts text;
+  BEGIN
+    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',
+      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO parts USING p_record;
+    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
+      EXECUTE format(
+        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',
+        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type")
+        INTO part USING p_record;
+      parts := concat_ws('|', parts, inc ->> 'field', part);
+    END LOOP;
+    RETURN md5(parts);
+  END;
+  $fn$;
+
+-- Record the first version of a record in this transaction: checked against the version the
+-- write expected, labelled, and noted as the record's newest for `current_version`.
+CREATE OR REPLACE FUNCTION @helper@.insert_aggregate_version(
+  entry @helper@.versioned_models, p_record text, data jsonb, fingerprint text)
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    newest jsonb := @helper@.newest_version(entry."table_name", p_record);
+    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;
+    label integer[];
+  BEGIN
+    PERFORM @helper@.refuse_stale_version(entry, p_record, newest);
+    IF entry."labels" IS NOT NULL THEN
+      label := @helper@.next_version_label(newest);
+    END IF;
+    EXECUTE format('INSERT INTO %I.%I ("record_id", "version", "status", "data", "children",
+        "change_summary", "created_by", "taken_in", "fingerprint"%s)
+      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',
+      entry."schema_name", entry."versions_table",
+      CASE WHEN label IS NULL THEN '' ELSE ', "major", "minor", "patch"' END,
+      entry."primary_key_type", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)
+      USING p_record, next_version, data, @helper@.aggregate_children(entry, p_record),
+            @helper@.version_change_summary(), @helper@.jwt_uid(), fingerprint,
+            label[1], label[2], label[3];
+    INSERT INTO @helper@.version_heads ("table_name", "record_id", "version", "label")
+      VALUES (entry."table_name", p_record, next_version, array_to_string(label, '.'))
+      ON CONFLICT ("table_name", "record_id")
+      DO UPDATE SET "version" = EXCLUDED."version", "label" = EXCLUDED."label";
+  END;
+  $fn$;
+
+-- Take a record's version for this transaction. The first event for it records one; a later one
+-- finds it by the transaction that took it and, when the record or its included rows were written
+-- since (a statement after `SET CONSTRAINTS ... IMMEDIATE`), takes it again in place, so the
+-- version is the state the transaction commits. A record gone by then records nothing.
 CREATE OR REPLACE FUNCTION @helper@.take_aggregate_version(p_table text, p_record text)
   RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(p_table);
-    marker text := p_table || ':' || p_record;
-    done jsonb := COALESCE(NULLIF(current_setting('supatype.versioned', true), ''), '[]')::jsonb;
     data jsonb;
-    newest jsonb;
-    label integer[];
-    columns text := '"record_id", "version", "status", "data", "children", "change_summary", "created_by"';
-    placeholders text := '$1::%s, $2, ''published'', $3, $4, $5, $6';
+    fingerprint text;
+    mine jsonb;
   BEGIN
-    IF done ? marker THEN
-      RETURN;
-    END IF;
-    PERFORM set_config('supatype.versioned', (done || to_jsonb(marker))::text, true);
+    PERFORM @helper@.refuse_outside_trigger();
     -- One save of a record at a time: a second waits here, then sees the first's version.
-    PERFORM pg_advisory_xact_lock(hashtextextended(marker, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));
     EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
       entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
       INTO data USING p_record;
     IF data IS NULL THEN
       RETURN;
     END IF;
-    newest := @helper@.newest_version(p_table, p_record);
-    PERFORM @helper@.refuse_stale_version(entry, p_record, newest);
-    IF entry."labels" IS NOT NULL THEN
-      label := @helper@.next_version_label(newest);
-      columns := columns || ', "major", "minor", "patch"';
-      placeholders := placeholders || ', $7, $8, $9';
-    END IF;
-    EXECUTE format('INSERT INTO %I.%I (' || columns || ') VALUES (' || placeholders || ')',
+    fingerprint := @helper@.aggregate_fingerprint(entry, p_record);
+    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v."record_id" = $1::%s
+        AND v."taken_in" = pg_catalog.pg_current_xact_id() ORDER BY v."version" DESC LIMIT 1',
       entry."schema_name", entry."versions_table", entry."primary_key_type")
-      USING p_record, COALESCE((newest ->> 'version')::integer, 0) + 1, data,
-            @helper@.aggregate_children(entry, p_record), @helper@.version_change_summary(),
-            @helper@.jwt_uid(), label[1], label[2], label[3];
+      INTO mine USING p_record;
+    IF mine IS NULL THEN
+      PERFORM @helper@.insert_aggregate_version(entry, p_record, data, fingerprint);
+    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN
+      EXECUTE format('UPDATE %I.%I SET "data" = $3, "children" = $4, "fingerprint" = $5
+          WHERE "record_id" = $1::%s AND "version" = $2',
+        entry."schema_name", entry."versions_table", entry."primary_key_type")
+        USING p_record, (mine ->> 'version')::integer, data,
+              @helper@.aggregate_children(entry, p_record), fingerprint;
+    END IF;
   END;
   $fn$;
 
--- The function behind every deferred trigger: the record of `TG_ARGV[0]` the row names through
+-- One record a trigger event names: versioned when the caller can read it, refused when it exists
+-- and the caller cannot, so nobody versions, and then reads, a record hidden from them. Runs as
+-- the caller, before anything that runs as the owner.
+CREATE OR REPLACE FUNCTION @helper@.version_record(
+  p_schema text, p_table text, p_key text, p_type text, p_record text)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  BEGIN
+    IF @helper@.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN
+      PERFORM @helper@.take_aggregate_version(p_table, p_record);
+    ELSIF @helper@.record_exists(p_table, p_record) THEN
+      PERFORM @helper@.refuse_hidden_record(p_schema, p_table, p_record);
+    END IF;
+  END;
+  $fn$;
+
+-- The function behind every deferred trigger, as the caller: the record of table `TG_ARGV[0]`
+-- (in schema `TG_ARGV[2]`, keyed by `TG_ARGV[3]` of type `TG_ARGV[4]`) the row names through
 -- column `TG_ARGV[1]`, before and after the write. A child moved to another record versions both.
 CREATE OR REPLACE FUNCTION @helper@.note_aggregate_change() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
   DECLARE
     new_key text;
     old_key text;
@@ -588,10 +863,10 @@ CREATE OR REPLACE FUNCTION @helper@.note_aggregate_change() RETURNS trigger
       old_key := to_jsonb(OLD) ->> TG_ARGV[1];
     END IF;
     IF new_key IS NOT NULL THEN
-      PERFORM @helper@.take_aggregate_version(TG_ARGV[0], new_key);
+      PERFORM @helper@.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);
     END IF;
     IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN
-      PERFORM @helper@.take_aggregate_version(TG_ARGV[0], old_key);
+      PERFORM @helper@.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);
     END IF;
     RETURN NULL;
   END;
@@ -657,24 +932,16 @@ CREATE OR REPLACE FUNCTION @rpc@.list_versions(model_table text, record_id text)
   $fn$;
 
 -- The record's newest version as `{version, label}`, for a form to send back as its expected
--- version, or NULL when the caller cannot see the record or it has no version yet. The record is
--- looked up as the caller, so the number is only told for a record the caller may read.
+-- version, or NULL when the caller cannot read the record or it has no version yet. Read from
+-- `version_heads`, whose policy is the record's own read rule applied as the caller, so nothing
+-- is told about a record the caller cannot read. A model taking its versions per write, not per
+-- save, keeps no heads and answers NULL: it has no expected-version check to fill.
 CREATE OR REPLACE FUNCTION @rpc@.current_version(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
-  DECLARE
-    entry @helper@.versioned_models := @helper@.versioned_model(model_table);
-    visible boolean;
-    newest jsonb;
-  BEGIN
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)',
-      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
-      INTO visible USING record_id;
-    newest := CASE WHEN visible THEN @helper@.newest_version(model_table, record_id) END;
-    IF newest IS NULL THEN
-      RETURN NULL;
-    END IF;
-    RETURN jsonb_build_object('version', newest -> 'version', 'label', @helper@.version_label(newest));
-  END;
+  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+    SELECT jsonb_build_object('version', h."version", 'label', h."label")
+      FROM @helper@.version_heads h
+     WHERE h."table_name" = (@helper@.versioned_model(model_table))."table_name"
+       AND h."record_id" = current_version.record_id;
   $fn$;
 
 -- One version with its content: the record's row (`data`) and its included rows (`children`).
@@ -826,7 +1093,9 @@ CREATE OR REPLACE FUNCTION @helper@.restore_child_rows(
 
 -- Restore a version of a record that keeps no drafts: its row and each included relation's rows
 -- become the snapshot's, in one transaction, as the caller, so the model's rules apply. The
--- restore is itself a new version. `expected_version` refuses it when the record moved on.
+-- restore is itself a new version. A caller who cannot read the record is refused before anything
+-- about it is looked up. `expected_version` refuses it at commit when the record moved on, as any
+-- other save; only a model taking one version per save (`include` or `labels`) checks one.
 CREATE OR REPLACE FUNCTION @rpc@.restore_to_version(
   model_table text, record_id text, version text, expected_version text DEFAULT NULL)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = @write_path@ AS $fn$
@@ -839,12 +1108,17 @@ CREATE OR REPLACE FUNCTION @rpc@.restore_to_version(
       RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry."model_name"
         USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';
     END IF;
+    IF NOT @helper@.record_visible(model_table, record_id) THEN
+      PERFORM @helper@.refuse_hidden_record(entry."schema_name", entry."table_name", record_id);
+    END IF;
+    IF expected_version IS NOT NULL AND entry."labels" IS NULL AND entry."include" = '[]'::jsonb THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',
+        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';
+    END IF;
     target := @helper@.find_version(entry, record_id, version);
     IF expected_version IS NOT NULL THEN
       PERFORM set_config('supatype.expected_version', expected_version, true);
     END IF;
-    PERFORM @helper@.refuse_stale_version(
-      entry, record_id, @helper@.newest_version(model_table, record_id));
     PERFORM @helper@.restore_record_row(entry, record_id, target -> 'data');
     FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
       CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));
@@ -858,13 +1132,18 @@ CREATE OR REPLACE FUNCTION @rpc@.restore_to_version(
 
 "#;
 
-const GRANTS_SQL: &str = r#"-- The trigger path runs as its owner and is nobody's to call: a direct call could snapshot a record
--- its caller cannot read into a version row they can.
+const GRANTS_SQL: &str = r#"-- What runs as the owner is nobody's to call but the version triggers'. The triggers run as the
+-- writer, so whoever may write a versioned table needs to reach the two the trigger calls, and
+-- each of those refuses a call from outside a trigger. The rest is reached only through them.
 REVOKE ALL ON FUNCTION @helper@.aggregate_children(@helper@.versioned_models, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION @helper@.aggregate_fingerprint(@helper@.versioned_models, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION @helper@.insert_aggregate_version(@helper@.versioned_models, text, jsonb, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION @helper@.take_aggregate_version(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION @helper@.record_exists(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION @helper@.take_aggregate_version(text, text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION @helper@.record_exists(text, text) TO anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION @helper@.note_aggregate_change() FROM PUBLIC;
-REVOKE ALL ON FUNCTION @helper@.newest_version(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION @helper@.newest_version(text, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION @helper@.newest_version(text, text) FROM PUBLIC, authenticated, service_role;
 
 GRANT EXECUTE ON FUNCTION @rpc@.list_versions(text, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION @rpc@.current_version(text, text) TO authenticated, service_role;
@@ -941,12 +1220,23 @@ mod tests {
 
     #[test]
     fn a_trigger_is_deferred_and_names_its_record_by_the_link() {
-        let sql = constraint_trigger_sql("public", "interface_field", "interface", "interface_id");
+        let parent = Parent {
+            schema: "public",
+            table: "interface",
+            key: "id",
+            key_type: "UUID",
+        };
+        let sql = constraint_trigger_sql("interface_field", &parent, "interface_id");
         assert!(sql.contains(
             "CREATE CONSTRAINT TRIGGER \"interface_field_interface_versions\" AFTER INSERT OR UPDATE OR DELETE ON \"public\".\"interface_field\""
         ), "{sql}");
         assert!(sql.contains("DEFERRABLE INITIALLY DEFERRED FOR EACH ROW"));
-        assert!(sql.contains("note_aggregate_change('interface', 'interface_id')"));
+        assert!(sql.contains(
+            "note_aggregate_change('interface', 'interface_id', 'public', 'id', 'UUID')"
+        ));
+        assert!(sql.contains(
+            "ALTER TABLE \"public\".\"interface_field\" ENABLE ALWAYS TRIGGER \"interface_field_interface_versions\";"
+        ));
         assert_eq!(
             trigger_name("interface", "interface"),
             "interface_versions_aggregate"
@@ -955,15 +1245,26 @@ mod tests {
 
     #[test]
     fn the_label_columns_are_backfilled_before_they_become_required() {
-        let sql = versions_columns_sql("public", "interface_versions", true);
+        let table = |labelled| SnapshotTable {
+            schema: "public",
+            model_table: "interface",
+            versions_table: "interface_versions",
+            labelled,
+        };
+        let sql = versions_columns_sql(&table(true));
         let backfill = sql
             .find("UPDATE \"public\".\"interface_versions\" v")
             .expect("a backfill");
         let required = sql.find("SET NOT NULL").expect("NOT NULL");
         assert!(backfill < required, "{sql}");
         assert!(sql.contains("\"patch\" = n.rank - 1"));
-        let unlabelled = versions_columns_sql("public", "interface_versions", false);
-        assert!(!unlabelled.contains("\"major\""), "{unlabelled}");
+        let unlabelled = versions_columns_sql(&table(false));
+        assert!(!unlabelled.contains("ADD COLUMN \"major\""), "{unlabelled}");
+        assert!(unlabelled.contains("\"taken_in\" XID8"));
+        assert!(
+            unlabelled.contains("NULL::text"),
+            "an unlabelled head has no label"
+        );
         assert!(unlabelled.contains("\"children\" JSONB NOT NULL DEFAULT '{}'"));
     }
 }

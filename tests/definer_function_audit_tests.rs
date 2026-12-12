@@ -49,8 +49,12 @@ const API_ROLE_DEFINERS: &[(&str, &str)] = &[
         "`create_record` runs as the caller and asks for the key of the row its own insert made. Reads only the calling transaction's notes. Not granted to anon.",
     ),
     (
-        "_supatype.newest_version(text,text)",
-        "`restore_to_version` and `current_version` run as the caller and check a stale expected version against the record's newest. Returns only the version number and label of a record in a registered model, never its content. Not granted to anon.",
+        "_supatype.take_aggregate_version(text,text)",
+        "The deferred version trigger runs as the writer, after checking the writer can read the record, and calls it to take the version as its owner. Refuses any call from outside a trigger, so it cannot be reached through the API to version a record its caller cannot read.",
+    ),
+    (
+        "_supatype.record_exists(text,text)",
+        "The deferred version trigger runs as the writer and, for a record the writer cannot read, asks whether it exists, to tell one hidden (refused) from one deleted (nothing to version). Refuses any call from outside a trigger, so it is no existence oracle through the API.",
     ),
     (
         "_supatype.versioned_model(text)",
