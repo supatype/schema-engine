@@ -1213,6 +1213,91 @@ async fn a_record_the_caller_cannot_read_has_no_history_for_them() {
     .await;
 }
 
+#[tokio::test]
+async fn a_draft_left_from_before_drafts_were_turned_off_stays_hidden() {
+    common::with_integration_pool(|pool| async move {
+        const ENTRY: &str = "eeeeeeee-0000-0000-0000-000000000003";
+        let mut db = seeded(&pool).await;
+        ok(
+            &mut db,
+            &format!("INSERT INTO public.ledger (id, note) VALUES ('{ENTRY}', 'a')"),
+        )
+        .await;
+        // An unpublished draft, as a model that kept drafts until this push would have left it.
+        ok(
+            &mut db,
+            &format!(
+                "INSERT INTO public.ledger_versions (record_id, version, status, data, created_by)
+                   VALUES ('{ENTRY}', 2, 'draft', '{{\"note\": \"embargoed\"}}', '{USER_1}')"
+            ),
+        )
+        .await;
+        for user in [USER_1, USER_2] {
+            ok(&mut db, &as_caller("authenticated", Some(user))).await;
+            assert_eq!(listed(&mut db, "ledger", ENTRY).await, 1, "{user}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_writer_who_loses_the_record_loses_the_versions_they_made() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded(&pool).await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(&mut db, &save_with_three_fields("")).await;
+        assert_eq!(listed(&mut db, "interface", IFACE).await, 2);
+        ok(&mut db, "RESET ROLE").await;
+        // Interfaces, their fields and detail, which share a read rule, become editors' only.
+        let mut editors_read = fixture();
+        for m in editors_read["models"].as_array_mut().expect("models") {
+            if ["Interface", "InterfaceField", "Component"]
+                .contains(&m["name"].as_str().unwrap_or(""))
+            {
+                m["annotations"]["platform"]["access"]["read"] =
+                    serde_json::json!({ "type": "role", "roles": ["editor"] });
+            }
+        }
+        common::push(&pool, &ast_of(&editors_read))
+            .await
+            .expect("push the editors-only read rule");
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        assert_eq!(listed(&mut db, "interface", IFACE).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_restore_the_caller_cannot_complete_changes_nothing() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded(&pool).await;
+        // Fields anyone signed in may add, but only editors may delete.
+        let editors_delete = edited("InterfaceField", |m| {
+            m["annotations"]["platform"]["access"]["delete"] =
+                serde_json::json!({ "type": "role", "roles": ["editor"] });
+        });
+        common::push(&pool, &editors_delete)
+            .await
+            .expect("push the editors-only delete rule");
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(&mut db, &save_with_three_fields("")).await;
+        // Version 1 held no fields: putting it back would delete three this caller may not.
+        let e = refused(
+            &mut db,
+            &format!("SELECT supatype.restore_to_version('interface', '{IFACE}', '1', NULL)"),
+        )
+        .await;
+        assert_eq!(e.code(), "42501", "{e:?}");
+        ok(&mut db, "RESET ROLE").await;
+        assert_eq!(
+            count(&mut db, "SELECT count(*) FROM public.interface_field").await,
+            3
+        );
+        assert_eq!(labels(&mut db).await, ["1.0.0", "1.0.1"]);
+    })
+    .await;
+}
+
 // ─── A version cannot be skipped or taken early ───────────────────────────────
 
 #[tokio::test]

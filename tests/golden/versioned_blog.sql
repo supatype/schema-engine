@@ -2150,15 +2150,27 @@ CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(
     key_list text;
     columns text;
     updates text;
+    gone text;
+    expected bigint;
+    deleted bigint;
   BEGIN
     SELECT string_agg(format('s.%I = c.%I', k.name, k.name), ' AND '), string_agg(format('%I', k.name), ', ')
       INTO matches, key_list FROM jsonb_array_elements_text(inc -> 'key') AS k(name);
-    EXECUTE format(
-      'DELETE FROM %I.%I c WHERE c.%I = $1::%s
+    gone := format(
+      '%I.%I c WHERE c.%I = $1::%s
          AND NOT EXISTS (SELECT 1 FROM jsonb_populate_recordset(NULL::%I.%I, $2) s WHERE %s)',
       inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type",
-      inc ->> 'schema', inc ->> 'table', matches)
-      USING p_record, snapshot_rows;
+      inc ->> 'schema', inc ->> 'table', matches);
+    -- A row the caller's delete rule spares is skipped without an error, which would leave a
+    -- restore that is neither the version nor what was there: count first, and refuse a shortfall.
+    EXECUTE 'SELECT count(*) FROM ' || gone INTO expected USING p_record, snapshot_rows;
+    EXECUTE 'DELETE FROM ' || gone USING p_record, snapshot_rows;
+    GET DIAGNOSTICS deleted = ROW_COUNT;
+    IF deleted <> expected THEN
+      RAISE EXCEPTION 'not permitted to restore % in %: % of the % rows of "%" it no longer holds cannot be deleted',
+        p_record, entry."table_name", expected - deleted, expected, inc ->> 'table'
+        USING ERRCODE = '42501';
+    END IF;
     IF jsonb_array_length(snapshot_rows) = 0 THEN
       RETURN;
     END IF;
@@ -2430,11 +2442,10 @@ $versions_rls$;
 DROP POLICY IF EXISTS "ledger_versions_select" ON "public"."ledger_versions";
 CREATE POLICY "ledger_versions_select" ON "public"."ledger_versions"
   FOR SELECT USING (
-    ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
+    ("status" = 'published' AND _supatype.record_visible('ledger', "record_id"::text))
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
     OR _supatype.preview_allows('ledger', "record_id"::text)
-    OR _supatype.record_visible('ledger', "record_id"::text)
   );
 
 REVOKE ALL PRIVILEGES ON "public"."ledger_versions" FROM anon;

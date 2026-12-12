@@ -539,8 +539,10 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
 ///
 /// **A model keeping no drafts, keyed on one field, shows its history to whoever may read the
 /// record** (`record_readers`): its own policy never reads this table, so there is no cycle, and
-/// `record_visible` asks the record's read rule as the caller. Restoring is still a save, under the
-/// record's update rule. A version of an aggregate model holds child rows too; the push admits an
+/// `record_visible` asks the record's read rule as the caller. Only published versions: a draft
+/// left from when the model kept drafts was never released. Whoever made a version reads it only
+/// while they may read the record, since an aggregate version holds others' rows. Restoring is still
+/// a save, under the record's update rule. A version of an aggregate model holds child rows too; the push admits an
 /// include only when its rows are readable by exactly the record's readers
 /// (`aggregate_versions::included`).
 ///
@@ -564,23 +566,25 @@ fn versions_table_access_sql(
     } else {
         composite_versions::preview_allows_row(model_table, key, "")
     };
+    // Who reads a version besides Studio and a preview link: the record's readers, its published
+    // versions only and only while they may read the record; else whoever made the version.
     let readers = if record_readers {
         format!(
-            "\n    OR {HELPER_SCHEMA}.record_visible({}, \"record_id\"::text)",
+            "(\"status\" = 'published' AND {HELPER_SCHEMA}.record_visible({}, \"record_id\"::text))",
             quote_literal(model_table)
         )
     } else {
-        String::new()
+        format!("(\"created_by\" IS NOT NULL AND \"created_by\" = {HELPER_SCHEMA}.caller_id())")
     };
     format!(
         "{rls_on}\n\
          DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{versions_q};\n\
          CREATE POLICY {policy_q} ON {schema_q}.{versions_q}\n  \
          FOR SELECT USING (\n    \
-         (\"created_by\" IS NOT NULL AND \"created_by\" = {helper}.caller_id())\n    \
+         {readers}\n    \
          -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.\n    \
          OR (SELECT {helper}.sees_all_drafts())\n    \
-         OR {preview}{readers}\n  \
+         OR {preview}\n  \
          );\n\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM anon;\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM authenticated;\n\
