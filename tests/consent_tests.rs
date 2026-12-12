@@ -229,3 +229,55 @@ async fn the_plan_lists_each_item_with_the_key_a_caller_approves_it_by() {
     })
     .await;
 }
+
+/// The SQL is rendered from the plan made before the lock. An item in it that is gone by the time
+/// the lock is held (here dropped by hand) must refuse, not run as a stale statement, even though
+/// the plan read under the lock needs exactly the approved items.
+#[tokio::test]
+async fn an_item_in_the_rendered_plan_that_vanished_under_the_lock_is_refused() {
+    common::with_integration_pool(|pool| async move {
+        let doc = |fields: &[&str]| {
+            let mut f = serde_json::Map::new();
+            f.insert(
+                "id".into(),
+                json!({ "kind": "integer", "primaryKey": true, "naturalKey": true, "required": true,
+                        "annotations": { "db": { "pgType": "INTEGER", "unique": false } } }),
+            );
+            for name in fields {
+                f.insert(
+                    (*name).into(),
+                    json!({ "kind": "integer", "required": false,
+                            "annotations": { "db": { "pgType": "INTEGER", "unique": false } } }),
+                );
+            }
+            let doc = json!({ "astVersion": 2, "models": [{
+                "name": "Post", "fields": f,
+                "options": { "timestamps": false, "softDelete": false, "singleton": false },
+                "annotations": { "db": { "tableName": "posts", "indexes": [] },
+                                 "platform": { "access": { "read": { "type": "public" } } } } }] });
+            parser::parse(&doc.to_string()).expect("fixture parses")
+        };
+        push_schema(&pool, &doc(&["m", "x"])).await.unwrap();
+        let ast = doc(&[]);
+        let plan = push::prepare(&pool, &ast, "public").await.unwrap();
+        assert_eq!(
+            plan.diff.consent_keys(),
+            keys(&["drop_column:posts.m", "drop_column:posts.x"])
+        );
+        sqlx::query("ALTER TABLE posts DROP COLUMN x")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let refused = push::apply(&pool, plan, consenting(&["drop_column:posts.m"]))
+            .await
+            .expect_err("the plan that would run still drops x");
+
+        assert_eq!(
+            changed(&refused).unconsented,
+            vec!["drop_column:posts.x".to_string()]
+        );
+        assert_eq!(column_type(&pool, "m").await.as_deref(), Some("integer"));
+    })
+    .await;
+}

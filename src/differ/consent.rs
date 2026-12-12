@@ -146,6 +146,22 @@ pub fn assert_exact(
     })
 }
 
+/// Refuses with [`ConsentChanged`] naming what is `unconsented` when `needed` holds an item
+/// `consented` lacks. Extra approvals are not refused: see [`assert_exact`].
+pub fn assert_covered(
+    needed: &BTreeSet<String>,
+    consented: &BTreeSet<String>,
+) -> Result<(), ConsentChanged> {
+    let unconsented: Vec<String> = needed.difference(consented).cloned().collect();
+    if unconsented.is_empty() {
+        return Ok(());
+    }
+    Err(ConsentChanged {
+        unconsented,
+        missing: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

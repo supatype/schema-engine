@@ -1802,9 +1802,10 @@ fn render(plan: &Plan<'_>, opts: ApplyOptions, online: bool) -> Result<Rendered>
     })
 }
 
-/// Reads the plan again on `session`, which holds the engine's lock, and refuses with
-/// [`crate::differ::consent::ConsentChanged`] unless the items it needs consent for are exactly
-/// `consent`. `None` checks nothing. A refusal closes the session.
+/// Refuses with [`crate::differ::consent::ConsentChanged`] unless the items needing consent are exactly
+/// `consent` in both the plan the SQL is rendered from and the plan read again on `session`, which
+/// holds the engine's lock: an item that vanished in the gap would otherwise still run as a stale
+/// statement. `None` checks nothing. A refusal closes the session.
 async fn check_consent(
     mut session: EngineSession,
     plan: &Plan<'_>,
@@ -1813,20 +1814,27 @@ async fn check_consent(
     let Some(consented) = consent else {
         return Ok(session);
     };
-    let fresh = match plan_on(session.conn(), &plan.ast, &plan.schema).await {
-        Ok(fresh) => fresh,
+    match consent_is_exact(session.conn(), plan, consented).await {
+        Ok(()) => Ok(session),
         Err(e) => {
             session.close().await;
-            return Err(e);
-        }
-    };
-    match crate::differ::consent::assert_exact(&fresh.diff.consent_keys(), consented) {
-        Ok(()) => Ok(session),
-        Err(changed) => {
-            session.close().await;
-            Err(changed.into())
+            Err(e)
         }
     }
+}
+
+async fn consent_is_exact(
+    conn: &mut PgConnection,
+    plan: &Plan<'_>,
+    consented: &BTreeSet<String>,
+) -> Result<()> {
+    use crate::differ::consent::{assert_covered, assert_exact};
+    // Rendered from `plan`: every item in it must be approved. An approval it does not need is
+    // harmless here (a rewrite flag follows row estimates, not the SQL) and is judged below.
+    assert_covered(&plan.diff.consent_keys(), consented)?;
+    let fresh = plan_on(conn, &plan.ast, &plan.schema).await?;
+    assert_exact(&fresh.diff.consent_keys(), consented)?;
+    Ok(())
 }
 
 /// Refuses with [`migration_history::ExpectedLatestMismatch`] unless the newest applied migration is
