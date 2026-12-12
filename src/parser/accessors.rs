@@ -362,6 +362,16 @@ pub fn owned_link_columns(rel: &RelationFieldAst) -> Vec<String> {
         .collect()
 }
 
+/// The column of the related table a hasMany or hasOne names as its link, when it names one. The
+/// column lives on the other side, so it has no default here: the caller finds the other side's
+/// belongsTo when this is `None`.
+pub fn named_inverse_column(rel: &RelationFieldAst) -> Option<&str> {
+    match rel.cardinality {
+        RelationCardinality::HasMany | RelationCardinality::HasOne => rel.foreign_key.as_deref(),
+        _ => None,
+    }
+}
+
 /// The link columns of a relation, each with the column of the target it holds, in key order.
 ///
 /// A relation to a model with a composite key lists every key pair. Any other relation is one pair:
@@ -620,8 +630,15 @@ pub(crate) fn is_primary_key(field: &FieldAst) -> bool {
         | FieldAst::TsVector(s)
         | FieldAst::Xml(s)
         | FieldAst::Color(s) => s.primary_key,
+        FieldAst::Relation(r) => r.is_key(),
         _ => false,
     }
+}
+
+/// Whether a field is a belongsTo whose link column is also the model's primary key
+/// (`PrimaryKey<RelatedTo<T>>`).
+pub fn is_relation_key(field: &FieldAst) -> bool {
+    matches!(field, FieldAst::Relation(r) if r.is_key())
 }
 
 /// Whether a field is a primary key the schema marks as never changing (`NaturalKey<>`).
@@ -642,7 +659,11 @@ pub fn typed_key_columns(model: &ModelAst) -> Vec<String> {
 
 /// The typed key columns a new table may not have: those not marked `NaturalKey<>`.
 pub fn unmarked_typed_key_columns(model: &ModelAst) -> Vec<String> {
-    key_columns_where(model, |field| is_typed_key(field) && !is_natural_key(field))
+    // A key that is also a relation names its parent, so it is fixed by design: a detail row
+    // belongs to the record whose key it shares.
+    key_columns_where(model, |field| {
+        is_typed_key(field) && !is_natural_key(field) && !is_relation_key(field)
+    })
 }
 
 /// The columns of a model's primary key, in the order the schema declares them.
@@ -670,6 +691,11 @@ pub fn field_pg_type(field: &FieldAst) -> String {
         return "JSONB".into();
     }
     match field {
+        // A key that is also a relation is typed like its target's key, which the parser wrote
+        // here once the target was known (`relation_columns::type_relation_keys`).
+        FieldAst::Relation(r) if r.is_key() && !r.annotations.db.pg_type.is_empty() => {
+            r.annotations.db.pg_type.to_uppercase()
+        }
         FieldAst::Text(f) if !f.pg_type.is_empty() => f.pg_type.to_uppercase(),
         FieldAst::Text(_)
         | FieldAst::Color(_)

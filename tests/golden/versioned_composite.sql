@@ -905,6 +905,12 @@ CREATE TABLE IF NOT EXISTS _supatype.versioned_models (
 ALTER TABLE _supatype.versioned_models
   ADD COLUMN IF NOT EXISTS "studio_protected" TEXT[] NOT NULL DEFAULT '{}';
 
+-- What an aggregate model's versions hold beside its row, and how they are labelled
+-- (`aggregate_versions`). NULL and empty for every other model.
+ALTER TABLE _supatype.versioned_models
+  ADD COLUMN IF NOT EXISTS "labels" TEXT,
+  ADD COLUMN IF NOT EXISTS "include" JSONB NOT NULL DEFAULT '[]';
+
 -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,
 -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.
 DELETE FROM _supatype.versioned_models WHERE TRUE;
@@ -2079,13 +2085,18 @@ CREATE OR REPLACE FUNCTION "supatype".unpublish(
 -- Restore an earlier version as a **new draft**, never as an immediate publish.
 --
 -- Nothing goes live without publishing, so restoring is an editing act with a preview and a second
--- decision behind it, not a way to change what the world sees in one call.
+-- decision behind it, not a way to change what the world sees in one call. A model that keeps no
+-- drafts has nothing to hold a draft in, so there the version is put back directly, its included
+-- rows with it (`restore_to_version`).
 CREATE OR REPLACE FUNCTION "supatype".restore_version(model_table text, record_id text, version integer)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     snapshot jsonb;
   BEGIN
+    IF NOT entry."drafts" THEN
+      RETURN "supatype".restore_to_version(model_table, record_id, version::text);
+    END IF;
     EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',
       'data', entry."schema_name", entry."versions_table",
       'record_id', entry."primary_key_type", 'version')
@@ -2447,6 +2458,514 @@ CREATE OR REPLACE FUNCTION "supatype".save_drafts(
   $fn$;
 
 GRANT EXECUTE ON FUNCTION "supatype".save_drafts(text, jsonb, jsonb, boolean) TO authenticated, service_role;
+
+-- Aggregate versions (`aggregate_versions`).
+--
+-- A request header PostgREST passes through `request.headers`, by its lower-case name, or NULL.
+CREATE OR REPLACE FUNCTION _supatype.version_header(p_header text)
+  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+    SELECT NULLIF(NULLIF(current_setting('request.headers', true), '')::jsonb ->> p_header, '');
+  $fn$;
+
+-- A version setting: the transaction setting the server sets, or when that is unset or empty the
+-- request header, so a plain REST write carries it too.
+CREATE OR REPLACE FUNCTION _supatype.version_setting(p_setting text, p_header text)
+  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+    SELECT COALESCE(NULLIF(current_setting(p_setting, true), ''), _supatype.version_header(p_header));
+  $fn$;
+
+-- `1.0.2` for a version row with a label, NULL for one without.
+CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)
+  RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+    SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'
+      THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;
+  $fn$;
+
+-- The change summary the write carries, at most 2000 characters. The setting the nested route
+-- sets is plain text; the `Supatype-Change-Summary` header is base64 of the UTF-8 text, because a
+-- header cannot carry line breaks or every character.
+CREATE OR REPLACE FUNCTION _supatype.version_change_summary()
+  RETURNS text LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  DECLARE
+    summary text := NULLIF(current_setting('supatype.change_summary', true), '');
+    encoded text;
+  BEGIN
+    IF summary IS NULL THEN
+      encoded := _supatype.version_header('supatype-change-summary');
+      BEGIN
+        summary := convert_from(decode(encoded, 'base64'), 'UTF8');
+      EXCEPTION WHEN data_exception THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_change_summary',
+          HINT = 'The Supatype-Change-Summary header carries base64 of the summary''s UTF-8 text.';
+      END;
+    END IF;
+    IF char_length(summary) > 2000 THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'change_summary_too_long',
+        HINT = 'A change summary holds at most 2000 characters.';
+    END IF;
+    RETURN summary;
+  END;
+  $fn$;
+
+-- The label after `newest`, bumped as the write asks (`patch` when it says nothing). A record's
+-- first version is `1.0.0`, whatever was asked.
+CREATE OR REPLACE FUNCTION _supatype.next_version_label(newest jsonb)
+  RETURNS integer[] LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  DECLARE
+    bump text := COALESCE(
+      _supatype.version_setting('supatype.version_bump', 'supatype-version-bump'), 'patch');
+    major integer;
+    minor integer;
+    patch integer;
+  BEGIN
+    IF bump NOT IN ('major', 'minor', 'patch') THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_version_bump',
+        HINT = 'Send major, minor or patch.';
+    END IF;
+    IF jsonb_typeof(newest -> 'major') IS DISTINCT FROM 'number' THEN
+      RETURN ARRAY[1, 0, 0];
+    END IF;
+    major := (newest ->> 'major')::integer;
+    minor := (newest ->> 'minor')::integer;
+    patch := (newest ->> 'patch')::integer;
+    RETURN CASE bump
+      WHEN 'major' THEN ARRAY[major + 1, 0, 0]
+      WHEN 'minor' THEN ARRAY[major, minor + 1, 0]
+      ELSE ARRAY[major, minor, patch + 1] END;
+  END;
+  $fn$;
+
+-- The newest version of a record, as `{version, major, minor, patch}`, or NULL when it has
+-- none. Definer, and taking the table by name so the registry checks it: the number of a record's
+-- newest version is the record's, whoever asks, and nothing else of the row is returned.
+CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(p_table);
+    hit jsonb;
+  BEGIN
+    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',
+      entry."schema_name", entry."versions_table", 'record_id', entry."primary_key_type", 'version')
+      INTO hit USING p_record;
+    IF hit IS NULL THEN
+      RETURN NULL;
+    END IF;
+    RETURN jsonb_build_object('version', hit -> 'version', 'major', hit -> 'major',
+      'minor', hit -> 'minor', 'patch', hit -> 'patch');
+  END;
+  $fn$;
+
+-- Refuse a write whose expected version is not the record's newest: `PT409`, which PostgREST
+-- answers 409, with a JSON DETAIL the server maps by its `code`. A record with no version yet has
+-- nothing to be stale against. `7` compares the integer; `1.0.1` the label, on a labelled model.
+CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(
+  entry _supatype.versioned_models, p_record text, newest jsonb)
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  DECLARE
+    expected text := _supatype.version_setting('supatype.expected_version', 'supatype-expected-version');
+    current text;
+  BEGIN
+    IF expected IS NULL OR newest IS NULL THEN
+      RETURN;
+    END IF;
+    IF expected ~ '^\d+$' THEN
+      current := newest ->> 'version';
+    ELSIF expected ~ '^\d+\.\d+\.\d+$' AND entry."labels" IS NOT NULL THEN
+      current := _supatype.version_label(newest);
+    ELSE
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',
+        HINT = 'Send the version read: its number, or its label (1.0.1) on a labelled model.';
+    END IF;
+    IF string_to_array(expected, '.')::numeric[] = string_to_array(current, '.')::numeric[] THEN
+      RETURN;
+    END IF;
+    RAISE EXCEPTION USING ERRCODE = 'PT409', MESSAGE = 'version_conflict',
+      DETAIL = format('{"code":"version_conflict","table":%s,"key":%s,"expected":%s,"current":%s}',
+        to_json(entry."table_name")::text, to_json(p_record)::text, to_json(expected)::text,
+        COALESCE(to_json(current)::text, 'null')),
+      HINT = 'Read the record again and apply the change to the current version.';
+  END;
+  $fn$;
+
+-- The rows of each included relation of a record, keyed by relation: a hasMany's as an array in
+-- key order, a hasOne's as one object or null.
+CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versioned_models, p_record text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    inc jsonb;
+    picked jsonb;
+    ordering text;
+    children jsonb := '{}'::jsonb;
+  BEGIN
+    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
+      IF inc ->> 'kind' = 'hasOne' THEN
+        EXECUTE format('SELECT to_jsonb(c) FROM %I.%I c WHERE c.%I = $1::%s LIMIT 1',
+          inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type")
+          INTO picked USING p_record;
+      ELSE
+        SELECT string_agg(format('c.%I', k.name), ', ' ORDER BY k.ord) INTO ordering
+          FROM jsonb_array_elements_text(inc -> 'key') WITH ORDINALITY AS k(name, ord);
+        EXECUTE format(
+          'SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY %s), ''[]''::jsonb) FROM %I.%I c WHERE c.%I = $1::%s',
+          ordering, inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type")
+          INTO picked USING p_record;
+      END IF;
+      children := children || jsonb_build_object(inc ->> 'field', picked);
+    END LOOP;
+    RETURN children;
+  END;
+  $fn$;
+
+-- Take one version of a record, once per transaction: the first event for it does the work and
+-- the rest return. Runs at commit, from the deferred triggers. A record gone by then records
+-- nothing; its versions go with it.
+CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(p_table);
+    marker text := p_table || ':' || p_record;
+    done jsonb := COALESCE(NULLIF(current_setting('supatype.versioned', true), ''), '[]')::jsonb;
+    data jsonb;
+    newest jsonb;
+    label integer[];
+    columns text := '"record_id", "version", "status", "data", "children", "change_summary", "created_by"';
+    placeholders text := '$1::%s, $2, ''published'', $3, $4, $5, $6';
+  BEGIN
+    IF done ? marker THEN
+      RETURN;
+    END IF;
+    PERFORM set_config('supatype.versioned', (done || to_jsonb(marker))::text, true);
+    -- One save of a record at a time: a second waits here, then sees the first's version.
+    PERFORM pg_advisory_xact_lock(hashtextextended(marker, 0));
+    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
+      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO data USING p_record;
+    IF data IS NULL THEN
+      RETURN;
+    END IF;
+    newest := _supatype.newest_version(p_table, p_record);
+    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);
+    IF entry."labels" IS NOT NULL THEN
+      label := _supatype.next_version_label(newest);
+      columns := columns || ', "major", "minor", "patch"';
+      placeholders := placeholders || ', $7, $8, $9';
+    END IF;
+    EXECUTE format('INSERT INTO %I.%I (' || columns || ') VALUES (' || placeholders || ')',
+      entry."schema_name", entry."versions_table", entry."primary_key_type")
+      USING p_record, COALESCE((newest ->> 'version')::integer, 0) + 1, data,
+            _supatype.aggregate_children(entry, p_record), _supatype.version_change_summary(),
+            _supatype.jwt_uid(), label[1], label[2], label[3];
+  END;
+  $fn$;
+
+-- The function behind every deferred trigger: the record of `TG_ARGV[0]` the row names through
+-- column `TG_ARGV[1]`, before and after the write. A child moved to another record versions both.
+CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  DECLARE
+    new_key text;
+    old_key text;
+  BEGIN
+    IF TG_OP <> 'DELETE' THEN
+      new_key := to_jsonb(NEW) ->> TG_ARGV[1];
+    END IF;
+    IF TG_OP <> 'INSERT' THEN
+      old_key := to_jsonb(OLD) ->> TG_ARGV[1];
+    END IF;
+    IF new_key IS NOT NULL THEN
+      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], new_key);
+    END IF;
+    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN
+      PERFORM _supatype.take_aggregate_version(TG_ARGV[0], old_key);
+    END IF;
+    RETURN NULL;
+  END;
+  $fn$;
+
+-- One version of a record, by its number (`7`) or on a labelled model its label (`1.0.2`), as the
+-- caller may read it, with its `label`.
+CREATE OR REPLACE FUNCTION _supatype.find_version(
+  entry _supatype.versioned_models, p_record text, p_version text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    hit jsonb;
+    parts integer[];
+  BEGIN
+    IF p_version ~ '^\d+$' THEN
+      EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',
+        entry."schema_name", entry."versions_table", 'record_id', entry."primary_key_type", 'version')
+        INTO hit USING p_record, p_version::integer;
+    ELSIF p_version ~ '^\d+\.\d+\.\d+$' AND entry."labels" IS NOT NULL THEN
+      parts := string_to_array(p_version, '.')::integer[];
+      EXECUTE format(
+        'SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2 AND v.%I = $3 AND v.%I = $4
+          ORDER BY v.%I DESC LIMIT 1',
+        entry."schema_name", entry."versions_table", 'record_id', entry."primary_key_type",
+        'major', 'minor', 'patch', 'version')
+        INTO hit USING p_record, parts[1], parts[2], parts[3];
+    ELSE
+      RAISE EXCEPTION 'invalid version %', p_version USING ERRCODE = '22023',
+        HINT = 'Name a version by its number, or its label (1.0.2) on a labelled model.';
+    END IF;
+    IF hit IS NULL THEN
+      RAISE EXCEPTION 'no version % of % in %', p_version, p_record, entry."table_name"
+        USING ERRCODE = '02000';
+    END IF;
+    RETURN hit || jsonb_build_object('label', _supatype.version_label(hit));
+  END;
+  $fn$;
+
+-- What a history list shows of a version: everything but its content.
+CREATE OR REPLACE FUNCTION _supatype.version_summary(v jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+    SELECT jsonb_build_object('version', v -> 'version', 'label', _supatype.version_label(v),
+      'status', v -> 'status', 'change_summary', v -> 'change_summary',
+      'created_at', v -> 'created_at', 'created_by', v -> 'created_by');
+  $fn$;
+
+-- A record's versions, newest first, as the caller may read them.
+CREATE OR REPLACE FUNCTION "supatype".list_versions(model_table text, record_id text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(model_table);
+    hit jsonb;
+  BEGIN
+    EXECUTE format(
+      'SELECT COALESCE(jsonb_agg(_supatype.version_summary(to_jsonb(v)) ORDER BY v.%I DESC), ''[]''::jsonb)
+         FROM %I.%I v WHERE v.%I = $1::%s',
+      'version', entry."schema_name", entry."versions_table", 'record_id', entry."primary_key_type")
+      INTO hit USING record_id;
+    RETURN hit;
+  END;
+  $fn$;
+
+-- The record's newest version as `{version, label}`, for a form to send back as its expected
+-- version, or NULL when the caller cannot see the record or it has no version yet. The record is
+-- looked up as the caller, so the number is only told for a record the caller may read.
+CREATE OR REPLACE FUNCTION "supatype".current_version(model_table text, record_id text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(model_table);
+    visible boolean;
+    newest jsonb;
+  BEGIN
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)',
+      entry."schema_name", entry."table_name", entry."primary_key", entry."primary_key_type")
+      INTO visible USING record_id;
+    newest := CASE WHEN visible THEN _supatype.newest_version(model_table, record_id) END;
+    IF newest IS NULL THEN
+      RETURN NULL;
+    END IF;
+    RETURN jsonb_build_object('version', newest -> 'version', 'label', _supatype.version_label(newest));
+  END;
+  $fn$;
+
+-- One version with its content: the record's row (`data`) and its included rows (`children`).
+CREATE OR REPLACE FUNCTION "supatype".get_version(model_table text, record_id text, version text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    hit jsonb := _supatype.find_version(_supatype.versioned_model(model_table), record_id, version);
+  BEGIN
+    RETURN _supatype.version_summary(hit) || jsonb_build_object(
+      'data', hit -> 'data', 'children', COALESCE(hit -> 'children', '{}'::jsonb));
+  END;
+  $fn$;
+
+-- A row's fields that differ between two snapshots of it, by name.
+CREATE OR REPLACE FUNCTION _supatype.field_changes(a jsonb, b jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('field', k.name, 'from', a -> k.name, 'to', b -> k.name)
+                              ORDER BY k.name), '[]'::jsonb)
+      FROM (SELECT jsonb_object_keys(COALESCE(a, '{}'::jsonb))
+            UNION SELECT jsonb_object_keys(COALESCE(b, '{}'::jsonb))) AS k(name)
+     WHERE (a -> k.name) IS DISTINCT FROM (b -> k.name);
+  $fn$;
+
+-- An included relation's rows as an array, whether a hasMany's array, a hasOne's object or none.
+CREATE OR REPLACE FUNCTION _supatype.as_rows(v jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+    SELECT CASE jsonb_typeof(v) WHEN 'array' THEN v
+      WHEN 'object' THEN jsonb_build_array(v) ELSE '[]'::jsonb END;
+  $fn$;
+
+-- Child rows added, removed and changed between two snapshots, matched by the child's key.
+CREATE OR REPLACE FUNCTION _supatype.row_changes(a jsonb, b jsonb, p_key jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+    WITH ra AS (
+      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)
+                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id
+        FROM jsonb_array_elements(_supatype.as_rows(a)) AS r(item)
+    ), rb AS (
+      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)
+                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id
+        FROM jsonb_array_elements(_supatype.as_rows(b)) AS r(item)
+    )
+    SELECT jsonb_build_object(
+      'added', COALESCE((SELECT jsonb_agg(rb.item ORDER BY rb.id::text) FROM rb
+                          WHERE NOT EXISTS (SELECT 1 FROM ra WHERE ra.id = rb.id)), '[]'::jsonb),
+      'removed', COALESCE((SELECT jsonb_agg(ra.item ORDER BY ra.id::text) FROM ra
+                            WHERE NOT EXISTS (SELECT 1 FROM rb WHERE rb.id = ra.id)), '[]'::jsonb),
+      'changed', COALESCE((SELECT jsonb_agg(jsonb_build_object('key', ra.id,
+                                    'fields', _supatype.field_changes(ra.item, rb.item)) ORDER BY ra.id::text)
+                             FROM ra JOIN rb ON rb.id = ra.id WHERE ra.item IS DISTINCT FROM rb.item), '[]'::jsonb));
+  $fn$;
+
+-- What changed between two versions of a record: its fields, and each included relation's rows.
+CREATE OR REPLACE FUNCTION "supatype".diff_versions(
+  model_table text, record_id text, from_version text, to_version text)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(model_table);
+    a jsonb := _supatype.find_version(entry, record_id, from_version);
+    b jsonb := _supatype.find_version(entry, record_id, to_version);
+  BEGIN
+    RETURN jsonb_build_object(
+      'record_id', record_id,
+      'from', COALESCE(a ->> 'label', a ->> 'version'),
+      'to', COALESCE(b ->> 'label', b ->> 'version'),
+      'fields', _supatype.field_changes(a -> 'data', b -> 'data'),
+      'children', COALESCE((
+        SELECT jsonb_object_agg(i.inc ->> 'field', _supatype.row_changes(
+          a -> 'children' -> (i.inc ->> 'field'), b -> 'children' -> (i.inc ->> 'field'), i.inc -> 'key'))
+          FROM jsonb_array_elements(entry."include") AS i(inc)), '{}'::jsonb));
+  END;
+  $fn$;
+
+-- Put a snapshot's values back into a record's row, as the caller. Only the columns the snapshot
+-- holds: a column added since keeps its value rather than becoming NULL.
+CREATE OR REPLACE FUNCTION _supatype.restore_record_row(
+  entry _supatype.versioned_models, p_record text, snapshot jsonb)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  DECLARE
+    assignments text;
+    updated integer;
+  BEGIN
+    SELECT string_agg(format('%I = (src.r).%I', c.column_name, c.column_name), ', ')
+      INTO assignments
+      FROM information_schema.columns c
+     WHERE c.table_schema = entry."schema_name" AND c.table_name = entry."table_name"
+       AND c.column_name <> entry."primary_key" AND snapshot ? c.column_name
+       AND c.is_generated = 'NEVER'
+       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS');
+    IF assignments IS NULL THEN
+      RETURN;
+    END IF;
+    EXECUTE format(
+      'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src WHERE %I = $1::%s',
+      entry."schema_name", entry."table_name", assignments, entry."schema_name", entry."table_name",
+      entry."primary_key", entry."primary_key_type")
+      USING p_record, snapshot;
+    GET DIAGNOSTICS updated = ROW_COUNT;
+    IF updated = 0 THEN
+      RAISE EXCEPTION 'not permitted to restore % in %, or no such record', p_record, entry."table_name"
+        USING ERRCODE = '42501';
+    END IF;
+  END;
+  $fn$;
+
+-- Make an included relation's rows for a record the snapshot's, as the caller: rows the snapshot
+-- does not hold are deleted, the rest are written back by their key.
+CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(
+  entry _supatype.versioned_models, inc jsonb, p_record text, snapshot jsonb)
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  DECLARE
+    snapshot_rows jsonb := _supatype.as_rows(snapshot);
+    matches text;
+    key_list text;
+    columns text;
+    updates text;
+  BEGIN
+    SELECT string_agg(format('s.%I = c.%I', k.name, k.name), ' AND '), string_agg(format('%I', k.name), ', ')
+      INTO matches, key_list FROM jsonb_array_elements_text(inc -> 'key') AS k(name);
+    EXECUTE format(
+      'DELETE FROM %I.%I c WHERE c.%I = $1::%s
+         AND NOT EXISTS (SELECT 1 FROM jsonb_populate_recordset(NULL::%I.%I, $2) s WHERE %s)',
+      inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry."primary_key_type",
+      inc ->> 'schema', inc ->> 'table', matches)
+      USING p_record, snapshot_rows;
+    IF jsonb_array_length(snapshot_rows) = 0 THEN
+      RETURN;
+    END IF;
+    SELECT string_agg(format('%I', c.column_name), ', '),
+           string_agg(format('%I = EXCLUDED.%I', c.column_name, c.column_name), ', ')
+             FILTER (WHERE NOT ((inc -> 'key') ? c.column_name)
+                       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS'))
+      INTO columns, updates
+      FROM information_schema.columns c
+     WHERE c.table_schema = inc ->> 'schema' AND c.table_name = inc ->> 'table'
+       AND (snapshot_rows -> 0) ? c.column_name AND c.is_generated = 'NEVER';
+    EXECUTE format(
+      'INSERT INTO %I.%I (%s) OVERRIDING SYSTEM VALUE
+         SELECT %s FROM jsonb_populate_recordset(NULL::%I.%I, $1) ON CONFLICT (%s) DO %s',
+      inc ->> 'schema', inc ->> 'table', columns, columns, inc ->> 'schema', inc ->> 'table', key_list,
+      CASE WHEN updates IS NULL THEN 'NOTHING' ELSE 'UPDATE SET ' || updates END)
+      USING snapshot_rows;
+  END;
+  $fn$;
+
+-- Restore a version of a record that keeps no drafts: its row and each included relation's rows
+-- become the snapshot's, in one transaction, as the caller, so the model's rules apply. The
+-- restore is itself a new version. `expected_version` refuses it when the record moved on.
+CREATE OR REPLACE FUNCTION "supatype".restore_to_version(
+  model_table text, record_id text, version text, expected_version text DEFAULT NULL)
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  DECLARE
+    entry _supatype.versioned_models := _supatype.versioned_model(model_table);
+    target jsonb;
+    inc jsonb;
+  BEGIN
+    IF entry."drafts" THEN
+      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry."model_name"
+        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';
+    END IF;
+    target := _supatype.find_version(entry, record_id, version);
+    IF expected_version IS NOT NULL THEN
+      PERFORM set_config('supatype.expected_version', expected_version, true);
+    END IF;
+    PERFORM _supatype.refuse_stale_version(
+      entry, record_id, _supatype.newest_version(model_table, record_id));
+    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');
+    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry."include") AS t(value) LOOP
+      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));
+      PERFORM _supatype.restore_child_rows(
+        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));
+    END LOOP;
+    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',
+      'label', target -> 'label');
+  END;
+  $fn$;
+
+-- The trigger path runs as its owner and is nobody's to call: a direct call could snapshot a record
+-- its caller cannot read into a version row they can.
+REVOKE ALL ON FUNCTION _supatype.aggregate_children(_supatype.versioned_models, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.take_aggregate_version(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.note_aggregate_change() FROM PUBLIC;
+REVOKE ALL ON FUNCTION _supatype.newest_version(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.newest_version(text, text) TO authenticated, service_role;
+
+GRANT EXECUTE ON FUNCTION "supatype".list_versions(text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION "supatype".current_version(text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION "supatype".get_version(text, text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION "supatype".diff_versions(text, text, text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION "supatype".restore_to_version(text, text, text, text) TO authenticated, service_role;
+
+DO $versions_labels_relax$
+DECLARE
+  entry _supatype.versioned_models;
+  col text;
+BEGIN
+  FOR entry IN SELECT * FROM _supatype.versioned_models WHERE "labels" IS NULL LOOP
+    FOREACH col IN ARRAY ARRAY['major', 'minor', 'patch'] LOOP
+      IF EXISTS (SELECT 1 FROM information_schema.columns c
+                  WHERE c.table_schema = entry."schema_name" AND c.table_name = entry."versions_table"
+                    AND c.column_name = col AND c.is_nullable = 'NO') THEN
+        EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN %I DROP NOT NULL',
+          entry."schema_name", entry."versions_table", col);
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$versions_labels_relax$;
 
 CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$

@@ -49,6 +49,10 @@ const API_ROLE_DEFINERS: &[(&str, &str)] = &[
         "`create_record` runs as the caller and asks for the key of the row its own insert made. Reads only the calling transaction's notes. Not granted to anon.",
     ),
     (
+        "_supatype.newest_version(text,text)",
+        "`restore_to_version` and `current_version` run as the caller and check a stale expected version against the record's newest. Returns only the version number and label of a record in a registered model, never its content. Not granted to anon.",
+    ),
+    (
         "_supatype.versioned_model(text)",
         "The draft RPCs (create_draft, publish, ...) run as the caller and resolve the model's registry row through it. Returns the registry row, which holds no data. Not granted to anon.",
     ),

@@ -79,6 +79,24 @@ impl KeptNames {
     }
 }
 
+/// The write rules' names, in the order their triggers must fire: what each does, and the
+/// [`ObjectNames`] kinds of its function and its trigger.
+const WRITE_RULE_NAMES: [(&str, &str, &str); 3] = [
+    ("stamp", "stamp_function", "stamp_trigger"),
+    ("inherit", "inherit_function", "inherit_trigger"),
+    ("immutable", "immutable_function", "immutable_trigger"),
+];
+
+/// `write_{n}_{kind}`: a write rule trigger's label. The number is what orders them, since
+/// Postgres fires a table's triggers of one timing by name.
+fn write_rule_trigger_label(kind: &str) -> String {
+    let n = WRITE_RULE_NAMES
+        .iter()
+        .position(|(k, _, _)| *k == kind)
+        .map_or(0, |i| i + 1);
+    format!("write_{n}_{kind}")
+}
+
 /// Postgres's `makeObjectName`: `name1_name2_label`, fitted to the identifier limit the way
 /// Postgres fits the names it chooses itself.
 ///
@@ -1034,6 +1052,15 @@ impl ObjectNames {
             self.pick(table, "key_guard_trigger", "", || {
                 triggers.choose(table, None, "key_guard_trigger")
             });
+            // The write rules (`write_rules`): numbered so Postgres fires them in this order.
+            for (kind, function, trigger) in WRITE_RULE_NAMES {
+                self.pick(table, function, "", || {
+                    platform.choose(&format!("{kind}_{lower}"), None, "")
+                });
+                self.pick(table, trigger, "", || {
+                    triggers.choose(table, None, &write_rule_trigger_label(kind))
+                });
+            }
             if versions_of(model).is_some() {
                 let vt = versions_table_name(table);
                 self.pick(table, "can_edit", "", || {
@@ -1184,6 +1211,52 @@ impl ObjectNames {
         self.named(table, "key_guard_trigger", "", || {
             make_object_name(table, None, "key_guard_trigger")
         })
+    }
+
+    /// A write rule's `_platform.{kind}_{table}` function, folded to lower case.
+    fn write_rule_function(&self, table: &str, index: usize) -> String {
+        let (kind, function, _) = WRITE_RULE_NAMES[index];
+        self.named(table, function, "", || {
+            make_object_name(&format!("{kind}_{}", table.to_ascii_lowercase()), None, "")
+        })
+    }
+
+    /// A write rule's `{table}_write_{n}_{kind}` trigger.
+    fn write_rule_trigger(&self, table: &str, index: usize) -> String {
+        let (kind, _, trigger) = WRITE_RULE_NAMES[index];
+        self.named(table, trigger, "", || {
+            make_object_name(table, None, &write_rule_trigger_label(kind))
+        })
+    }
+
+    /// `_platform.stamp_{table}`, which writes `CreatedBy` and `UpdatedBy`.
+    pub fn stamp_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 0)
+    }
+
+    /// `{table}_write_1_stamp`.
+    pub fn stamp_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 0)
+    }
+
+    /// `_platform.inherit_{table}`, which copies `inheritFrom` links from the parent.
+    pub fn inherit_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 1)
+    }
+
+    /// `{table}_write_2_inherit`.
+    pub fn inherit_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 1)
+    }
+
+    /// `_platform.immutable_{table}`, which refuses a change to a column fixed after create.
+    pub fn immutable_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 2)
+    }
+
+    /// `{table}_write_3_immutable`.
+    pub fn immutable_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 2)
     }
 
     /// `can_{op}_{table}`, the affordance function taking the table's row type.

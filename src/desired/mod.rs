@@ -606,7 +606,10 @@ impl<'a> Builder<'a> {
                     let create =
                         composite_links::add_unique_sql(&self.names, self.schema, table, rel);
                     self.unique(table, &name, &rel.foreign_keys, create);
-                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo) && rel.unique_fk
+                } else if matches!(rel.cardinality, RelationCardinality::BelongsTo)
+                    && rel.unique_fk
+                    // A key that is also the relation is unique already, as the table's key.
+                    && !rel.is_key()
                 {
                     let (column, _) = relation_columns(field_name, rel).remove(0);
                     let name = self.names.unique(table, &column);
@@ -1245,10 +1248,10 @@ impl<'a> Builder<'a> {
     /// A model's triggers and the `_platform` functions of its own they run. The trigger's parts
     /// are the catalog's structural ones (`pg_trigger`), not its deparsed definition.
     fn model_triggers(&mut self, model: &ModelAst) {
-        for function in triggers::model_functions(model, &self.names, self.schema) {
+        for function in triggers::model_functions(self.ast, model, &self.names, self.schema) {
             self.platform_function(&function);
         }
-        for trigger in triggers::model_triggers(model, &self.names) {
+        for trigger in triggers::model_triggers(self.ast, model, &self.names) {
             let mut structure = BTreeMap::new();
             structure.insert("timing", "BEFORE".to_string());
             structure.insert("events", trigger.events.join(","));

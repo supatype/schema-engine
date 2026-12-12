@@ -24,6 +24,7 @@
 //! `update` breaks in both directions, hiding a draft from the developer debugging it on an
 //! `Owner<>` model and exposing every draft to every signed-in user on a `LoggedIn` one.
 
+use super::aggregate_versions;
 use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
 use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
@@ -713,6 +714,7 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     }
     assert_no_versions_with_field_rules(ast)?;
     composite_versions::assert_versions_keys_supported(ast)?;
+    aggregate_versions::assert_aggregates_supported(ast)?;
     let publishing = require_publishing(ast)?;
     // Everything composite is emitted only when a model needs it, so a schema of one-field keys
     // renders what it always has. The shared functions then take their composite-aware bodies.
@@ -731,6 +733,8 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     out.push_str(&create_record_sql(schema, composite));
     out.push_str(&create_records_sql());
     out.push_str(&save_drafts_sql(composite));
+    out.push_str(&aggregate_versions::shared_functions_sql(schema));
+    out.push_str(&aggregate_versions::relax_labels_sql());
     out.push_str(&drafts_only_function_sql());
     out.push_str(&draft_schema_preamble());
     let names = crate::managed::ObjectNames::for_schema(ast);
@@ -762,10 +766,12 @@ fn render_model_layer(
     let key = if composite { key } else { Vec::new() };
     let drafts = versions_of(model).is_some_and(|v| v.drafts);
 
-    // Reading history is the same question for both kinds of versioned model.
+    // Reading history is the same question for every kind of versioned model.
     let mut out = versions_table_access_sql(schema, table, &versions_table, &key);
     if drafts {
         out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
+    } else if aggregate_versions::is_aggregate(model) {
+        out.push_str(&aggregate_versions::model_layer_sql(ast, schema, model));
     } else {
         out.push_str(&audit_model_layer(schema, model, names, &key));
     }
@@ -928,10 +934,12 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
          -- the CREATE so a registry an older engine made gains it.\n\
          ALTER TABLE {helper}.versioned_models\n  \
          ADD COLUMN IF NOT EXISTS \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
+         {aggregate_columns}\
          -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,\n\
          -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.\n\
          DELETE FROM {helper}.versioned_models WHERE TRUE;\n",
         helper = HELPER_SCHEMA,
+        aggregate_columns = aggregate_versions::registry_columns_sql(),
     );
 
     let locales = text_array(&ast.locales);
@@ -950,15 +958,19 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
         } else {
             "NULL".to_string()
         };
+        // Only an aggregate model names its labels and includes, so every other registers as it
+        // always has.
+        let (extra_columns, extra_values) = aggregate_versions::registry_extra(ast, model, schema);
 
         out.push_str(&format!(
             "INSERT INTO {helper}.versioned_models\n  \
              (\"table_name\", \"schema_name\", \"model_name\", \"versions_table\", \
              \"primary_key\", \"primary_key_type\", \"published_at_column\", \
-             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\")\n\
+             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\"\
+             {extra_columns})\n\
              VALUES ({table_lit}, {schema_lit}, {model_lit}, {versions_lit}, {pk_lit}, \
              {pk_type_lit}, {published_at}, {localized}, {locales}, {drafts}, {keep}, \
-             {protected});\n",
+             {protected}{extra_values});\n",
             helper = HELPER_SCHEMA,
             table_lit = quote_literal(table),
             schema_lit = quote_literal(schema),
@@ -1780,13 +1792,18 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unpublish(
 -- Restore an earlier version as a **new draft**, never as an immediate publish.
 --
 -- Nothing goes live without publishing, so restoring is an editing act with a preview and a second
--- decision behind it, not a way to change what the world sees in one call.
+-- decision behind it, not a way to change what the world sees in one call. A model that keeps no
+-- drafts has nothing to hold a draft in, so there the version is put back directly, its included
+-- rows with it (`restore_to_version`).
 CREATE OR REPLACE FUNCTION {rpc_q}.restore_version(model_table text, record_id text, version integer)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
     entry {helper}.versioned_models := {helper}.versioned_model(model_table);
     snapshot jsonb;
   BEGIN
+    IF NOT entry."drafts" THEN
+      RETURN {rpc_q}.restore_to_version(model_table, record_id, version::text);
+    END IF;
     EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',
       'data', entry."schema_name", entry."versions_table",
       'record_id', entry."primary_key_type", 'version')

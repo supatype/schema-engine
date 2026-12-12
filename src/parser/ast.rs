@@ -608,9 +608,18 @@ pub struct RelationFieldAst {
     /// reuses rather than creates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_columns: Vec<String>,
+    /// `PrimaryKey<RelatedTo<T>>`: the link column is also this model's key, so a detail row
+    /// shares its parent's key. Only on a belongsTo to a one-field key.
+    #[serde(default)]
+    pub primary_key: bool,
 }
 
 impl RelationFieldAst {
+    /// True for a belongsTo whose link column is also the model's primary key.
+    pub fn is_key(&self) -> bool {
+        self.primary_key && matches!(self.cardinality, RelationCardinality::BelongsTo)
+    }
+
     /// True when the target has a composite key, so the link is `foreign_keys` and not
     /// `foreign_key`.
     pub fn is_composite(&self) -> bool {
@@ -1139,7 +1148,7 @@ pub struct MembershipAst {
 ///
 /// The CLI normalises `versions: true` into this before it reaches the engine, so there is one shape
 /// here rather than a bool-or-object union to match on.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionsAst {
     /// Editing writes a draft version rather than the live row.
@@ -1150,6 +1159,30 @@ pub struct VersionsAst {
     pub drafts: bool,
     /// Versions kept per record, oldest pruned beyond it.
     pub keep: u32,
+    /// The hasMany and hasOne relations whose rows are part of each version, by field name. A
+    /// model that lists any takes one version per transaction, at commit, holding its row and
+    /// those rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    /// How each version is named beside its integer: `semver` gives it `major.minor.patch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<VersionLabels>,
+}
+
+impl VersionsAst {
+    /// Whether versions are taken at commit, once per record per transaction, rather than on
+    /// each row's write: the model includes child rows or labels its versions.
+    pub fn is_aggregate(&self) -> bool {
+        !self.include.is_empty() || self.labels.is_some()
+    }
+}
+
+/// The second name a version carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VersionLabels {
+    /// `major.minor.patch`, the first version `1.0.0`.
+    Semver,
 }
 
 /// Who may see a draft, and how long a preview link lives.

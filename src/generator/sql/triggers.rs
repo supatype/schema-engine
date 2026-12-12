@@ -1,5 +1,6 @@
 //! The trigger layer: the `_platform` functions and the triggers on model tables that keep
-//! `updated_at`, slugs and rich text documents right, whoever writes the row.
+//! `updated_at`, slugs and rich text documents right, whoever writes the row, and the write rules
+//! (`super::write_rules`) that fix, stamp and inherit columns.
 //!
 //! Rendered per object since Phase 4.2, because each function and trigger is a ledger object the
 //! reconcile creates, replaces and drops on its own: [`shared_functions`], [`model_functions`] and
@@ -108,6 +109,8 @@ pub struct ModelTrigger {
     pub function: String,
     /// The `WHEN` condition, for a trigger only some writers enter.
     pub when: Option<String>,
+    /// Created `ENABLE ALWAYS`, so it fires under `session_replication_role = replica` too.
+    pub always: bool,
 }
 
 impl ModelTrigger {
@@ -136,8 +139,17 @@ impl ModelTrigger {
             .as_ref()
             .map(|c| format!("\nWHEN ({c})"))
             .unwrap_or_default();
+        let always = if self.always {
+            format!(
+                "ALTER TABLE {} ENABLE ALWAYS TRIGGER {};\n",
+                quote_qualified(schema, &self.table),
+                quote_ident(&self.name)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n",
+            "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n{always}",
             quote_ident(&self.name),
             self.events_sql(),
             quote_qualified(schema, &self.table),
@@ -211,6 +223,7 @@ fn rich_text_fields(model: &ModelAst) -> Vec<(&str, bool)> {
 /// `set_probe_all_probeSlug` against the catalog's `set_probe_all_probeslug`, and the push could
 /// not find the function it had just created.
 pub fn model_functions(
+    ast: &SchemaAst,
     model: &ModelAst,
     names: &ObjectNames,
     schema: &str,
@@ -294,11 +307,12 @@ pub fn model_functions(
     }
     out.extend(studio_guard_function(model, names, schema));
     out.extend(key_guard(model, names).map(|(function, _)| function));
+    out.extend(super::write_rules::functions(ast, model, names, schema));
     out
 }
 
 /// The triggers on a model's table.
-pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger> {
+pub fn model_triggers(ast: &SchemaAst, model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger> {
     let table = model.table_name();
     let mut out = Vec::new();
     if needs_updated_at(model) {
@@ -339,6 +353,7 @@ pub fn model_triggers(model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger
     }
     out.extend(studio_guard_trigger(model, names));
     out.extend(key_guard(model, names).map(|(_, trigger)| trigger));
+    out.extend(super::write_rules::triggers(ast, model, names));
     out
 }
 
@@ -367,6 +382,7 @@ fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, 
         columns: guard.columns().to_vec(),
         function: names.key_guard_function(table),
         when: Some(guard.trigger_condition()),
+        always: false,
     };
     Some((function, trigger))
 }
@@ -421,13 +437,17 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<String> {
     let functions = shared_functions().into_iter().chain(
         ast.models
             .iter()
-            .flat_map(|m| model_functions(m, &names, schema)),
+            .flat_map(|m| model_functions(ast, m, &names, schema)),
     );
     for function in functions {
         out.push_str(&function.create_sql());
         out.push('\n');
     }
-    for trigger in ast.models.iter().flat_map(|m| model_triggers(m, &names)) {
+    for trigger in ast
+        .models
+        .iter()
+        .flat_map(|m| model_triggers(ast, m, &names))
+    {
         out.push_str(&trigger.create_sql(schema));
         out.push('\n');
     }
