@@ -281,3 +281,36 @@ async fn an_item_in_the_rendered_plan_that_vanished_under_the_lock_is_refused() 
     })
     .await;
 }
+
+/// The narrower plan the check under the lock reads gives the keys of the full plan.
+#[tokio::test]
+async fn the_narrow_plan_under_the_lock_needs_consent_for_what_the_full_plan_does() {
+    common::with_integration_pool(|pool| async move {
+        let ast = posts(false, "bigInt");
+        let plan = plan_then_grow(&pool, &ast).await;
+        let mut conn = pool.acquire().await.unwrap();
+
+        // The grown table: a drop and a rewrite of a large table.
+        let full = push::plan(&pool, &ast, "public").await.unwrap();
+        let narrow = push::diff_for_consent_on(&mut conn, &ast, "public")
+            .await
+            .unwrap();
+        assert_eq!(
+            full.diff.consent_keys(),
+            keys(&["drop_column:posts.m", "rewrite:posts.n"])
+        );
+        assert_eq!(narrow.consent_keys(), full.diff.consent_keys());
+        // Planned while the table was small: only the drop.
+        assert_eq!(plan.diff.consent_keys(), keys(&["drop_column:posts.m"]));
+
+        // A plan with nothing that needs consent.
+        let same = posts(true, "integer");
+        let full = push::plan(&pool, &same, "public").await.unwrap();
+        let narrow = push::diff_for_consent_on(&mut conn, &same, "public")
+            .await
+            .unwrap();
+        assert!(full.diff.consent_keys().is_empty());
+        assert_eq!(narrow.consent_keys(), full.diff.consent_keys());
+    })
+    .await;
+}

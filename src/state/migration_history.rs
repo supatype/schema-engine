@@ -1349,6 +1349,19 @@ pub enum ExpectedLatest {
 }
 
 impl ExpectedLatest {
+    /// The expectation two request flags make: a name, or "no migration yet", which exclude each
+    /// other. `None` when neither is given.
+    pub fn from_flags(name: Option<String>, none_yet: bool) -> Result<Option<Self>, String> {
+        match (name, none_yet) {
+            (Some(_), true) => {
+                Err("expect_latest and expect_no_migrations exclude each other".into())
+            }
+            (Some(name), false) => Ok(Some(ExpectedLatest::Migration(name))),
+            (None, true) => Ok(Some(ExpectedLatest::NoMigrations)),
+            (None, false) => Ok(None),
+        }
+    }
+
     /// The expected newest migration's name, or `None` for a database with no applied migration.
     pub fn name(&self) -> Option<&str> {
         match self {

@@ -338,13 +338,7 @@ pub async fn doctor(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Va
         req.accept_access_drift,
         req.overwrite_drift,
     ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: refusal.to_string(),
-                ..Default::default()
-            }),
-        ));
+        return Err(bad_request(refusal));
     }
     let ast_json = require_ast(&req.ast)?;
     let ast = parse_ast(&ast_json)?;
@@ -437,13 +431,7 @@ fn require_ast(
 ) -> Result<String, (StatusCode, Json<ErrorResponse>)> {
     match ast {
         Some(v) => Ok(serde_json::to_string(v).unwrap_or_default()),
-        None => Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Missing 'ast' field in request body".to_string(),
-                ..Default::default()
-            }),
-        )),
+        None => Err(bad_request("Missing 'ast' field in request body")),
     }
 }
 

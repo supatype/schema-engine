@@ -18,12 +18,8 @@ fn expected_latest(
     name: Option<String>,
     none_yet: bool,
 ) -> Option<supatype_engine::state::migration_history::ExpectedLatest> {
-    use supatype_engine::state::migration_history::ExpectedLatest;
-    match (name, none_yet) {
-        (Some(name), _) => Some(ExpectedLatest::Migration(name)),
-        (None, true) => Some(ExpectedLatest::NoMigrations),
-        (None, false) => None,
-    }
+    supatype_engine::state::migration_history::ExpectedLatest::from_flags(name, none_yet)
+        .expect("clap keeps the two flags apart")
 }
 
 /// `--schema` and `--auth-schema`: a plain identifier, refused before anything is read or

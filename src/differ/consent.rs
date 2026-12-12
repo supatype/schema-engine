@@ -13,7 +13,7 @@
 //!   table holding versions, remade for a new key);
 //! * a rewrite or check of a large table, `rewrite:<table>.<column>`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -97,9 +97,9 @@ impl DiffOutput {
     /// Every item this diff refuses without consent, in a stable order: what `assert_consent`
     /// refuses, one entry each.
     pub fn consent_items(&self) -> Vec<ConsentItem> {
-        let mut items = BTreeSet::new();
+        let mut items = BTreeMap::new();
         let mut add = |key: String, message: String| {
-            items.insert((key, message));
+            items.entry(key).or_insert(message);
         };
         for op in &self.operations {
             if super::risk_of(op) == &Risk::Destructive {
@@ -117,10 +117,8 @@ impl DiffOutput {
                 rewrite.message(),
             );
         }
-        let mut seen = BTreeSet::new();
         items
             .into_iter()
-            .filter(|(key, _)| seen.insert(key.clone()))
             .map(|(key, message)| ConsentItem { key, message })
             .collect()
     }

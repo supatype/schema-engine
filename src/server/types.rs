@@ -107,15 +107,10 @@ impl DbRequest {
     pub fn expected_latest(
         &self,
     ) -> Result<Option<crate::state::migration_history::ExpectedLatest>, String> {
-        use crate::state::migration_history::ExpectedLatest;
-        match (&self.expect_latest, self.expect_no_migrations) {
-            (Some(_), true) => {
-                Err("expect_latest and expect_no_migrations exclude each other".into())
-            }
-            (Some(name), false) => Ok(Some(ExpectedLatest::Migration(name.clone()))),
-            (None, true) => Ok(Some(ExpectedLatest::NoMigrations)),
-            (None, false) => Ok(None),
-        }
+        crate::state::migration_history::ExpectedLatest::from_flags(
+            self.expect_latest.clone(),
+            self.expect_no_migrations,
+        )
     }
 }
 

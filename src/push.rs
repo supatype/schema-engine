@@ -482,20 +482,12 @@ pub(crate) async fn plan_on<'a>(
     // Supatype since, so `diff` showed one plan and push applied another.
     // Which tables are ours is the ledger's to say (Phase 4.11), so the table and column differs
     // drop, rename and attach rules only where it does: `read_state` puts that in the state.
-    let (state, decision) = read_and_decide(conn, ast, schema).await?;
-    let Decision {
+    let Sized {
+        state,
         mut diff,
         reconcile,
-        ..
-    } = decision;
-
-    // An unchanged schema produces an empty diff, so the renderer's own check would never run and
-    // the push would report success while a declared table sat in the API with none of its rules
-    // applied. Checked here, before the CLI asks anything about a push it is going to refuse.
-    migration::assert_no_unmanaged_model_tables(&diff)?;
-
-    let sizes = table_sizes(conn, schema, &diff, &reconcile).await?;
-    flag_rewrites(&mut diff, &sizes);
+        sizes,
+    } = sized_on(conn, ast, schema).await?;
     let online = online_tables(&state, &reconcile, &sizes, schema);
     let block_moves = crate::flat_blocks::plan(conn, ast, (&state, &mut diff), schema).await?;
     crate::versions_reshape::plan(conn, &mut diff, schema).await?;
@@ -513,6 +505,53 @@ pub(crate) async fn plan_on<'a>(
         reconcile,
         inputs: ReconcileInputs::of(&state),
     })
+}
+
+/// What a plan reads before it counts anything in the data: the state, the diff with its rewrites
+/// flagged, the reconcile, and each table's size.
+struct Sized {
+    state: State,
+    diff: DiffOutput,
+    reconcile: reconcile::Plan,
+    sizes: BTreeMap<String, crate::online::TableSize>,
+}
+
+/// The decision against the live catalog and the table sizes it needs to flag rewrites.
+async fn sized_on(conn: &mut PgConnection, ast: &SchemaAst, schema: &str) -> Result<Sized> {
+    let (state, decision) = read_and_decide(conn, ast, schema).await?;
+    let Decision {
+        mut diff,
+        reconcile,
+        ..
+    } = decision;
+
+    // An unchanged schema produces an empty diff, so the renderer's own check would never run and
+    // the push would report success while a declared table sat in the API with none of its rules
+    // applied. Checked here, before the CLI asks anything about a push it is going to refuse.
+    migration::assert_no_unmanaged_model_tables(&diff)?;
+
+    let sizes = table_sizes(conn, schema, &diff, &reconcile).await?;
+    flag_rewrites(&mut diff, &sizes);
+    Ok(Sized {
+        state,
+        diff,
+        reconcile,
+        sizes,
+    })
+}
+
+/// The diff of [`plan_on`] and nothing else: everything [`DiffOutput::consent_items`] reads (the
+/// operations, the flagged rewrites and the counted versions reshapes), without the scans of the
+/// flat block entries and the baseline versions, which only add warnings and which a check made
+/// under the engine's lock does not need to hold it for.
+pub async fn diff_for_consent_on(
+    conn: &mut PgConnection,
+    ast: &SchemaAst,
+    schema: &str,
+) -> Result<DiffOutput> {
+    let Sized { mut diff, .. } = sized_on(conn, ast, schema).await?;
+    crate::versions_reshape::plan(conn, &mut diff, schema).await?;
+    Ok(diff)
 }
 
 /// The operations of `diff` that rewrite a table under a lock, each with the table's estimated
@@ -1814,13 +1853,8 @@ async fn check_consent(
     let Some(consented) = consent else {
         return Ok(session);
     };
-    match consent_is_exact(session.conn(), plan, consented).await {
-        Ok(()) => Ok(session),
-        Err(e) => {
-            session.close().await;
-            Err(e)
-        }
-    }
+    let checked = consent_is_exact(session.conn(), plan, consented).await;
+    keep_unless_refused(session, checked).await
 }
 
 async fn consent_is_exact(
@@ -1832,8 +1866,8 @@ async fn consent_is_exact(
     // Rendered from `plan`: every item in it must be approved. An approval it does not need is
     // harmless here (a rewrite flag follows row estimates, not the SQL) and is judged below.
     assert_covered(&plan.diff.consent_keys(), consented)?;
-    let fresh = plan_on(conn, &plan.ast, &plan.schema).await?;
-    assert_exact(&fresh.diff.consent_keys(), consented)?;
+    let fresh = diff_for_consent_on(conn, &plan.ast, &plan.schema).await?;
+    assert_exact(&fresh.consent_keys(), consented)?;
     Ok(())
 }
 
@@ -1844,7 +1878,14 @@ async fn check_expected_latest(
     mut session: EngineSession,
     expect: Option<&migration_history::ExpectedLatest>,
 ) -> Result<EngineSession> {
-    match migration_history::assert_expected_latest(session.conn(), expect).await {
+    let checked = migration_history::assert_expected_latest(session.conn(), expect).await;
+    keep_unless_refused(session, checked).await
+}
+
+/// `session` when `checked` passed. Otherwise the session is closed, giving the engine's lock
+/// back before the refusal is returned, and the refusal is.
+async fn keep_unless_refused(session: EngineSession, checked: Result<()>) -> Result<EngineSession> {
+    match checked {
         Ok(()) => Ok(session),
         Err(e) => {
             session.close().await;
