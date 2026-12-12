@@ -54,6 +54,11 @@ pub const FEATURES: &[&str] = &[
     // checked for anything that could write or leave the database. An engine without it ignores
     // the key and creates nothing, so a CLI refuses to send SQL tools to one.
     "mcp_sql_tools",
+    // `push` and `rollback` with `--expect-latest` / `--expect-no-migrations`: refused once the engine
+    // holds its lock, changing nothing, when the newest applied migration is not the expected one.
+    // The mismatch is the binary's `{"status":"refused","reason":"expected_latest_mismatch"}` line
+    // and HTTP 409 `expected_latest_mismatch`, naming `expected` and `actual`.
+    "expect_latest",
 ];
 
 /// The capabilities document. `version` is the build's own (`build.rs`): the crate version for a
@@ -69,7 +74,7 @@ mod tests {
         assert_eq!(
             super::capabilities().to_string(),
             format!(
-                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools"]}}"#,
+                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest"]}}"#,
                 env!("ENGINE_VERSION")
             )
         );
