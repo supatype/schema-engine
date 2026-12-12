@@ -32,6 +32,7 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
         }
 
         validate_operands(model)?;
+        validate_inherits(&ast, model)?;
         validate_vector_indexes(model)?;
         validate_auth_user_links(model)?;
         super::column_names::refuse_clashes(model)?;
@@ -52,6 +53,41 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
     super::mcp_tools::validate(&ast)?;
 
     Ok(ast)
+}
+
+/// A relation filled by `inheritFrom` holds its parent's value only while the parent keeps it: a
+/// parent moved after its rows copied the value would leave them behind, in another tenant. So the
+/// parent's field of that name must be immutable. A link the CLI refused for want of its source or
+/// parent field is left to that refusal.
+fn validate_inherits(ast: &SchemaAst, model: &super::ast::ModelAst) -> Result<()> {
+    use super::accessors::field_annotations;
+    for (name, field) in &model.fields {
+        let FieldAst::Relation(rel) = field else {
+            continue;
+        };
+        let Some(source) = rel.annotations.db.inherit_from.as_deref() else {
+            continue;
+        };
+        let Some(FieldAst::Relation(via)) = model.fields.get(source) else {
+            continue;
+        };
+        let Some(parent) = ast.models.iter().find(|m| m.name == via.target) else {
+            continue;
+        };
+        let Some(copied) = parent.fields.get(name) else {
+            continue;
+        };
+        if !field_annotations(copied).db.is_immutable() {
+            bail!(
+                "Model '{}': field '{name}' inherits from '{source}', but '{parent}.{name}' is not \
+                 immutable: a '{parent}' moved after its rows copied it would leave them behind. \
+                 Mark '{name}' on '{parent}' `Immutable`.",
+                model.name,
+                parent = parent.name,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `onDelete` links a `SupatypeAuthUserId` field to `auth.users`, so no other field takes it, and

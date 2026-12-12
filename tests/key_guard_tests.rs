@@ -79,7 +79,7 @@ fn the_key_guard_is_one_update_of_trigger_for_every_writer() {
     let ast = schema(text_key(true), "code");
     let names = ObjectNames::for_schema(&ast);
     let model = &ast.models[0];
-    let trigger = model_triggers(model, &names)
+    let trigger = model_triggers(&ast, model, &names)
         .into_iter()
         .find(|t| t.name == "country_key_guard_trigger")
         .expect("a key guard trigger");
@@ -97,7 +97,7 @@ fn the_key_guard_is_one_update_of_trigger_for_every_writer() {
         !sql.contains("supatype_studio"),
         "no Studio claim: every writer: {sql}"
     );
-    let function = model_functions(model, &names, "public")
+    let function = model_functions(&ast, model, &names, "public")
         .into_iter()
         .find(|f| f.name == "key_guard_country")
         .expect("a key guard function");

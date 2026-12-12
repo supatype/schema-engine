@@ -557,6 +557,7 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                 if rel.read_only {
                     entry["readOnly"] = json!(true);
                 }
+                mark_immutable(&mut entry, field);
                 fields.push(entry);
             }
             FieldAst::Blocks(b) => {
@@ -654,6 +655,7 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                 if read_only {
                     entry["readOnly"] = json!(true);
                 }
+                mark_immutable(&mut entry, other);
 
                 // Build per-kind options object (all field-specific data lives here so the
                 // studio widget can read it from config.options without knowing the root keys).
@@ -1087,6 +1089,17 @@ fn field_is_read_only(field: &FieldAst) -> bool {
         FieldAst::Array(f) => f.read_only,
         FieldAst::Custom(f) => f.read_only,
         _ => false,
+    }
+}
+
+/// Marks a field the database refuses to change once the row exists (`Immutable`, a `createdBy`
+/// stamp or an inherited link), so Studio can lock it on an existing record but not on a new one.
+fn mark_immutable(entry: &mut Value, field: &FieldAst) {
+    if crate::parser::accessors::field_annotations(field)
+        .db
+        .is_immutable()
+    {
+        entry["immutable"] = json!(true);
     }
 }
 

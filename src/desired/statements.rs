@@ -579,6 +579,15 @@ fn attribute(schema: &str, sql: &str, ctx: &mut Context) -> Attribution {
         if rest_u.starts_with("REPLICA IDENTITY ") {
             return Attribution::Object(key(ObjectKind::ReplicaIdentity, &s, &t, REPLICA_IDENTITY));
         }
+        // A trigger made `ENABLE ALWAYS` right after its `CREATE`: part of that trigger.
+        if let Some(name) = rest
+            .trim_start()
+            .strip_prefix("ENABLE ALWAYS TRIGGER ")
+            .and_then(qualified_name)
+        {
+            let name = name.0.into_iter().next().unwrap_or_default();
+            return Attribution::Object(key(ObjectKind::Trigger, &s, &t, &name));
+        }
         if let Some(c) = rest.trim_start().strip_prefix("ADD CONSTRAINT ") {
             let (name_parts, body) = match qualified_name(c) {
                 Some(x) => x,
@@ -674,6 +683,7 @@ fn attribute(schema: &str, sql: &str, ctx: &mut Context) -> Attribution {
     for p in [
         "CREATE OR REPLACE TRIGGER ",
         "CREATE TRIGGER ",
+        "CREATE CONSTRAINT TRIGGER ",
         "DROP TRIGGER IF EXISTS ",
     ] {
         if starts(p) {
@@ -897,6 +907,13 @@ fn attribute_do_block(schema: &str, h: &str) -> Attribution {
     // or altered on every push beside the registry it guards.
     if tagged(crate::generator::sql::increment::POLICY_TAG) {
         return Attribution::Ignored("increment registry policy");
+    }
+    // A snapshot table's aggregate columns, and the relaxing of its label columns: the versions
+    // layer's, which no ledger row records (the table's columns are not ledger objects).
+    if tagged(crate::generator::sql::aggregate_versions::COLUMNS_TAG)
+        || tagged(crate::generator::sql::aggregate_versions::RELAX_TAG)
+    {
+        return Attribution::Ignored("versions aggregate columns");
     }
     if tagged(versions::RLS_ON_TAG) {
         // Row-level security turned on where it is off: the statement it executes names the table.

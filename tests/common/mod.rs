@@ -10,6 +10,7 @@
 
 pub mod composite;
 pub mod locks;
+pub mod session;
 
 use std::future::Future;
 

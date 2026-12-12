@@ -95,6 +95,37 @@ pub struct DbFieldAnnotations {
     /// this is what deleting the user does to the row. Absent, an auth user id has no key at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_user_on_delete: Option<AuthUserOnDelete>,
+    /// `Immutable<F>`, `CreatedBy`, or a relation with `inheritFrom`: the column never changes
+    /// after the row is created, for any caller. On a relation it covers every link column the
+    /// relation owns. Read through [`DbFieldAnnotations::is_immutable`], which also counts the two
+    /// declarations that imply it when an older CLI left the flag out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
+    /// `CreatedBy` or `UpdatedBy`: the database writes the signed-in user's id here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FieldStamp>,
+    /// A relation's `inheritFrom`: another belongsTo field of the same model, whose target row the
+    /// link columns are copied from on insert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherit_from: Option<String>,
+}
+
+impl DbFieldAnnotations {
+    /// Whether the column is fixed once the row exists: marked so, or a `createdBy` stamp, or an
+    /// inherited link, which the contract makes immutable whether or not the flag was sent.
+    pub fn is_immutable(&self) -> bool {
+        self.immutable || self.stamp == Some(FieldStamp::CreatedBy) || self.inherit_from.is_some()
+    }
+}
+
+/// Which write a `CreatedBy` or `UpdatedBy` field records the user of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldStamp {
+    /// Set on insert, then never changed.
+    CreatedBy,
+    /// Set on insert and on every update.
+    UpdatedBy,
 }
 
 /// What deleting a user does to a row whose `SupatypeAuthUserId` field names them, spelled as the

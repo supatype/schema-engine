@@ -47,6 +47,7 @@ struct Resolved {
 /// `ast` with every relation to a composite-key model carrying its link columns.
 pub fn resolve(mut ast: SchemaAst) -> Result<SchemaAst> {
     refuse_columns_on_inverse_relations(&ast)?;
+    type_relation_keys(&mut ast)?;
     let mut found = Vec::new();
     let models = model_index(&ast);
     for (index, model) in ast.models.iter().enumerate() {
@@ -65,6 +66,72 @@ pub fn resolve(mut ast: SchemaAst) -> Result<SchemaAst> {
     }
     super::validator::validate_relation_columns(&ast)?;
     Ok(ast)
+}
+
+/// Types each key that is also a relation (`PrimaryKey<RelatedTo<T>>`) like its target's key,
+/// which nothing reading one field can know. A detail of a detail is typed pass by pass until
+/// nothing changes, at most once per model, so a cycle cannot loop.
+fn type_relation_keys(ast: &mut SchemaAst) -> Result<()> {
+    for _ in 0..=ast.models.len() {
+        let found = relation_key_types(ast)?;
+        if found.is_empty() {
+            break;
+        }
+        for (index, field, pg_type) in found {
+            if let Some(FieldAst::Relation(rel)) = ast.models[index].fields.get_mut(&field) {
+                rel.annotations.db.pg_type = pg_type;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each relation key whose recorded type differs from its target's key type, with that type.
+fn relation_key_types(ast: &SchemaAst) -> Result<Vec<(usize, String, String)>> {
+    let models = model_index(ast);
+    let mut found = Vec::new();
+    for (index, model) in ast.models.iter().enumerate() {
+        for (name, field) in &model.fields {
+            let FieldAst::Relation(rel) = field else {
+                continue;
+            };
+            if !rel.is_key() {
+                continue;
+            }
+            let pg_type = relation_key_type(&models, model, name, rel)?;
+            if pg_type != rel.annotations.db.pg_type {
+                found.push((index, name.clone(), pg_type));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The type of the one key column `rel`'s target has, or a refusal naming why there is none.
+fn relation_key_type(
+    models: &Models<'_>,
+    model: &ModelAst,
+    name: &str,
+    rel: &RelationFieldAst,
+) -> Result<String> {
+    let Some(target) = models.get(rel.target.as_str()) else {
+        bail!(
+            "Model '{}': field '{name}' is a primary key and a relation to '{}', which is not a \
+             model of the schema.",
+            model.name,
+            rel.target
+        );
+    };
+    match key_columns_with_types(target).as_slice() {
+        [(_, pg_type)] => Ok(pg_type.clone()),
+        key => bail!(
+            "Model '{}': field '{name}' is a primary key and a relation to '{}', whose primary key \
+             has {} fields. A key that is also a relation needs a target keyed by one field.",
+            model.name,
+            rel.target,
+            key.len()
+        ),
+    }
 }
 
 /// Each model by name; the first of two with one name, as a search by name finds it.

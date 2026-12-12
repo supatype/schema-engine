@@ -582,6 +582,10 @@ fn deserialize_field(value: &Value) -> Result<FieldAst> {
                 foreign_keys: Vec::new(),
                 referenced_columns: Vec::new(),
                 shared_columns: Vec::new(),
+                primary_key: value
+                    .get("primaryKey")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             }))
         }
         "custom" => Ok(FieldAst::Custom(custom_from_v2(
@@ -1124,12 +1128,18 @@ fn serialize_field(field: &FieldAst) -> Value {
             "index": b.index,
             "annotations": b.annotations,
         }),
-        FieldAst::Relation(r) => serde_json::json!({
-            "kind": "relation",
-            "cardinality": r.cardinality,
-            "target": r.target,
-            "annotations": r.annotations,
-        }),
+        FieldAst::Relation(r) => {
+            let mut v = serde_json::json!({
+                "kind": "relation",
+                "cardinality": r.cardinality,
+                "target": r.target,
+                "annotations": r.annotations,
+            });
+            if r.primary_key {
+                v["primaryKey"] = Value::Bool(true);
+            }
+            v
+        }
         FieldAst::Custom(c) => {
             let mut ann = c.annotations.clone();
             if ann.db.pg_type.is_empty() {

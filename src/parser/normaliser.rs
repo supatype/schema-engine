@@ -27,6 +27,8 @@ pub fn give_every_model_a_key(mut ast: SchemaAst) -> SchemaAst {
             | FieldAst::BigInt(s)
             | FieldAst::Serial(s)
             | FieldAst::BigSerial(s) => s.primary_key,
+            // `PrimaryKey<RelatedTo<T>>`: a detail row keyed by its parent's key.
+            FieldAst::Relation(r) => r.is_key(),
             _ => false,
         });
 

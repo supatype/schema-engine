@@ -1,3 +1,4 @@
+pub mod aggregate_versions;
 pub mod auth_functions;
 pub mod baseline_versions;
 pub mod column_conversion;
@@ -32,3 +33,4 @@ pub mod studio_guard;
 pub mod triggers;
 pub mod type_checks;
 pub mod versions;
+pub mod write_rules;

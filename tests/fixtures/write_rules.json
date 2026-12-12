@@ -1,0 +1,403 @@
+{
+  "astVersion": 2,
+  "publishing": {
+    "draftVisibility": [
+      "admin",
+      "developer",
+      "editor"
+    ],
+    "previewDefaultTtl": 900,
+    "previewMaxRecordTtl": 604800,
+    "previewMaxProjectTtl": 86400,
+    "previewAllowProjectScope": true
+  },
+  "models": [
+    {
+      "name": "Organization",
+      "fields": {
+        "id": {
+          "kind": "uuid",
+          "required": true,
+          "primaryKey": true,
+          "default": {
+            "kind": "genRandomUuid"
+          },
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "name": {
+          "kind": "text",
+          "required": true,
+          "annotations": {
+            "db": {
+              "pgType": "TEXT",
+              "unique": false,
+              "index": false
+            }
+          }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false
+      },
+      "annotations": {
+        "db": {
+          "tableName": "organization",
+          "indexes": []
+        },
+        "platform": {
+          "access": {
+            "read": {
+              "type": "authenticated"
+            },
+            "create": {
+              "type": "authenticated"
+            },
+            "update": {
+              "type": "authenticated"
+            },
+            "delete": {
+              "type": "authenticated"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Interface",
+      "fields": {
+        "id": {
+          "kind": "uuid",
+          "required": true,
+          "primaryKey": true,
+          "default": {
+            "kind": "genRandomUuid"
+          },
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "organization": {
+          "kind": "relation",
+          "cardinality": "belongsTo",
+          "target": "Organization",
+          "required": true,
+          "annotations": {
+            "db": {
+              "foreignKey": "organization_id",
+              "immutable": true
+            }
+          }
+        },
+        "name": {
+          "kind": "text",
+          "required": true,
+          "annotations": {
+            "db": {
+              "pgType": "TEXT",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "created_by": {
+          "kind": "uuid",
+          "required": true,
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false,
+              "authUserId": true,
+              "stamp": "createdBy",
+              "immutable": true
+            }
+          }
+        },
+        "updated_by": {
+          "kind": "uuid",
+          "required": false,
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false,
+              "authUserId": true,
+              "stamp": "updatedBy"
+            }
+          }
+        },
+        "fields": {
+          "kind": "relation",
+          "cardinality": "hasMany",
+          "target": "InterfaceField",
+          "annotations": {
+            "db": {}
+          }
+        },
+        "detail": {
+          "kind": "relation",
+          "cardinality": "hasOne",
+          "target": "Component",
+          "annotations": {
+            "db": {}
+          }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false,
+        "versions": {
+          "drafts": false,
+          "keep": 5,
+          "include": [
+            "fields",
+            "detail"
+          ],
+          "labels": "semver"
+        }
+      },
+      "annotations": {
+        "db": {
+          "tableName": "interface",
+          "indexes": []
+        },
+        "platform": {
+          "access": {
+            "read": {
+              "type": "authenticated"
+            },
+            "create": {
+              "type": "authenticated"
+            },
+            "update": {
+              "type": "authenticated"
+            },
+            "delete": {
+              "type": "authenticated"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "InterfaceField",
+      "fields": {
+        "id": {
+          "kind": "uuid",
+          "required": true,
+          "primaryKey": true,
+          "default": {
+            "kind": "genRandomUuid"
+          },
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "interface": {
+          "kind": "relation",
+          "cardinality": "belongsTo",
+          "target": "Interface",
+          "required": true,
+          "onDelete": "cascade",
+          "annotations": {
+            "db": {
+              "foreignKey": "interface_id"
+            }
+          }
+        },
+        "organization": {
+          "kind": "relation",
+          "cardinality": "belongsTo",
+          "target": "Organization",
+          "required": true,
+          "annotations": {
+            "db": {
+              "foreignKey": "organization_id",
+              "inheritFrom": "interface",
+              "immutable": true
+            }
+          }
+        },
+        "name": {
+          "kind": "text",
+          "required": true,
+          "annotations": {
+            "db": {
+              "pgType": "TEXT",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "position": {
+          "kind": "integer",
+          "required": false,
+          "annotations": {
+            "db": {
+              "pgType": "INTEGER",
+              "unique": false,
+              "index": false
+            }
+          }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false
+      },
+      "annotations": {
+        "db": {
+          "tableName": "interface_field",
+          "indexes": []
+        },
+        "platform": {
+          "access": {
+            "read": {
+              "type": "authenticated"
+            },
+            "create": {
+              "type": "authenticated"
+            },
+            "update": {
+              "type": "authenticated"
+            },
+            "delete": {
+              "type": "authenticated"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Component",
+      "fields": {
+        "id": {
+          "kind": "relation",
+          "cardinality": "belongsTo",
+          "target": "Interface",
+          "required": true,
+          "primaryKey": true,
+          "onDelete": "cascade",
+          "annotations": {
+            "db": {
+              "foreignKey": "id"
+            }
+          }
+        },
+        "note": {
+          "kind": "text",
+          "required": false,
+          "annotations": {
+            "db": {
+              "pgType": "TEXT",
+              "unique": false,
+              "index": false
+            }
+          }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false
+      },
+      "annotations": {
+        "db": {
+          "tableName": "component",
+          "indexes": []
+        },
+        "platform": {
+          "access": {
+            "read": {
+              "type": "authenticated"
+            },
+            "create": {
+              "type": "authenticated"
+            },
+            "update": {
+              "type": "authenticated"
+            },
+            "delete": {
+              "type": "authenticated"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Ledger",
+      "fields": {
+        "id": {
+          "kind": "uuid",
+          "required": true,
+          "primaryKey": true,
+          "default": {
+            "kind": "genRandomUuid"
+          },
+          "annotations": {
+            "db": {
+              "pgType": "UUID",
+              "unique": false,
+              "index": false
+            }
+          }
+        },
+        "note": {
+          "kind": "text",
+          "required": true,
+          "annotations": {
+            "db": {
+              "pgType": "TEXT",
+              "unique": false,
+              "index": false
+            }
+          }
+        }
+      },
+      "options": {
+        "timestamps": false,
+        "softDelete": false,
+        "versions": {
+          "drafts": false,
+          "keep": 20
+        }
+      },
+      "annotations": {
+        "db": {
+          "tableName": "ledger",
+          "indexes": []
+        },
+        "platform": {
+          "access": {
+            "read": {
+              "type": "authenticated"
+            },
+            "create": {
+              "type": "authenticated"
+            },
+            "update": {
+              "type": "authenticated"
+            },
+            "delete": {
+              "type": "authenticated"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
