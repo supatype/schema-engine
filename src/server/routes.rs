@@ -122,6 +122,7 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
         overwrite_drift: req.overwrite_drift,
         run_hooks: req.run_hooks,
         audit: req.audit.clone(),
+        expect_latest: None,
     };
     let outcome = push::apply(&pool, plan, options)
         .await

@@ -8,6 +8,20 @@ use tracing::info;
 
 /// `--schema` and `--auth-schema`: a plain identifier, refused before anything is read or
 /// connected to (Q1, Q3).
+/// What `push` was told to expect of the newest applied migration, if anything. The flags exclude
+/// each other (clap), so at most one is set.
+fn expected_latest(
+    name: Option<String>,
+    none_yet: bool,
+) -> Option<supatype_engine::state::migration_history::ExpectedLatest> {
+    use supatype_engine::state::migration_history::ExpectedLatest;
+    match (name, none_yet) {
+        (Some(name), _) => Some(ExpectedLatest::Migration(name)),
+        (None, true) => Some(ExpectedLatest::NoMigrations),
+        (None, false) => None,
+    }
+}
+
 fn schema_name(name: &str) -> Result<String, String> {
     supatype_engine::sql_quote::plain_schema_name(name).map(|()| name.to_string())
 }
@@ -145,6 +159,18 @@ enum Command {
             help = "Run after-hooks on the rows this push rewrites (they are skipped by default)"
         )]
         run_hooks: bool,
+        #[arg(
+            long,
+            value_name = "NAME",
+            conflicts_with = "expect_no_migrations",
+            help = "Refuse, applying nothing, unless NAME is the newest applied migration once the engine's lock is held"
+        )]
+        expect_latest: Option<String>,
+        #[arg(
+            long,
+            help = "Refuse, applying nothing, unless no migration has been applied yet (once the engine's lock is held)"
+        )]
+        expect_no_migrations: bool,
         #[command(flatten)]
         audit: AuditArgs,
     },
@@ -212,6 +238,10 @@ enum Command {
         database_url: String,
         #[arg(long, default_value = "public", value_parser = schema_name)]
         schema: String,
+        /// Refuse, changing nothing, unless this migration is the newest applied one once the engine's
+        /// lock is held. Guards against another writer landing after the caller chose what to undo.
+        #[arg(long, value_name = "NAME")]
+        expect_latest: Option<String>,
     },
     /// Report schema drift between AST and live database (read-only)
     Doctor {
@@ -398,6 +428,8 @@ async fn run(command: Command, input: String) -> Result<()> {
             schema_sources_manifest,
             overwrite_drift,
             run_hooks,
+            expect_latest,
+            expect_no_migrations,
             audit,
         } => {
             use supatype_engine::push;
@@ -452,6 +484,7 @@ async fn run(command: Command, input: String) -> Result<()> {
                 overwrite_drift,
                 run_hooks,
                 audit: audit.into(),
+                expect_latest: expected_latest(expect_latest, expect_no_migrations),
             };
             // A refusal goes on stdout too (`main`), so the CLI can show the objects and ask
             // (plan 3.5).
@@ -611,10 +644,14 @@ async fn run(command: Command, input: String) -> Result<()> {
         Command::Rollback {
             database_url,
             schema,
+            expect_latest,
         } => {
             use supatype_engine::state::migration_history;
             let pool = supatype_engine::db::connect(&database_url).await?;
-            let result = migration_history::apply_rollback(&pool, &schema).await?;
+            let expect = expect_latest.map(migration_history::ExpectedLatest::Migration);
+            let result =
+                migration_history::apply_rollback_expecting(&pool, &schema, expect.as_ref())
+                    .await?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::Doctor {

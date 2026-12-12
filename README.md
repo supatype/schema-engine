@@ -165,11 +165,29 @@ Database commands take `--database-url`, which also reads `DATABASE_URL`. All of
 | `--strict` | Fail the push when post-apply drift remains |
 | `--schema-sources-gz <path>` | Gzipped tar of the schema source files, stored with the migration |
 | `--schema-sources-manifest <path>` | Manifest JSON describing those sources |
+| `--expect-latest <name>` | Refuse, applying nothing, unless `<name>` is the newest applied migration once the engine holds its lock |
+| `--expect-no-migrations` | Refuse, applying nothing, unless no migration has been applied yet. Cannot be combined with `--expect-latest` |
 
 Push reads `DatabaseState` from the `_supatype` schema state cache unless `--no-cache` is given, and
 loads the previous AST snapshot from the same place. That previous snapshot is what makes kind-only
 migrations possible: `json` to `richText` leaves the column JSONB, so nothing in the database itself
 says the kind changed.
+
+### Expecting the newest migration
+
+A caller that read the history and then started the engine can say what it saw, so a push or rollback
+that landed in between is not acted on. `push --expect-latest <name>`, `push --expect-no-migrations`
+(an environment with no applied migration yet) and `rollback --expect-latest <name>` read the newest
+applied migration once the engine's lock is held, before anything is applied or undone. When it is
+not the expected one, nothing changes, the exit status is non-zero, and stdout carries one refusal
+line (the message is on stderr too):
+
+```json
+{"status":"refused","reason":"expected_latest_mismatch","expected":"push_1","actual":"push_2","message":"expected_latest_mismatch: expected the newest applied migration to be push_1, but it is push_2. The history changed after it was read, so nothing was changed."}
+```
+
+`expected` or `actual` is `null` when there is no applied migration. Without these flags nothing is
+checked.
 
 ## Column type migrations
 

@@ -14,6 +14,9 @@
 //! * `validation_failed`: the migration applied, and a step after its commit did not (LK6).
 //! * `no_schema_snapshot`: a migration with no schema sources to return (CL3).
 //! * `no_applied_migration`, `no_rollback_sql`: a rollback with nothing to undo (CL3).
+//! * `expected_latest_mismatch`: a rollback or push told which migration should be the newest, which
+//!   no longer is (the history moved), refused before anything runs; it names the `expected` and
+//!   `actual` migration, each `null` for "no applied migration".
 //! * `data_not_restorable`: a rollback of a migration that dropped a table or a column, whose data
 //!   undo cannot bring back, refused before anything runs; it names the `migration` and what was
 //!   `lost`.
@@ -26,7 +29,10 @@ use crate::inspect::{DriftChangedSincePreview, DRIFT_CHANGED};
 use crate::ledger::drift::{SecurityDrift, SECURITY_DRIFT};
 use crate::online::{AfterCommitFailed, LockNotAvailable, LOCK_UNAVAILABLE};
 use crate::push::{EngineBusy, ENGINE_BUSY};
-use crate::state::migration_history::{NoSchemaSnapshot, RollbackRefused, NO_SCHEMA_SNAPSHOT};
+use crate::state::migration_history::{
+    ExpectedLatestMismatch, NoSchemaSnapshot, RollbackRefused, EXPECTED_LATEST_MISMATCH,
+    NO_SCHEMA_SNAPSHOT,
+};
 
 /// The stable name a caller matches an [`AfterCommitFailed`] refusal on.
 pub const VALIDATION_FAILED: &str = "validation_failed";
@@ -118,6 +124,14 @@ fn nothing_to_return(e: &anyhow::Error) -> Option<Refusal> {
     if let Some(r) = e.downcast_ref::<NoSchemaSnapshot>() {
         let details = json!({ "migration": r.name });
         return Some(Refusal::new(NO_SCHEMA_SNAPSHOT, r.to_string(), details));
+    }
+    if let Some(r) = e.downcast_ref::<ExpectedLatestMismatch>() {
+        let details = json!({ "expected": r.expected, "actual": r.actual });
+        return Some(Refusal::new(
+            EXPECTED_LATEST_MISMATCH,
+            r.to_string(),
+            details,
+        ));
     }
     let r = e.downcast_ref::<RollbackRefused>()?;
     Some(Refusal::new(r.reason(), r.to_string(), r.details()))
@@ -232,6 +246,34 @@ mod tests {
             "data_not_restorable: Migration push_2 dropped column public.posts.title"
         ));
         assert_eq!(r.line()["status"], "refused");
+    }
+
+    #[test]
+    fn a_moved_history_is_expected_latest_mismatch_naming_both_migrations() {
+        let r = refused(
+            ExpectedLatestMismatch {
+                expected: Some("push_1".into()),
+                actual: Some("push_2".into()),
+            }
+            .into(),
+        );
+        assert_eq!(r.reason, "expected_latest_mismatch");
+        assert_eq!(r.details["expected"], "push_1");
+        assert_eq!(r.details["actual"], "push_2");
+        let none = refused(
+            ExpectedLatestMismatch {
+                expected: None,
+                actual: Some("push_2".into()),
+            }
+            .into(),
+        );
+        assert!(none.details["expected"].is_null());
+        assert!(
+            none.message.contains("no applied migration"),
+            "{}",
+            none.message
+        );
+        assert_eq!(r.line()["reason"], "expected_latest_mismatch");
     }
 
     #[test]

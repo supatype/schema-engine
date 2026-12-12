@@ -309,6 +309,10 @@ pub struct ApplyOptions {
     /// Who pushed, through what and from where: recorded on the migration row, applied or failed
     /// (`state::audit`), with the renames the push applies.
     pub audit: crate::state::audit::PushAudit,
+    /// The newest applied migration the caller saw when it planned. Checked once the engine's lock
+    /// is held and before anything is applied: a history that moved is refused with
+    /// [`migration_history::ExpectedLatestMismatch`]. `None` checks nothing.
+    pub expect_latest: Option<migration_history::ExpectedLatest>,
 }
 
 #[derive(Debug)]
@@ -1429,7 +1433,7 @@ pub async fn apply(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<
     }
 
     let outcome = if !plan.has_changes() {
-        up_to_date(pool, plan, &opts.audit).await?
+        up_to_date(pool, plan, &opts).await?
     } else {
         apply_migration(pool, plan, opts).await?
     };
@@ -1559,17 +1563,14 @@ async fn record_refusal(
 /// the storage rules are exactly the kind of change that produces no DDL: widening
 /// `draft_visibility` alters no table, so a steady-state push is the only push that will ever
 /// carry it, and skipping it would mean a security setting that reads as applied and is not.
-async fn up_to_date(
-    pool: &PgPool,
-    plan: Plan<'_>,
-    audit: &crate::state::audit::PushAudit,
-) -> Result<Outcome> {
-    let refresh = Refresh::of(&plan, audit)?;
+async fn up_to_date(pool: &PgPool, plan: Plan<'_>, opts: &ApplyOptions) -> Result<Outcome> {
+    let refresh = Refresh::of(&plan, &opts.audit)?;
 
     // These are writes too: under the engine's lock like any other, and only to the database the
     // plan found up to date. The keys and checks an earlier push left `NOT VALID` are validated
     // once they have committed.
-    let mut session = EngineSession::open(pool).await?;
+    let session = EngineSession::open(pool).await?;
+    let mut session = check_expected_latest(session, opts.expect_latest.as_ref()).await?;
     let mut after = AfterCommit::default();
     for key in &plan.online.unvalidated {
         after.validate(key.clone());
@@ -1785,11 +1786,29 @@ fn render(plan: &Plan<'_>, opts: ApplyOptions, online: bool) -> Result<Rendered>
     })
 }
 
+/// Refuses with [`migration_history::ExpectedLatestMismatch`] unless the newest applied migration is
+/// `expect`, read on `session`, which holds the engine's lock. A refusal closes the session, giving
+/// the lock back, before anything is applied or recorded.
+async fn check_expected_latest(
+    mut session: EngineSession,
+    expect: Option<&migration_history::ExpectedLatest>,
+) -> Result<EngineSession> {
+    match migration_history::assert_expected_latest(session.conn(), expect).await {
+        Ok(()) => Ok(session),
+        Err(e) => {
+            session.close().await;
+            Err(e)
+        }
+    }
+}
+
 async fn apply_migration(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<Outcome> {
     let strict = opts.strict;
+    let expect = opts.expect_latest.clone();
     let rendered = render(&plan, opts, true)?;
     // Locked before anything is written, so a refusal records no failed migration.
-    let mut session = EngineSession::open(pool).await?;
+    let session = EngineSession::open(pool).await?;
+    let mut session = check_expected_latest(session, expect.as_ref()).await?;
     let committed = commit_migration(pool, &mut session, &plan, strict, &rendered).await;
     let unfinished = match &committed {
         Ok(applied) => Some(

@@ -1334,6 +1334,80 @@ async fn load_latest_applied_migration(
         .map(|(id, name, sql_down)| LatestMigrationRow { id, name, sql_down }))
 }
 
+/// The stable name a caller matches an [`ExpectedLatestMismatch`] refusal on.
+pub const EXPECTED_LATEST_MISMATCH: &str = "expected_latest_mismatch";
+
+/// The newest applied migration a caller expects to find once the engine holds its lock: a caller
+/// that decided what to do from the history (an approved rollback, a push planned against it)
+/// passes what it saw, and the engine refuses to act on a history that has moved since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedLatest {
+    /// This migration is the newest applied one.
+    Migration(String),
+    /// No migration has been applied yet.
+    NoMigrations,
+}
+
+impl ExpectedLatest {
+    /// The expected newest migration's name, or `None` for a database with no applied migration.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            ExpectedLatest::Migration(name) => Some(name),
+            ExpectedLatest::NoMigrations => None,
+        }
+    }
+}
+
+/// The history moved after the caller looked: the newest applied migration is not the expected
+/// one. Refused with nothing changed. `expected` and `actual` are `None` for "no applied
+/// migration".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedLatestMismatch {
+    pub expected: Option<String>,
+    pub actual: Option<String>,
+}
+
+impl std::fmt::Display for ExpectedLatestMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named = |name: &Option<String>| match name {
+            Some(name) => name.clone(),
+            None => "no applied migration".to_string(),
+        };
+        write!(
+            f,
+            "{EXPECTED_LATEST_MISMATCH}: expected the newest applied migration to be {}, but it is \
+             {}. The history changed after it was read, so nothing was changed.",
+            named(&self.expected),
+            named(&self.actual)
+        )
+    }
+}
+
+impl std::error::Error for ExpectedLatestMismatch {}
+
+/// Refuses with [`ExpectedLatestMismatch`] unless the newest applied migration is `expect`, read on
+/// `conn`, which must already hold the engine's lock so no other writer can move it. `None`
+/// expects nothing and always passes.
+pub async fn assert_expected_latest(
+    conn: &mut PgConnection,
+    expect: Option<&ExpectedLatest>,
+) -> Result<()> {
+    let Some(expect) = expect else {
+        return Ok(());
+    };
+    let actual = load_latest_applied_migration(conn)
+        .await?
+        .map(|row| row.name);
+    if actual.as_deref() == expect.name() {
+        return Ok(());
+    }
+    Err(ExpectedLatestMismatch {
+        expected: expect.name().map(str::to_string),
+        actual,
+    }
+    .into())
+}
+
 struct PriorMigrationRow {
     name: String,
     schema_snapshot: Option<serde_json::Value>,
@@ -1418,6 +1492,16 @@ fn without_transaction_control(sql: &str) -> String {
 /// the `schema_state` repairs once ran on other pool sessions, which autocommitted outside the lock
 /// and committed even when the rollback was then refused (E36).
 pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResult> {
+    apply_rollback_expecting(pool, schema, None).await
+}
+
+/// [`apply_rollback`], refused with [`ExpectedLatestMismatch`] (nothing changed) when `expect` is
+/// given and the newest applied migration, read once the writer's lock is held, is not it.
+pub async fn apply_rollback_expecting(
+    pool: &PgPool,
+    schema: &str,
+    expect: Option<&ExpectedLatest>,
+) -> Result<RollbackResult> {
     bootstrap_internal_state(pool).await?;
     // A person is waiting: a lock it cannot take at once is named, not retried (LK1).
     let (mut tx, pid) = crate::push::begin_watched_writer(pool).await?;
@@ -1425,6 +1509,7 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
         // The history is one project's; rolling it back from another would undo that project's
         // migration and record this schema as the database's.
         assert_project_schema_on(&mut tx, schema).await?;
+        assert_expected_latest(&mut tx, expect).await?;
         let latest = load_latest_applied_migration(&mut tx)
             .await?
             .ok_or(RollbackRefused::NoAppliedMigration)?;
