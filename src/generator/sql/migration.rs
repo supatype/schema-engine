@@ -1568,6 +1568,28 @@ impl SharedKey {
     }
 }
 
+/// The definition of a one-column belongsTo's link column in `CREATE TABLE`: typed like the
+/// target's key, and the table's key when the relation is (`PrimaryKey<RelatedTo<T>>`) and the key
+/// is not shared with another column. A key needs no unique of its own and is never null.
+fn link_column_def(
+    names: &ObjectNames,
+    table: &str,
+    column: &str,
+    rel: &crate::parser::ast::RelationFieldAst,
+    ast: &SchemaAst,
+    shared_key: &SharedKey,
+) -> String {
+    let key = rel.is_key() && shared_key.shared.is_none();
+    let uniq = unique_clause(names, table, column, rel.unique_fk && !key);
+    let req = if rel.required || key { " NOT NULL" } else { "" };
+    let pg_type = fk_pg_type_for_model(ast, &rel.target);
+    format!(
+        "{} {pg_type}{}{uniq}{req}",
+        quote_ident(column),
+        primary_key_clause(names, table, key)
+    )
+}
+
 fn create_table_sql(
     model: &ModelAst,
     schema: &str,
@@ -1599,10 +1621,10 @@ fn create_table_sql(
                         .map(|f| !matches!(f, FieldAst::Relation(_)))
                         .unwrap_or(false);
                     if !explicitly_declared {
-                        let uniq = unique_clause(names, table, &fk_col, rel.unique_fk);
-                        let req = if rel.required { " NOT NULL" } else { "" };
-                        let pg_type = fk_pg_type_for_model(ast, &rel.target);
-                        col_defs.push(format!("    {} {pg_type}{uniq}{req}", quote_ident(&fk_col)));
+                        col_defs.push(format!(
+                            "    {}",
+                            link_column_def(names, table, &fk_col, rel, ast, &shared_key)
+                        ));
                     }
                     // FK constraint is a separate AddForeignKey operation (emitted after all tables).
                 }

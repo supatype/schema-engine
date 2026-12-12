@@ -306,6 +306,7 @@ jobs:
             --test seed_column_type_tests \
             --test trigger_ledger_tests \
             --test key_guard_tests \
+            --test write_rules_runtime_tests \
             --test composite_key_tests \
             --test composite_relation_tests \
             --test composite_relation_migration_tests \

@@ -24,6 +24,7 @@
 //! `update` breaks in both directions, hiding a draft from the developer debugging it on an
 //! `Owner<>` model and exposing every draft to every signed-in user on a `LoggedIn` one.
 
+use super::aggregate_versions;
 use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
 use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
@@ -531,10 +532,21 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
 /// never by a direct `POST /posts_versions`, so `anon` and `authenticated` are granted `SELECT` and
 /// nothing else: a privilege that is not held cannot be reasoned around.
 ///
-/// The policy references no other table, deliberately. The obvious phrasing, "whoever can see the
-/// record", would join the model's table, whose own draft-aware policy would want to join back here,
-/// and Postgres answers a cycle like that with `infinite recursion detected in policy for relation`.
-/// Everything this needs is on the version row itself.
+/// On a model keeping drafts the policy references no other table, deliberately. The obvious
+/// phrasing, "whoever can see the record", would join the model's table, whose own draft-aware
+/// policy would want to join back here, and Postgres answers a cycle like that with `infinite
+/// recursion detected in policy for relation`. Everything this needs is on the version row itself.
+///
+/// **A model keeping no drafts, keyed on one field, whose readers no edit can change, shows its
+/// history to whoever may read the record** (`record_readers`): its own policy never reads this
+/// table, so there is no cycle, and `record_visible` asks the record's read rule as the caller.
+/// Its read rule reads only fixed columns (`aggregate_versions::readers_fixed`): a record moved
+/// to new readers by an edit would show them versions from before it was theirs. Only published versions: a draft
+/// left from when the model kept drafts was never released. Whoever made a version reads it only
+/// while they may read the record, since an aggregate version holds others' rows. Restoring is still
+/// a save, under the record's update rule. A version of an aggregate model holds child rows too; the push admits an
+/// include only when its rows are readable by exactly the record's readers
+/// (`aggregate_versions::included`).
 ///
 /// **Not `FORCE ROW LEVEL SECURITY`**, unlike the model tables. The publish functions write this
 /// table as its owner, and the API roles are never its owner, so forcing would break the owner path
@@ -544,6 +556,7 @@ fn versions_table_access_sql(
     model_table: &str,
     versions_table: &str,
     key: &[KeyColumn],
+    record_readers: bool,
 ) -> String {
     let policy = crate::managed::policy_name(versions_table, "select");
     // Which preview link covers a version row: by the one id, or by the object of key columns.
@@ -555,12 +568,22 @@ fn versions_table_access_sql(
     } else {
         composite_versions::preview_allows_row(model_table, key, "")
     };
+    // Who reads a version besides Studio and a preview link: the record's readers, its published
+    // versions only and only while they may read the record; else whoever made the version.
+    let readers = if record_readers {
+        format!(
+            "(\"status\" = 'published' AND {HELPER_SCHEMA}.record_visible({}, \"record_id\"::text))",
+            quote_literal(model_table)
+        )
+    } else {
+        format!("(\"created_by\" IS NOT NULL AND \"created_by\" = {HELPER_SCHEMA}.caller_id())")
+    };
     format!(
         "{rls_on}\n\
          DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{versions_q};\n\
          CREATE POLICY {policy_q} ON {schema_q}.{versions_q}\n  \
          FOR SELECT USING (\n    \
-         (\"created_by\" IS NOT NULL AND \"created_by\" = {helper}.caller_id())\n    \
+         {readers}\n    \
          -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.\n    \
          OR (SELECT {helper}.sees_all_drafts())\n    \
          OR {preview}\n  \
@@ -713,6 +736,7 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     }
     assert_no_versions_with_field_rules(ast)?;
     composite_versions::assert_versions_keys_supported(ast)?;
+    aggregate_versions::assert_aggregates_supported(ast)?;
     let publishing = require_publishing(ast)?;
     // Everything composite is emitted only when a model needs it, so a schema of one-field keys
     // renders what it always has. The shared functions then take their composite-aware bodies.
@@ -731,6 +755,8 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     out.push_str(&create_record_sql(schema, composite));
     out.push_str(&create_records_sql());
     out.push_str(&save_drafts_sql(composite));
+    out.push_str(&aggregate_versions::shared_functions_sql(schema));
+    out.push_str(&aggregate_versions::relax_labels_sql());
     out.push_str(&drafts_only_function_sql());
     out.push_str(&draft_schema_preamble());
     let names = crate::managed::ObjectNames::for_schema(ast);
@@ -762,10 +788,13 @@ fn render_model_layer(
     let key = if composite { key } else { Vec::new() };
     let drafts = versions_of(model).is_some_and(|v| v.drafts);
 
-    // Reading history is the same question for both kinds of versioned model.
-    let mut out = versions_table_access_sql(schema, table, &versions_table, &key);
+    // Reading history is the same question for every kind of versioned model.
+    let record_readers = !drafts && key.is_empty() && aggregate_versions::readers_fixed(ast, model);
+    let mut out = versions_table_access_sql(schema, table, &versions_table, &key, record_readers);
     if drafts {
         out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
+    } else if aggregate_versions::is_aggregate(model) {
+        out.push_str(&aggregate_versions::model_layer_sql(ast, schema, model));
     } else {
         out.push_str(&audit_model_layer(schema, model, names, &key));
     }
@@ -928,10 +957,12 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
          -- the CREATE so a registry an older engine made gains it.\n\
          ALTER TABLE {helper}.versioned_models\n  \
          ADD COLUMN IF NOT EXISTS \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
+         {aggregate_columns}\
          -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,\n\
          -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.\n\
          DELETE FROM {helper}.versioned_models WHERE TRUE;\n",
         helper = HELPER_SCHEMA,
+        aggregate_columns = aggregate_versions::registry_columns_sql(),
     );
 
     let locales = text_array(&ast.locales);
@@ -950,15 +981,19 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
         } else {
             "NULL".to_string()
         };
+        // Only an aggregate model names its labels and includes, so every other registers as it
+        // always has.
+        let (extra_columns, extra_values) = aggregate_versions::registry_extra(ast, model, schema);
 
         out.push_str(&format!(
             "INSERT INTO {helper}.versioned_models\n  \
              (\"table_name\", \"schema_name\", \"model_name\", \"versions_table\", \
              \"primary_key\", \"primary_key_type\", \"published_at_column\", \
-             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\")\n\
+             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\"\
+             {extra_columns})\n\
              VALUES ({table_lit}, {schema_lit}, {model_lit}, {versions_lit}, {pk_lit}, \
              {pk_type_lit}, {published_at}, {localized}, {locales}, {drafts}, {keep}, \
-             {protected});\n",
+             {protected}{extra_values});\n",
             helper = HELPER_SCHEMA,
             table_lit = quote_literal(table),
             schema_lit = quote_literal(schema),
@@ -1780,13 +1815,18 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unpublish(
 -- Restore an earlier version as a **new draft**, never as an immediate publish.
 --
 -- Nothing goes live without publishing, so restoring is an editing act with a preview and a second
--- decision behind it, not a way to change what the world sees in one call.
+-- decision behind it, not a way to change what the world sees in one call. A model that keeps no
+-- drafts has nothing to hold a draft in, so there the version is put back directly, its included
+-- rows with it (`restore_to_version`).
 CREATE OR REPLACE FUNCTION {rpc_q}.restore_version(model_table text, record_id text, version integer)
   RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
   DECLARE
     entry {helper}.versioned_models := {helper}.versioned_model(model_table);
     snapshot jsonb;
   BEGIN
+    IF NOT entry."drafts" THEN
+      RETURN {rpc_q}.restore_to_version(model_table, record_id, version::text);
+    END IF;
     EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',
       'data', entry."schema_name", entry."versions_table",
       'record_id', entry."primary_key_type", 'version')

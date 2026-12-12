@@ -79,6 +79,24 @@ impl KeptNames {
     }
 }
 
+/// The write rules' names, in the order their triggers must fire: what each does, and the
+/// [`ObjectNames`] kinds of its function and its trigger.
+const WRITE_RULE_NAMES: [(&str, &str, &str); 3] = [
+    ("stamp", "stamp_function", "stamp_trigger"),
+    ("inherit", "inherit_function", "inherit_trigger"),
+    ("immutable", "immutable_function", "immutable_trigger"),
+];
+
+/// `write_{n}_{kind}`: a write rule trigger's label. The number is what orders them, since
+/// Postgres fires a table's triggers of one timing by name.
+fn write_rule_trigger_label(kind: &str) -> String {
+    let n = WRITE_RULE_NAMES
+        .iter()
+        .position(|(k, _, _)| *k == kind)
+        .map_or(0, |i| i + 1);
+    format!("write_{n}_{kind}")
+}
+
 /// Postgres's `makeObjectName`: `name1_name2_label`, fitted to the identifier limit the way
 /// Postgres fits the names it chooses itself.
 ///
@@ -977,8 +995,6 @@ impl ObjectNames {
     /// keeps two of them apart whatever their names, so only their per-column forms, which share
     /// one table's type, take digits.
     fn functions_and_triggers(&mut self, ast: &SchemaAst) {
-        use crate::parser::accessors::{versions_of, versions_table_name};
-
         let mut platform = NameChooser::default();
         for name in engine::shared_function_names() {
             platform.claim(&name);
@@ -988,93 +1004,140 @@ impl ObjectNames {
         for model in sorted_models(ast) {
             let table = model.table_name();
             let mut triggers = NameChooser::default();
-            let lower = table.to_ascii_lowercase();
-            self.pick(table, "updated_at_trigger", "", || {
-                triggers.choose(table, None, "updated_at_trigger")
-            });
-            for slug in engine::slug_fields(model) {
-                self.pick(table, "slug_function", slug, || {
-                    platform.choose(
-                        &format!("set_{lower}"),
-                        Some(&slug.to_ascii_lowercase()),
-                        "",
-                    )
-                });
-                self.pick(table, "slug_trigger", slug, || {
-                    triggers.choose(table, Some(slug), "trigger")
-                });
-            }
-            for owner in crate::parser::normaliser::caller_owned_fields(model) {
-                self.pick(table, "owner_required_function", &owner, || {
-                    platform.choose(
-                        &format!("require_{lower}"),
-                        Some(&owner.to_ascii_lowercase()),
-                        "",
-                    )
-                });
-                self.pick(table, "owner_required_trigger", &owner, || {
-                    triggers.choose(table, Some(&owner), "required_trigger")
-                });
-            }
-            self.pick(table, "rich_text_function", "", || {
-                platform.choose(&format!("normalise_{lower}"), None, "rich_text")
-            });
-            self.pick(table, "rich_text_trigger", "", || {
-                triggers.choose(table, None, "rich_text_trigger")
-            });
-            self.pick(table, "studio_guard_function", "", || {
-                platform.choose(&format!("studio_guard_{lower}"), None, "")
-            });
-            self.pick(table, "studio_guard_trigger", "", || {
-                triggers.choose(table, None, "studio_guard_trigger")
-            });
-            self.pick(table, "key_guard_function", "", || {
-                platform.choose(&format!("key_guard_{lower}"), None, "")
-            });
-            self.pick(table, "key_guard_trigger", "", || {
-                triggers.choose(table, None, "key_guard_trigger")
-            });
-            if versions_of(model).is_some() {
-                let vt = versions_table_name(table);
-                self.pick(table, "can_edit", "", || {
-                    helper.choose("can_edit", Some(table), "")
-                });
-                self.pick(table, "sees_draft", "", || {
-                    helper.choose("sees_draft", Some(table), "")
-                });
-                self.pick(table, "versions_guard", "", || {
-                    helper.choose(&vt, None, "guard")
-                });
-                // The audit trigger sits on the model's table and shares its function's name.
-                self.pick(table, "versions_audit", "", || {
-                    choose_free(&mut [&mut helper, &mut triggers], &vt, None, "audit")
-                });
-                // A drafts model's table notes each row it gains, for the inserting transaction.
-                self.pick(table, "created_note", "", || {
-                    triggers.choose(table, None, "created_note")
-                });
-                // A drafts model's table refuses a direct edit by the API roles.
-                self.pick(table, "drafts_only", "", || {
-                    triggers.choose(table, None, "drafts_only")
-                });
-                // A drafts model's table gives each row inserted outside `create_record` its
-                // version 1; the trigger shares its function's name, as the audit one does.
-                self.pick(table, "versions_baseline", "", || {
-                    choose_free(&mut [&mut helper, &mut triggers], &vt, None, "baseline")
-                });
-            }
+            self.model_trigger_names(model, &mut platform, &mut triggers);
+            self.versions_names(model, &mut helper, &mut triggers);
             self.pick(table, "write_function", "", || {
                 api.choose(table, None, "_write")
             });
-            let mut fields = NameChooser::default();
-            let mut columns: Vec<&String> = model.access().fields.keys().collect();
-            columns.sort();
-            for op in ["read", "write"] {
-                for column in columns.iter().copied() {
-                    self.pick(table, "field_can", &format!("{op}.{column}"), || {
-                        fields.choose(&format!("can_{op}_{table}_"), Some(column), "")
-                    });
-                }
+            self.field_rule_names(model);
+        }
+    }
+
+    /// The `_platform` functions of one model's own triggers, and the triggers.
+    fn model_trigger_names(
+        &mut self,
+        model: &ModelAst,
+        platform: &mut NameChooser,
+        triggers: &mut NameChooser,
+    ) {
+        let table = model.table_name();
+        let lower = table.to_ascii_lowercase();
+        self.pick(table, "updated_at_trigger", "", || {
+            triggers.choose(table, None, "updated_at_trigger")
+        });
+        for slug in engine::slug_fields(model) {
+            self.pick(table, "slug_function", slug, || {
+                platform.choose(
+                    &format!("set_{lower}"),
+                    Some(&slug.to_ascii_lowercase()),
+                    "",
+                )
+            });
+            self.pick(table, "slug_trigger", slug, || {
+                triggers.choose(table, Some(slug), "trigger")
+            });
+        }
+        for owner in crate::parser::normaliser::caller_owned_fields(model) {
+            self.pick(table, "owner_required_function", &owner, || {
+                platform.choose(
+                    &format!("require_{lower}"),
+                    Some(&owner.to_ascii_lowercase()),
+                    "",
+                )
+            });
+            self.pick(table, "owner_required_trigger", &owner, || {
+                triggers.choose(table, Some(&owner), "required_trigger")
+            });
+        }
+        // (function kind, trigger kind, function name prefix, function label)
+        for (function, trigger, prefix, label) in [
+            (
+                "rich_text_function",
+                "rich_text_trigger",
+                "normalise",
+                "rich_text",
+            ),
+            (
+                "studio_guard_function",
+                "studio_guard_trigger",
+                "studio_guard",
+                "",
+            ),
+            ("key_guard_function", "key_guard_trigger", "key_guard", ""),
+        ] {
+            self.pick(table, function, "", || {
+                platform.choose(&format!("{prefix}_{lower}"), None, label)
+            });
+            self.pick(table, trigger, "", || triggers.choose(table, None, trigger));
+        }
+        self.write_rule_names(table, platform, triggers);
+    }
+
+    /// The write rules' functions and triggers (`write_rules`), numbered so the `BEFORE` ones fire
+    /// in this order.
+    fn write_rule_names(
+        &mut self,
+        table: &str,
+        platform: &mut NameChooser,
+        triggers: &mut NameChooser,
+    ) {
+        let lower = table.to_ascii_lowercase();
+        for (kind, function, trigger) in WRITE_RULE_NAMES {
+            self.pick(table, function, "", || {
+                platform.choose(&format!("{kind}_{lower}"), None, "")
+            });
+            self.pick(table, trigger, "", || {
+                triggers.choose(table, None, &write_rule_trigger_label(kind))
+            });
+        }
+    }
+
+    /// The helper functions and triggers of a versioned model.
+    fn versions_names(
+        &mut self,
+        model: &ModelAst,
+        helper: &mut NameChooser,
+        triggers: &mut NameChooser,
+    ) {
+        use crate::parser::accessors::{versions_of, versions_table_name};
+        if versions_of(model).is_none() {
+            return;
+        }
+        let table = model.table_name();
+        let vt = versions_table_name(table);
+        for kind in ["can_edit", "sees_draft"] {
+            self.pick(table, kind, "", || helper.choose(kind, Some(table), ""));
+        }
+        self.pick(table, "versions_guard", "", || {
+            helper.choose(&vt, None, "guard")
+        });
+        // The audit trigger sits on the model's table and shares its function's name.
+        self.pick(table, "versions_audit", "", || {
+            choose_free(&mut [&mut *helper, &mut *triggers], &vt, None, "audit")
+        });
+        // A drafts model's table notes each row it gains, for the inserting transaction, and
+        // refuses a direct edit by the API roles.
+        for kind in ["created_note", "drafts_only"] {
+            self.pick(table, kind, "", || triggers.choose(table, None, kind));
+        }
+        // A drafts model's table gives each row inserted outside `create_record` its version 1;
+        // the trigger shares its function's name, as the audit one does.
+        self.pick(table, "versions_baseline", "", || {
+            choose_free(&mut [&mut *helper, &mut *triggers], &vt, None, "baseline")
+        });
+    }
+
+    /// The predicates of one model's per-column rules.
+    fn field_rule_names(&mut self, model: &ModelAst) {
+        let table = model.table_name();
+        let mut fields = NameChooser::default();
+        let mut columns: Vec<&String> = model.access().fields.keys().collect();
+        columns.sort();
+        for op in ["read", "write"] {
+            for column in columns.iter().copied() {
+                self.pick(table, "field_can", &format!("{op}.{column}"), || {
+                    fields.choose(&format!("can_{op}_{table}_"), Some(column), "")
+                });
             }
         }
     }
@@ -1184,6 +1247,52 @@ impl ObjectNames {
         self.named(table, "key_guard_trigger", "", || {
             make_object_name(table, None, "key_guard_trigger")
         })
+    }
+
+    /// A write rule's `_platform.{kind}_{table}` function, folded to lower case.
+    fn write_rule_function(&self, table: &str, index: usize) -> String {
+        let (kind, function, _) = WRITE_RULE_NAMES[index];
+        self.named(table, function, "", || {
+            make_object_name(&format!("{kind}_{}", table.to_ascii_lowercase()), None, "")
+        })
+    }
+
+    /// A write rule's `{table}_write_{n}_{kind}` trigger.
+    fn write_rule_trigger(&self, table: &str, index: usize) -> String {
+        let (kind, _, trigger) = WRITE_RULE_NAMES[index];
+        self.named(table, trigger, "", || {
+            make_object_name(table, None, &write_rule_trigger_label(kind))
+        })
+    }
+
+    /// `_platform.stamp_{table}`, which writes `CreatedBy` and `UpdatedBy`.
+    pub fn stamp_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 0)
+    }
+
+    /// `{table}_write_1_stamp`.
+    pub fn stamp_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 0)
+    }
+
+    /// `_platform.inherit_{table}`, which copies `inheritFrom` links from the parent.
+    pub fn inherit_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 1)
+    }
+
+    /// `{table}_write_2_inherit`.
+    pub fn inherit_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 1)
+    }
+
+    /// `_platform.immutable_{table}`, which refuses a change to a column fixed after create.
+    pub fn immutable_function(&self, table: &str) -> String {
+        self.write_rule_function(table, 2)
+    }
+
+    /// `{table}_write_3_immutable`.
+    pub fn immutable_trigger(&self, table: &str) -> String {
+        self.write_rule_trigger(table, 2)
     }
 
     /// `can_{op}_{table}`, the affordance function taking the table's row type.

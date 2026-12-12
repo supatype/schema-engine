@@ -238,7 +238,7 @@ async fn the_check_arrives_on_a_push_stays_through_the_next_and_goes_with_the_ru
 fn an_optional_owner_gets_no_check() {
     let ast = schema_with(false, owner("user_id"));
     let names = ObjectNames::for_schema(&ast);
-    let triggers_made: Vec<String> = triggers::model_triggers(&ast.models[0], &names)
+    let triggers_made: Vec<String> = triggers::model_triggers(&ast, &ast.models[0], &names)
         .into_iter()
         .map(|t| t.name)
         .collect();
@@ -246,7 +246,7 @@ fn an_optional_owner_gets_no_check() {
         !triggers_made.iter().any(|n| n.contains("required")),
         "{triggers_made:?}"
     );
-    let functions: Vec<String> = triggers::model_functions(&ast.models[0], &names, "public")
+    let functions: Vec<String> = triggers::model_functions(&ast, &ast.models[0], &names, "public")
         .into_iter()
         .map(|f| f.name)
         .collect();
