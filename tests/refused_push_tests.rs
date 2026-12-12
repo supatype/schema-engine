@@ -178,7 +178,7 @@ async fn a_forced_push_after_a_refusal_applies_and_supersedes_it() {
     common::with_integration_pool(|pool| async move {
         applied_then_refused(&pool).await;
         let forced = push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         common::push_with(&pool, &fixture_without_tag_name(), forced)

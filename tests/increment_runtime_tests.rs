@@ -1027,7 +1027,7 @@ async fn a_rollback_puts_the_registry_back_with_the_drafts_it_had() {
             &pool,
             &blog(false, true),
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )
@@ -1382,7 +1382,7 @@ async fn the_registry_follows_the_schema_and_the_tier() {
 
         // A model the schema drops stops being countable.
         let smaller = schema(vec![tally(), board(), sheet()]);
-        let forced = push::ApplyOptions { force: true, ..Default::default() };
+        let forced = push::ApplyOptions { consent: supatype_engine::differ::consent::Consent::All, ..Default::default() };
         common::push_with(&pool, &smaller, forced).await.expect("the push without the vault");
         let left: Vec<String> =
             sqlx::query_scalar("SELECT table_name FROM _supatype.counted_models ORDER BY 1")
@@ -1416,7 +1416,7 @@ async fn a_rollback_puts_the_versions_registry_back_too() {
             [("ledger".to_string(), false), ("posts".to_string(), true)]
         );
         let forced = push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         common::push_with(&pool, &blog(false, true), forced)

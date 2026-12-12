@@ -77,7 +77,7 @@ fn schema(shape: Shape) -> SchemaAst {
 
 async fn push_forced(pool: &PgPool, ast: &SchemaAst) {
     let options = push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     };
     common::push_with(pool, ast, options)

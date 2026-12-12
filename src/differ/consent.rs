@@ -19,6 +19,44 @@ use serde::Serialize;
 
 use super::{DiffOutput, Operation, Risk};
 
+/// What a push may do beyond the changes that need no consent: the one decision `--force`,
+/// `--consent` and `--consent-none` each make.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Consent {
+    /// Refuse every destructive, reshape or large-rewrite item.
+    #[default]
+    Refuse,
+    /// Allow every item, including what appeared after the caller planned (`--force`).
+    All,
+    /// Allow exactly these items by key. An empty set approves none. A plan that needs any other
+    /// item, or lacks one of these, is refused with [`ConsentChanged`].
+    Keys(BTreeSet<String>),
+}
+
+impl Consent {
+    /// The consent a caller's two ways of giving it come to: a blanket `force` or approved keys,
+    /// never both.
+    pub fn from_flags(force: bool, keys: Option<BTreeSet<String>>) -> anyhow::Result<Consent> {
+        match (force, keys) {
+            (true, Some(_)) => anyhow::bail!(
+                "consent keys and force are two ways to approve the same thing; give one"
+            ),
+            (true, None) => Ok(Consent::All),
+            (false, Some(keys)) => Ok(Consent::Keys(keys)),
+            (false, None) => Ok(Consent::Refuse),
+        }
+    }
+
+    /// `All` when `force`, otherwise `Refuse`: for a caller that has no keys to give.
+    pub fn from_force(force: bool) -> Consent {
+        if force {
+            Consent::All
+        } else {
+            Consent::Refuse
+        }
+    }
+}
+
 /// The stable name a caller matches a [`ConsentChanged`] refusal on.
 pub const CONSENT_CHANGED: &str = "consent_changed";
 

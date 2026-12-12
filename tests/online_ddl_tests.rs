@@ -358,7 +358,7 @@ async fn a_rewrite_of_a_large_table_is_flagged_and_refused_without_consent() {
             &pool,
             &target,
             ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )

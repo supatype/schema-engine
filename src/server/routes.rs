@@ -114,8 +114,14 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
         B64.decode(b64).ok()
     });
+    let keys = req
+        .consent
+        .as_ref()
+        .map(|keys| keys.iter().cloned().collect());
+    let consent =
+        crate::differ::consent::Consent::from_flags(req.force, keys).map_err(refusal_error)?;
     let options = push::ApplyOptions {
-        force: req.force,
+        consent,
         strict: req.strict,
         name: req.name.clone(),
         schema_sources,
@@ -124,10 +130,6 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
         run_hooks: req.run_hooks,
         audit: req.audit.clone(),
         expect_latest,
-        consent: req
-            .consent
-            .as_ref()
-            .map(|keys| keys.iter().cloned().collect()),
     };
     let outcome = push::apply(&pool, plan, options)
         .await

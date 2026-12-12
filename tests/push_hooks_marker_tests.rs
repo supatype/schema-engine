@@ -86,7 +86,7 @@ async fn conversion_transaction(pool: &sqlx::PgPool, options: ApplyOptions) -> V
 
 fn force() -> ApplyOptions {
     ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..ApplyOptions::default()
     }
 }

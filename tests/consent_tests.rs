@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use sqlx::PgPool;
-use supatype_engine::differ::consent::ConsentChanged;
+use supatype_engine::differ::consent::{Consent, ConsentChanged};
 use supatype_engine::push::{self, ApplyOptions, Outcome};
 use supatype_engine::{parser, parser::ast::SchemaAst};
 
@@ -57,7 +57,7 @@ fn keys(items: &[&str]) -> BTreeSet<String> {
 
 fn consenting(items: &[&str]) -> ApplyOptions {
     ApplyOptions {
-        consent: Some(keys(items)),
+        consent: Consent::Keys(keys(items)),
         ..Default::default()
     }
 }
@@ -187,20 +187,25 @@ async fn consenting_to_none_refuses_an_item_that_appeared() {
 
 #[tokio::test]
 async fn consent_and_force_are_not_given_together() {
-    common::with_integration_pool(|pool| async move {
-        push_schema(&pool, &posts(true, "integer")).await.unwrap();
-        let ast = posts(false, "integer");
-        let plan = push::prepare(&pool, &ast, "public").await.unwrap();
-        let options = ApplyOptions {
-            force: true,
-            consent: Some(keys(&["drop_column:posts.m"])),
-            ..Default::default()
-        };
-        let refused = push::apply(&pool, plan, options).await.expect_err("both");
-        assert!(refused.to_string().contains("give one"), "{refused}");
-        assert_eq!(column_type(&pool, "m").await.as_deref(), Some("integer"));
-    })
-    .await;
+    let both = Consent::from_flags(true, Some(keys(&["drop_column:posts.m"])));
+    let refused = both.expect_err("both");
+    assert!(refused.to_string().contains("give one"), "{refused}");
+}
+
+#[test]
+fn each_way_of_giving_consent_maps_to_one_variant() {
+    let none = || Some(BTreeSet::new());
+    assert_eq!(Consent::from_flags(false, None).unwrap(), Consent::Refuse);
+    assert_eq!(Consent::from_flags(true, None).unwrap(), Consent::All);
+    assert_eq!(
+        Consent::from_flags(false, none()).unwrap(),
+        Consent::Keys(BTreeSet::new())
+    );
+    let one = keys(&["drop_column:posts.m"]);
+    assert_eq!(
+        Consent::from_flags(false, Some(one.clone())).unwrap(),
+        Consent::Keys(one)
+    );
 }
 
 #[tokio::test]

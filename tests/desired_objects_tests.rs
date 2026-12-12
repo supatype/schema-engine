@@ -106,7 +106,12 @@ async fn first_push(pool: &sqlx::PgPool, ast: &SchemaAst) -> (String, Vec<Desire
         _ => desired_objects(ast, "public"),
     }
     .unwrap();
-    (plan.migration(false).unwrap().up(), set)
+    (
+        plan.migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap()
+            .up(),
+        set,
+    )
 }
 
 #[tokio::test]

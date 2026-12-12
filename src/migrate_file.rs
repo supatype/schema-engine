@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
+use crate::differ::consent::Consent;
 use crate::generator::sql::migration::Recording;
 use crate::parser::ast::SchemaAst;
 use crate::sql_quote::{quote_ident, quote_literal};
@@ -80,7 +81,7 @@ async fn render_unrecorded(
         Err(e) => return Err(crate::push::busy_if_waiting_on_a_writer(pool, e).await),
     };
     crate::push::refuse_conflicts(&plan)?;
-    let file = plan.migration(force)?.file();
+    let file = plan.migration(&Consent::from_force(force))?.file();
     Ok(format!("{UNRECORDED_HEADER}\n{file}"))
 }
 
@@ -107,15 +108,18 @@ async fn render_recorded(
             .context("rehearse the bootstrap")?;
         let plan = crate::push::plan_on(&mut tx, ast, schema).await?;
         if !plan.has_changes() {
-            return Ok(plan.migration_in_transaction(force)?.file());
+            return Ok(plan
+                .migration_in_transaction(&Consent::from_force(force))?
+                .file());
         }
 
         let mut bootstrap = migration_history::bootstrap_file_statements();
         bootstrap.extend(migration_history::auth_helper_statements(&mut tx, "auth").await?);
         let name = format!("migrate_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f"));
-        let (migration, migration_id) = crate::push::rehearse(&mut tx, &plan, force, name.clone())
-            .await
-            .context("rehearse the migration, to record what a push would")?;
+        let (migration, migration_id) =
+            crate::push::rehearse(&mut tx, &plan, Consent::from_force(force), name.clone())
+                .await
+                .context("rehearse the migration, to record what a push would")?;
         let ledger = recorded(&mut tx, &name, migration_id).await?;
         let recording = Recording {
             bootstrap,

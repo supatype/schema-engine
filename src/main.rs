@@ -6,10 +6,16 @@ use owo_colors::OwoColorize;
 use std::io::{self, IsTerminal, Read};
 use tracing::info;
 
-/// The items `push` approves by key: `None` without `--consent` or `--consent-none`, where `--force`
-/// decides.
-fn consent_keys(keys: Vec<String>, none: bool) -> Option<std::collections::BTreeSet<String>> {
-    (none || !keys.is_empty()).then(|| keys.into_iter().collect())
+/// What `push` may do that needs consent: `--force` is all of it, `--consent` and `--consent-none`
+/// only the items named (none for the latter), and no flag none of it. `--force` with either of the
+/// others is refused by clap, and again here.
+fn push_consent(
+    force: bool,
+    keys: Vec<String>,
+    none: bool,
+) -> Result<supatype_engine::differ::consent::Consent> {
+    let keys = (none || !keys.is_empty()).then(|| keys.into_iter().collect());
+    supatype_engine::differ::consent::Consent::from_flags(force, keys)
 }
 
 /// What `push` was told to expect of the newest applied migration, if anything. The flags exclude
@@ -493,7 +499,7 @@ async fn run(command: Command, input: String) -> Result<()> {
             }
 
             let options = push::ApplyOptions {
-                force,
+                consent: push_consent(force, consent, consent_none)?,
                 strict,
                 name,
                 schema_sources,
@@ -502,7 +508,6 @@ async fn run(command: Command, input: String) -> Result<()> {
                 run_hooks,
                 audit: audit.into(),
                 expect_latest: expected_latest(expect_latest, expect_no_migrations),
-                consent: consent_keys(consent, consent_none),
             };
             // A refusal goes on stdout too (`main`), so the CLI can show the objects and ask
             // (plan 3.5).

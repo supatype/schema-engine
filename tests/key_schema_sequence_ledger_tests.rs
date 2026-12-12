@@ -149,7 +149,7 @@ async fn the_engines_schemas_are_recorded_and_never_dropped() {
             &pool,
             &posts(json!({}), false),
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )
@@ -195,7 +195,7 @@ async fn a_serial_columns_sequence_is_recorded_and_goes_with_its_column() {
             &pool,
             &posts(json!({}), false),
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )

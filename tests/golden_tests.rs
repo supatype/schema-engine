@@ -291,7 +291,7 @@ async fn run_fixture(pool: &sqlx::PgPool, name: &str) {
         .await
         .unwrap_or_else(|e| panic!("{name} plans: {e}"));
     let migration = plan
-        .migration(false)
+        .migration(&supatype_engine::differ::consent::Consent::Refuse)
         .unwrap_or_else(|e| panic!("{name} renders: {e}"));
 
     // A fixture that cannot be applied still asserts what it generates.

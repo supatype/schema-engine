@@ -211,7 +211,10 @@ async fn the_plan_shows_the_pending_conversion() {
             ),
             "{warnings:?}"
         );
-        let file = plan.migration(false).expect("migration").file();
+        let file = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .expect("migration")
+            .file();
         assert!(file.contains("UPDATE \"public\".\"page\" AS t"), "{file}");
         assert!(
             file.contains("UPDATE \"public\".\"page_versions\" AS t"),

@@ -287,7 +287,7 @@ async fn a_narrowed_grant_follows_the_declared_columns() {
             &pool,
             &narrowed(false),
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )

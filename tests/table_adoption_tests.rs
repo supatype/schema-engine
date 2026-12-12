@@ -146,7 +146,7 @@ async fn recorded_tables(pool: &sqlx::PgPool) -> Vec<String> {
 
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

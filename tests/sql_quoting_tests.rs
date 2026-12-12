@@ -20,7 +20,7 @@ const INJECTED_ROLE: &str = "x' OR true OR 'a'='a";
 
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }
