@@ -23,8 +23,8 @@ use super::versions::{model_primary_key, write_search_path, HELPER_SCHEMA, RPC_S
 use super::write_rules::{inherits, Inherit};
 use crate::managed::make_object_name;
 use crate::parser::accessors::{
-    field_annotations, named_inverse_column, platform_access, primary_key_columns,
-    relation_columns, resolve_owner_column, versions_of, versions_table_name,
+    column_names_for, field_annotations, named_inverse_column, platform_access,
+    primary_key_columns, relation_columns, resolve_owner_column, versions_of, versions_table_name,
 };
 use crate::parser::ast::{
     AccessRule, FieldAst, ModelAst, Operand, RelationCardinality, RelationFieldAst, SchemaAst,
@@ -142,8 +142,9 @@ fn relation_to_include<'a>(
 /// readers. The child's row-level `read` rule must be the parent's, compared as the parsed rule
 /// (equal type, fields and operands, in the same order; two rules that mean the same but are
 /// written apart are refused), and each column of the row that rule reads must hold the parent's
-/// value for good: copied from it by `inheritFrom` through `link`, out of a parent column that is
-/// immutable. Per-column rules cannot be enforced on a snapshot, which is opaque JSONB.
+/// value for good: copied from it by `inheritFrom` through `link`, out of a parent column that
+/// every `inheritFrom` needs immutable. Per-column rules cannot be enforced on a snapshot, which
+/// is opaque JSONB.
 fn unreadable_through_versions(
     ast: &SchemaAst,
     parent: &ModelAst,
@@ -232,6 +233,40 @@ fn operand_reads<'r>(operand: &'r Operand, out: &mut Vec<RowRead<'r>>) {
     }
 }
 
+/// Whether no edit to a record can change who may read it: every column of the row its read rule
+/// reads is its key or immutable, and an `Owner` owned through another model reads an immutable
+/// column there too. Then its history may follow its readers (`versions::render_model_layer`): a
+/// record whose readers move with an edit would show its past to readers it was never shown to.
+/// Who belongs to a role or a member list may still change; that changes who reads the record too.
+pub(crate) fn readers_fixed(ast: &SchemaAst, model: &ModelAst) -> bool {
+    let Some(rule) = platform_access(model).read.as_ref() else {
+        return true;
+    };
+    let mut reads = Vec::new();
+    row_reads(rule, &mut reads);
+    reads.iter().all(|read| match read {
+        RowRead::Column(column) => column_fixed(model, column),
+        RowRead::Owner(field) => {
+            column_fixed(model, &resolve_owner_column(model, field))
+                && owner_join(ast, model, field).is_none_or(|join| {
+                    ast.models
+                        .iter()
+                        .find(|m| m.table_name() == join.table)
+                        .is_some_and(|owner| column_fixed(owner, &join.owner_column))
+                })
+        }
+    })
+}
+
+/// Whether `column` of `model` never changes: a key column, or one an immutable field holds.
+fn column_fixed(model: &ModelAst, column: &str) -> bool {
+    primary_key_columns(model).iter().any(|key| key == column)
+        || model.fields.iter().any(|(name, field)| {
+            field_annotations(field).db.is_immutable()
+                && column_names_for(name, field).iter().any(|c| c == column)
+        })
+}
+
 /// The child's and the parent's column behind `read`, or why an `Owner` rule means something else
 /// on each: owned through different models.
 fn columns_read(
@@ -259,7 +294,8 @@ fn columns_read(
 }
 
 /// Why the child's value behind `read` may differ from the parent's, if it may: the column is
-/// not among `copied`, or the parent's column it is copied from can change.
+/// not among `copied`. A copy holds for good, since the parent's column it is copied from is
+/// immutable (`validator::validate_inherits`).
 fn not_the_parents(
     ast: &SchemaAst,
     parent: &ModelAst,
@@ -271,32 +307,20 @@ fn not_the_parents(
         Ok(columns) => columns,
         Err(why) => return Some(why),
     };
-    let Some(inherit) = copied.iter().find(|i| {
+    let copies = copied.iter().any(|i| {
         i.columns
             .iter()
             .zip(&i.parent_columns)
             .any(|(c, p)| *c == child_column && *p == parent_column)
-    }) else {
-        return Some(format!(
+    });
+    (!copies).then(|| {
+        format!(
             "whose read rule reads column \"{child_column}\" of each row, which is not copied from \
              this model's \"{parent_column}\" by `inheritFrom` on the relation back to it: a \
              version is read by whoever may read the record, so every row it holds must be \
              readable by the same readers"
-        ));
-    };
-    let fixed = parent
-        .fields
-        .get(&inherit.field)
-        .is_some_and(|f| field_annotations(f).db.is_immutable());
-    if fixed {
-        return None;
-    }
-    Some(format!(
-        "whose read rule reads column \"{child_column}\", copied from this model's \
-         \"{parent_column}\", which is not immutable: a record moved after its rows copied it \
-         would hold rows its new readers cannot read. Mark '{}' on '{}' `Immutable`",
-        inherit.field, parent.name
-    ))
+        )
+    })
 }
 
 /// The child's column that holds the parent's key: the one the relation names, or the child's one

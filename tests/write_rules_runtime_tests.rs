@@ -742,13 +742,21 @@ async fn removing_a_rule_from_the_schema_drops_its_trigger() {
             before.contains("interface_field_write_3_immutable"),
             "{before}"
         );
-        let plain = edited("Interface", |m| {
-            m["options"]["versions"]["include"] = serde_json::json!(["detail"]);
-            m["fields"]["organization"]["annotations"]["db"]
-                .as_object_mut()
-                .expect("db")
-                .remove("immutable");
-        });
+        // The interface's organization may move, so its fields no longer copy it.
+        let mut plain = fixture();
+        for m in plain["models"].as_array_mut().expect("models") {
+            let name = m["name"].as_str().unwrap_or("").to_string();
+            if name == "Interface" {
+                m["options"]["versions"]["include"] = serde_json::json!(["detail"]);
+            }
+            if name == "Interface" || name == "InterfaceField" {
+                let db = &mut m["fields"]["organization"]["annotations"]["db"];
+                let db = db.as_object_mut().expect("db");
+                db.remove("inheritFrom");
+                db.remove("immutable");
+            }
+        }
+        let plain = ast_of(&plain);
         common::push(&pool, &plain)
             .await
             .expect("push without the rules");
@@ -998,16 +1006,31 @@ async fn a_row_rule_on_an_included_relation_must_read_values_copied_from_the_rec
         assert!(message.contains("'notes'"), "{message}");
         assert!(message.contains("\"owner_id\""), "{message}");
         assert!(message.contains("inheritFrom"), "{message}");
-        // Copied, but the document's owner may change after its notes copied it.
-        let message = refused_push(&pool, |schema| {
-            schema["models"][DOC_MODEL]["fields"]["owner"]["annotations"]["db"]["immutable"] =
-                false.into();
-        })
-        .await;
-        assert!(message.contains("\"owner_id\""), "{message}");
-        assert!(message.contains("immutable"), "{message}");
     })
     .await;
+}
+
+#[test]
+fn an_inherited_field_must_be_immutable_on_its_parent() {
+    // A document whose owner may change would leave the notes that copied it behind.
+    let mut schema = owned_docs(owned());
+    schema["models"][DOC_MODEL]["fields"]["owner"]["annotations"]["db"]["immutable"] = false.into();
+    let message = format!(
+        "{:#}",
+        parser::parse(&schema.to_string()).expect_err("the schema must be refused")
+    );
+    assert!(
+        message.contains("Model 'Note': field 'owner' inherits from 'doc'"),
+        "{message}"
+    );
+    assert!(
+        message.contains("'Doc.owner' is not immutable"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Mark 'owner' on 'Doc' `Immutable`"),
+        "{message}"
+    );
 }
 
 #[tokio::test]
@@ -1110,6 +1133,8 @@ async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
         let mut db = seeded_docs(&pool, |schema| {
             schema["models"][NOTE_MODEL]["fields"]["tenant"]["annotations"]["db"]["inheritFrom"] =
                 "doc".into();
+            schema["models"][DOC_MODEL]["fields"]["tenant"]["annotations"]["db"]["immutable"] =
+                true.into();
         })
         .await;
         ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
@@ -1209,6 +1234,52 @@ async fn a_record_the_caller_cannot_read_has_no_history_for_them() {
         )
         .await;
         assert_eq!(e.code(), "02000", "{e:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_record_whose_readers_an_edit_can_move_keeps_its_history_from_new_readers() {
+    common::with_integration_pool(|pool| async move {
+        // Documents whose owner may change, versioned alone: no note copies the owner.
+        let mut db = seeded_docs(&pool, |schema| {
+            let doc = &mut schema["models"][DOC_MODEL];
+            doc["options"]["versions"] = serde_json::json!({ "drafts": false, "keep": 5 });
+            doc["fields"]["owner"]["annotations"]["db"]["immutable"] = false.into();
+            let note = &mut schema["models"][NOTE_MODEL]["fields"]["owner"]["annotations"]["db"];
+            let note = note.as_object_mut().expect("annotations");
+            note.remove("inheritFrom");
+            note.remove("immutable");
+        })
+        .await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.doc SET title = 'Plans' WHERE id = '{DOC}'"),
+        )
+        .await;
+        assert_eq!(
+            listed(&mut db, "doc", DOC).await,
+            1,
+            "the version USER_1 made"
+        );
+        // Handed to USER_2, who may now read the document but not what it held before.
+        ok(&mut db, "RESET ROLE").await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.doc SET owner_id = '{USER_2}' WHERE id = '{DOC}'"),
+        )
+        .await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
+        assert_eq!(
+            count(
+                &mut db,
+                &format!("SELECT count(*) FROM public.doc WHERE id = '{DOC}'")
+            )
+            .await,
+            1
+        );
+        assert_eq!(listed(&mut db, "doc", DOC).await, 0);
     })
     .await;
 }

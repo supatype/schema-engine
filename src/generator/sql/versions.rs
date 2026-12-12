@@ -537,9 +537,11 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
 /// policy would want to join back here, and Postgres answers a cycle like that with `infinite
 /// recursion detected in policy for relation`. Everything this needs is on the version row itself.
 ///
-/// **A model keeping no drafts, keyed on one field, shows its history to whoever may read the
-/// record** (`record_readers`): its own policy never reads this table, so there is no cycle, and
-/// `record_visible` asks the record's read rule as the caller. Only published versions: a draft
+/// **A model keeping no drafts, keyed on one field, whose readers no edit can change, shows its
+/// history to whoever may read the record** (`record_readers`): its own policy never reads this
+/// table, so there is no cycle, and `record_visible` asks the record's read rule as the caller.
+/// Its read rule reads only fixed columns (`aggregate_versions::readers_fixed`): a record moved
+/// to new readers by an edit would show them versions from before it was theirs. Only published versions: a draft
 /// left from when the model kept drafts was never released. Whoever made a version reads it only
 /// while they may read the record, since an aggregate version holds others' rows. Restoring is still
 /// a save, under the record's update rule. A version of an aggregate model holds child rows too; the push admits an
@@ -787,7 +789,7 @@ fn render_model_layer(
     let drafts = versions_of(model).is_some_and(|v| v.drafts);
 
     // Reading history is the same question for every kind of versioned model.
-    let record_readers = !drafts && key.is_empty();
+    let record_readers = !drafts && key.is_empty() && aggregate_versions::readers_fixed(ast, model);
     let mut out = versions_table_access_sql(schema, table, &versions_table, &key, record_readers);
     if drafts {
         out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
