@@ -1359,7 +1359,7 @@ impl ExpectedLatest {
 }
 
 /// The history moved after the caller looked: the newest applied migration is not the expected
-/// one. Refused with nothing changed. `expected` and `actual` are `None` for "no applied
+/// one. Refused before any migration is applied or rolled back. `expected` and `actual` are `None` for "no applied
 /// migration".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedLatestMismatch {
@@ -1376,7 +1376,7 @@ impl std::fmt::Display for ExpectedLatestMismatch {
         write!(
             f,
             "{EXPECTED_LATEST_MISMATCH}: expected the newest applied migration to be {}, but it is \
-             {}. The history changed after it was read, so nothing was changed.",
+             {}. The history changed after it was read, so no migration was applied or rolled back.",
             named(&self.expected),
             named(&self.actual)
         )
@@ -1495,7 +1495,7 @@ pub async fn apply_rollback(pool: &PgPool, schema: &str) -> Result<RollbackResul
     apply_rollback_expecting(pool, schema, None).await
 }
 
-/// [`apply_rollback`], refused with [`ExpectedLatestMismatch`] (nothing changed) when `expect` is
+/// [`apply_rollback`], refused with [`ExpectedLatestMismatch`] (no migration undone) when `expect` is
 /// given and the newest applied migration, read once the writer's lock is held, is not it.
 pub async fn apply_rollback_expecting(
     pool: &PgPool,

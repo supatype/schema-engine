@@ -231,6 +231,7 @@ impl Plan<'_> {
         json["blockConversions"] = self.block_moves.iter().map(BlockMove::to_json).collect();
         json["baselineVersions"] = self.baselines.iter().map(Baseline::to_json).collect();
         json["access"] = serde_json::to_value(&self.access)?;
+        json["consent"] = serde_json::to_value(self.diff.consent_items())?;
         Ok(json)
     }
 
@@ -313,6 +314,12 @@ pub struct ApplyOptions {
     /// is held and before anything is applied: a history that moved is refused with
     /// [`migration_history::ExpectedLatestMismatch`]. `None` checks nothing.
     pub expect_latest: Option<migration_history::ExpectedLatest>,
+    /// The items the caller approves by key ([`crate::differ::consent`]), instead of `force`'s
+    /// blanket consent. The plan is read again once the engine's lock is held, and a push whose
+    /// items are not exactly these is refused with [`crate::differ::consent::ConsentChanged`],
+    /// nothing applied. `Some` of none approves nothing and still refuses an item that appeared.
+    /// `None` leaves consent to `force`. Not with `force`.
+    pub consent: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug)]
@@ -1426,7 +1433,15 @@ pub(crate) fn refuse_conflicts(plan: &Plan<'_>) -> Result<()> {
     Ok(())
 }
 
-pub async fn apply(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<Outcome> {
+pub async fn apply(pool: &PgPool, plan: Plan<'_>, mut opts: ApplyOptions) -> Result<Outcome> {
+    if opts.consent.is_some() {
+        if opts.force {
+            bail!("consent keys and force are two ways to approve the same thing; give one");
+        }
+        // Approved by key: checked exactly against the plan read under the lock, so what the
+        // renderer is told to allow is only what the caller named.
+        opts.force = true;
+    }
     if let Some(refusal) = refusal_before_apply(&plan, &opts)? {
         record_refusal(pool, &plan, &opts, &refusal).await;
         return Err(refusal.error);
@@ -1570,7 +1585,8 @@ async fn up_to_date(pool: &PgPool, plan: Plan<'_>, opts: &ApplyOptions) -> Resul
     // plan found up to date. The keys and checks an earlier push left `NOT VALID` are validated
     // once they have committed.
     let session = EngineSession::open(pool).await?;
-    let mut session = check_expected_latest(session, opts.expect_latest.as_ref()).await?;
+    let session = check_expected_latest(session, opts.expect_latest.as_ref()).await?;
+    let mut session = check_consent(session, &plan, opts.consent.as_ref()).await?;
     let mut after = AfterCommit::default();
     for key in &plan.online.unvalidated {
         after.validate(key.clone());
@@ -1786,6 +1802,33 @@ fn render(plan: &Plan<'_>, opts: ApplyOptions, online: bool) -> Result<Rendered>
     })
 }
 
+/// Reads the plan again on `session`, which holds the engine's lock, and refuses with
+/// [`crate::differ::consent::ConsentChanged`] unless the items it needs consent for are exactly
+/// `consent`. `None` checks nothing. A refusal closes the session.
+async fn check_consent(
+    mut session: EngineSession,
+    plan: &Plan<'_>,
+    consent: Option<&BTreeSet<String>>,
+) -> Result<EngineSession> {
+    let Some(consented) = consent else {
+        return Ok(session);
+    };
+    let fresh = match plan_on(session.conn(), &plan.ast, &plan.schema).await {
+        Ok(fresh) => fresh,
+        Err(e) => {
+            session.close().await;
+            return Err(e);
+        }
+    };
+    match crate::differ::consent::assert_exact(&fresh.diff.consent_keys(), consented) {
+        Ok(()) => Ok(session),
+        Err(changed) => {
+            session.close().await;
+            Err(changed.into())
+        }
+    }
+}
+
 /// Refuses with [`migration_history::ExpectedLatestMismatch`] unless the newest applied migration is
 /// `expect`, read on `session`, which holds the engine's lock. A refusal closes the session, giving
 /// the lock back, before anything is applied or recorded.
@@ -1805,10 +1848,12 @@ async fn check_expected_latest(
 async fn apply_migration(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<Outcome> {
     let strict = opts.strict;
     let expect = opts.expect_latest.clone();
+    let consent = opts.consent.clone();
     let rendered = render(&plan, opts, true)?;
     // Locked before anything is written, so a refusal records no failed migration.
     let session = EngineSession::open(pool).await?;
-    let mut session = check_expected_latest(session, expect.as_ref()).await?;
+    let session = check_expected_latest(session, expect.as_ref()).await?;
+    let mut session = check_consent(session, &plan, consent.as_ref()).await?;
     let committed = commit_migration(pool, &mut session, &plan, strict, &rendered).await;
     let unfinished = match &committed {
         Ok(applied) => Some(

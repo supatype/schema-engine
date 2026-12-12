@@ -1,5 +1,6 @@
 pub mod channel_diff;
 pub mod column_diff;
+pub mod consent;
 pub mod constraint_diff;
 pub(crate) mod default_diff;
 pub mod doctor;

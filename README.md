@@ -165,8 +165,10 @@ Database commands take `--database-url`, which also reads `DATABASE_URL`. All of
 | `--strict` | Fail the push when post-apply drift remains |
 | `--schema-sources-gz <path>` | Gzipped tar of the schema source files, stored with the migration |
 | `--schema-sources-manifest <path>` | Manifest JSON describing those sources |
-| `--expect-latest <name>` | Refuse, applying nothing, unless `<name>` is the newest applied migration once the engine holds its lock |
-| `--expect-no-migrations` | Refuse, applying nothing, unless no migration has been applied yet. Cannot be combined with `--expect-latest` |
+| `--expect-latest <name>` | Refuse, applying no migration, unless `<name>` is the newest applied migration once the engine holds its lock |
+| `--expect-no-migrations` | Refuse, applying no migration, unless no migration has been applied yet. Cannot be combined with `--expect-latest` |
+| `--consent <key>` | Approve one destructive or large-rewrite item by its key (repeatable). Instead of `--force`, which cannot be combined with it |
+| `--consent-none` | Approve no such item, and refuse if one has appeared by the time the engine holds its lock. Cannot be combined with `--force` or `--consent` |
 
 Push reads `DatabaseState` from the `_supatype` schema state cache unless `--no-cache` is given, and
 loads the previous AST snapshot from the same place. That previous snapshot is what makes kind-only
@@ -179,15 +181,44 @@ A caller that read the history and then started the engine can say what it saw, 
 that landed in between is not acted on. `push --expect-latest <name>`, `push --expect-no-migrations`
 (an environment with no applied migration yet) and `rollback --expect-latest <name>` read the newest
 applied migration once the engine's lock is held, before anything is applied or undone. When it is
-not the expected one, nothing changes, the exit status is non-zero, and stdout carries one refusal
+not the expected one, no migration is applied or rolled back (the engine may still have set up its own `_supatype` bookkeeping, as any run does), the exit status is non-zero, and stdout carries one refusal
 line (the message is on stderr too):
 
 ```json
-{"status":"refused","reason":"expected_latest_mismatch","expected":"push_1","actual":"push_2","message":"expected_latest_mismatch: expected the newest applied migration to be push_1, but it is push_2. The history changed after it was read, so nothing was changed."}
+{"status":"refused","reason":"expected_latest_mismatch","expected":"push_1","actual":"push_2","message":"expected_latest_mismatch: expected the newest applied migration to be push_1, but it is push_2. The history changed after it was read, so no migration was applied or rolled back."}
 ```
 
 `expected` or `actual` is `null` when there is no applied migration. Without these flags nothing is
 checked.
+
+### Consenting to named items
+
+`--force` approves whatever a push turns out to need. A plan read earlier can need more by the time
+the push runs: rows added to a table can turn a type change into a rewrite of a large table. To
+approve exactly what was reviewed, `push --consent <key>` (repeatable, or `--consent-none`) names the
+items. `diff` lists them under `consent`, each with its `key`:
+
+```json
+"consent": [
+  {"key": "drop_column:posts.m", "message": "destructive operation drop_column:posts.m"},
+  {"key": "rewrite:posts.n", "message": "posts.n changes its type from int4 to BIGINT: locks posts while it rewrites ~150000 rows"}
+]
+```
+
+A key is `<kind>:<target>`: a destructive operation by its type and target (`drop_column:posts.m`,
+`drop_table:posts`, `recreate_column:posts.n`, `reshape_versions_table:posts`), or a rewrite or check
+of a large table (`rewrite:<table>.<column>`). Once the engine holds its lock the plan is read
+again. If the items it needs consent for are not exactly the ones given, the push applies no
+migration and refuses, with a non-zero exit and one line on stdout (HTTP 409 on the server):
+
+```json
+{"status":"refused","reason":"consent_changed","unconsented":["rewrite:posts.n"],"missing":[],"message":"consent_changed: the push needs consent for [rewrite:posts.n], which was not given, and consent was given for [], which it no longer needs. The database changed after the plan was made, so no migration was applied. Plan it again."}
+```
+
+`unconsented` are items the push needs that were not approved; `missing` are approved items it no
+longer needs. The server takes the same on `/push` as `consent` (a list; an empty list approves
+none), and `expect_latest`, `expect_no_migrations` on `/push` and `expect_latest` on `/rollback`.
+The capabilities document lists `consent_keys` for it.
 
 ## Column type migrations
 

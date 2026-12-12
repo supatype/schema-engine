@@ -55,10 +55,16 @@ pub const FEATURES: &[&str] = &[
     // the key and creates nothing, so a CLI refuses to send SQL tools to one.
     "mcp_sql_tools",
     // `push` and `rollback` with `--expect-latest` / `--expect-no-migrations`: refused once the engine
-    // holds its lock, changing nothing, when the newest applied migration is not the expected one.
+    // holds its lock, applying or undoing no migration, when the newest applied migration is not the expected one.
     // The mismatch is the binary's `{"status":"refused","reason":"expected_latest_mismatch"}` line
     // and HTTP 409 `expected_latest_mismatch`, naming `expected` and `actual`.
     "expect_latest",
+    // `push` with `--consent <key>` / `--consent-none` (`consent` on the server's `/push`): approve
+    // the destructive or large-rewrite items `diff` lists under `consent` by key instead of `--force`.
+    // The plan is read again under the lock; items other than exactly those refuse with the binary's
+    // `{"status":"refused","reason":"consent_changed"}` line and HTTP 409, naming `unconsented` and
+    // `missing`. `diff` carries the `consent` list only from an engine that lists this.
+    "consent_keys",
 ];
 
 /// The capabilities document. `version` is the build's own (`build.rs`): the crate version for a
@@ -74,7 +80,7 @@ mod tests {
         assert_eq!(
             super::capabilities().to_string(),
             format!(
-                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest"]}}"#,
+                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest","consent_keys"]}}"#,
                 env!("ENGINE_VERSION")
             )
         );

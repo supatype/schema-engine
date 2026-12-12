@@ -78,6 +78,18 @@ pub struct DbRequest {
     /// For `doctor`: record the drift it finds as the new baseline (plan 3.2).
     #[serde(default)]
     pub rebaseline: bool,
+    /// For `push` and `rollback`: the newest applied migration the caller saw. Checked once the
+    /// engine's lock is held; a history that moved is refused with 409 `expected_latest_mismatch`.
+    #[serde(default)]
+    pub expect_latest: Option<String>,
+    /// For `push`: expect no applied migration yet. Not with `expect_latest`.
+    #[serde(default)]
+    pub expect_no_migrations: bool,
+    /// For `push`: the destructive or large-rewrite items approved by key (listed under `consent` by
+    /// `diff`), instead of `force`. Read again under the lock, a push whose items are not exactly
+    /// these is refused with 409 `consent_changed`. An empty list approves none. Not with `force`.
+    #[serde(default)]
+    pub consent: Option<Vec<String>>,
     #[serde(default)]
     pub schema_sources_base64: Option<String>,
     #[serde(default)]
@@ -88,6 +100,23 @@ pub struct DbRequest {
     /// Recorded on the migration row. A control plane sets the author from its own authentication.
     #[serde(flatten)]
     pub audit: crate::state::audit::PushAudit,
+}
+
+impl DbRequest {
+    /// The expectation of the newest applied migration this request carries, if any.
+    pub fn expected_latest(
+        &self,
+    ) -> Result<Option<crate::state::migration_history::ExpectedLatest>, String> {
+        use crate::state::migration_history::ExpectedLatest;
+        match (&self.expect_latest, self.expect_no_migrations) {
+            (Some(_), true) => {
+                Err("expect_latest and expect_no_migrations exclude each other".into())
+            }
+            (Some(name), false) => Ok(Some(ExpectedLatest::Migration(name.clone()))),
+            (None, true) => Ok(Some(ExpectedLatest::NoMigrations)),
+            (None, false) => Ok(None),
+        }
+    }
 }
 
 fn default_schema() -> String {

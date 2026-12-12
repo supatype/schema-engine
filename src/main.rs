@@ -6,8 +6,12 @@ use owo_colors::OwoColorize;
 use std::io::{self, IsTerminal, Read};
 use tracing::info;
 
-/// `--schema` and `--auth-schema`: a plain identifier, refused before anything is read or
-/// connected to (Q1, Q3).
+/// The items `push` approves by key: `None` without `--consent` or `--consent-none`, where `--force`
+/// decides.
+fn consent_keys(keys: Vec<String>, none: bool) -> Option<std::collections::BTreeSet<String>> {
+    (none || !keys.is_empty()).then(|| keys.into_iter().collect())
+}
+
 /// What `push` was told to expect of the newest applied migration, if anything. The flags exclude
 /// each other (clap), so at most one is set.
 fn expected_latest(
@@ -22,6 +26,8 @@ fn expected_latest(
     }
 }
 
+/// `--schema` and `--auth-schema`: a plain identifier, refused before anything is read or
+/// connected to (Q1, Q3).
 fn schema_name(name: &str) -> Result<String, String> {
     supatype_engine::sql_quote::plain_schema_name(name).map(|()| name.to_string())
 }
@@ -163,14 +169,27 @@ enum Command {
             long,
             value_name = "NAME",
             conflicts_with = "expect_no_migrations",
-            help = "Refuse, applying nothing, unless NAME is the newest applied migration once the engine's lock is held"
+            help = "Refuse, applying no migration, unless NAME is the newest applied migration once the engine's lock is held"
         )]
         expect_latest: Option<String>,
         #[arg(
             long,
-            help = "Refuse, applying nothing, unless no migration has been applied yet (once the engine's lock is held)"
+            help = "Refuse, applying no migration, unless no migration has been applied yet (once the engine's lock is held)"
         )]
         expect_no_migrations: bool,
+        #[arg(
+            long,
+            value_name = "KEY",
+            conflicts_with_all = ["force", "consent_none"],
+            help = "Approve this destructive or large-rewrite item by its key (repeatable; keys are listed under `consent` by diff). The plan is read again under the engine's lock, and the push is refused, applying nothing, unless it needs consent for exactly these items"
+        )]
+        consent: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with = "force",
+            help = "Approve no destructive or large-rewrite item, and refuse if one has appeared by the time the engine holds its lock"
+        )]
+        consent_none: bool,
         #[command(flatten)]
         audit: AuditArgs,
     },
@@ -238,7 +257,7 @@ enum Command {
         database_url: String,
         #[arg(long, default_value = "public", value_parser = schema_name)]
         schema: String,
-        /// Refuse, changing nothing, unless this migration is the newest applied one once the engine's
+        /// Refuse, undoing no migration, unless this migration is the newest applied one once the engine's
         /// lock is held. Guards against another writer landing after the caller chose what to undo.
         #[arg(long, value_name = "NAME")]
         expect_latest: Option<String>,
@@ -430,6 +449,8 @@ async fn run(command: Command, input: String) -> Result<()> {
             run_hooks,
             expect_latest,
             expect_no_migrations,
+            consent,
+            consent_none,
             audit,
         } => {
             use supatype_engine::push;
@@ -485,6 +506,7 @@ async fn run(command: Command, input: String) -> Result<()> {
                 run_hooks,
                 audit: audit.into(),
                 expect_latest: expected_latest(expect_latest, expect_no_migrations),
+                consent: consent_keys(consent, consent_none),
             };
             // A refusal goes on stdout too (`main`), so the CLI can show the objects and ask
             // (plan 3.5).

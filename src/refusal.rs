@@ -17,12 +17,16 @@
 //! * `expected_latest_mismatch`: a rollback or push told which migration should be the newest, which
 //!   no longer is (the history moved), refused before anything runs; it names the `expected` and
 //!   `actual` migration, each `null` for "no applied migration".
+//! * `consent_changed`: a push told which destructive or large-rewrite items it may go ahead with
+//!   (`--consent`), whose plan under the lock needs others or not some of these, refused with
+//!   nothing applied; it names the `unconsented` and `missing` keys.
 //! * `data_not_restorable`: a rollback of a migration that dropped a table or a column, whose data
 //!   undo cannot bring back, refused before anything runs; it names the `migration` and what was
 //!   `lost`.
 
 use serde_json::{json, Map, Value};
 
+use crate::differ::consent::{ConsentChanged, CONSENT_CHANGED};
 use crate::differ::table_diff::{TypedPrimaryKey, TYPED_PRIMARY_KEY};
 use crate::generator::sql::migration::{UnmanagedModelTables, UNMANAGED_MODEL_TABLES};
 use crate::inspect::{DriftChangedSincePreview, DRIFT_CHANGED};
@@ -124,6 +128,10 @@ fn nothing_to_return(e: &anyhow::Error) -> Option<Refusal> {
     if let Some(r) = e.downcast_ref::<NoSchemaSnapshot>() {
         let details = json!({ "migration": r.name });
         return Some(Refusal::new(NO_SCHEMA_SNAPSHOT, r.to_string(), details));
+    }
+    if let Some(r) = e.downcast_ref::<ConsentChanged>() {
+        let details = json!({ "unconsented": r.unconsented, "missing": r.missing });
+        return Some(Refusal::new(CONSENT_CHANGED, r.to_string(), details));
     }
     if let Some(r) = e.downcast_ref::<ExpectedLatestMismatch>() {
         let details = json!({ "expected": r.expected, "actual": r.actual });
@@ -274,6 +282,21 @@ mod tests {
             none.message
         );
         assert_eq!(r.line()["reason"], "expected_latest_mismatch");
+    }
+
+    #[test]
+    fn a_changed_consent_names_what_was_not_consented_and_what_is_gone() {
+        let r = refused(
+            ConsentChanged {
+                unconsented: vec!["rewrite:posts.n".into()],
+                missing: vec!["drop_column:posts.m".into()],
+            }
+            .into(),
+        );
+        assert_eq!(r.reason, "consent_changed");
+        assert_eq!(r.details["unconsented"][0], "rewrite:posts.n");
+        assert_eq!(r.details["missing"][0], "drop_column:posts.m");
+        assert_eq!(r.line()["status"], "refused");
     }
 
     #[test]
