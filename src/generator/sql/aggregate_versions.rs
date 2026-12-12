@@ -18,14 +18,17 @@
 
 use anyhow::{bail, Result};
 
+use super::rls::owner_join;
 use super::versions::{model_primary_key, write_search_path, HELPER_SCHEMA, RPC_SCHEMA};
+use super::write_rules::{inherits, Inherit};
 use crate::managed::make_object_name;
 use crate::parser::accessors::{
-    named_inverse_column, platform_access, primary_key_columns, relation_columns, versions_of,
-    versions_table_name,
+    field_annotations, named_inverse_column, platform_access, primary_key_columns,
+    relation_columns, resolve_owner_column, versions_of, versions_table_name,
 };
 use crate::parser::ast::{
-    FieldAst, ModelAst, RelationCardinality, RelationFieldAst, SchemaAst, VersionLabels,
+    AccessRule, FieldAst, ModelAst, Operand, RelationCardinality, RelationFieldAst, SchemaAst,
+    VersionLabels,
 };
 use crate::sql_quote::{do_block, quote_ident, quote_literal, quote_qualified};
 
@@ -102,14 +105,14 @@ fn include_of(ast: &SchemaAst, model: &ModelAst, name: &str) -> Result<Included>
     let Some(child) = ast.models.iter().find(|m| m.name == rel.target) else {
         return refuse("whose target is not a model of the schema");
     };
-    if let Some(why) = unreadable_through_versions(model, child) {
-        return refuse(why);
-    }
     let Some(link) = child_link(model, rel, child) else {
         return refuse(
             "but its model has no single one-column RelatedTo back to this one to link the rows by",
         );
     };
+    if let Some(why) = unreadable_through_versions(ast, model, child, &link) {
+        return refuse(&why);
+    }
     Ok(Included {
         field: name.to_string(),
         kind,
@@ -135,23 +138,165 @@ fn relation_to_include<'a>(
 }
 
 /// Why `child`'s rows cannot sit in `parent`'s versions, if they cannot. A version is read by
-/// whoever may read the record it is of, so the rows it holds must be read by the same rule: the
-/// child's row-level `read` rule must be the parent's, compared as the parsed rule (equal type,
-/// fields and operands, in the same order; two rules that mean the same but are written apart are
-/// refused). Per-column rules cannot be enforced on a snapshot, which is opaque JSONB.
-fn unreadable_through_versions(parent: &ModelAst, child: &ModelAst) -> Option<&'static str> {
+/// whoever may read the record it is of, so every row it holds must be readable by exactly those
+/// readers. The child's row-level `read` rule must be the parent's, compared as the parsed rule
+/// (equal type, fields and operands, in the same order; two rules that mean the same but are
+/// written apart are refused), and each column of the row that rule reads must hold the parent's
+/// value for good: copied from it by `inheritFrom` through `link`, out of a parent column that is
+/// immutable. Per-column rules cannot be enforced on a snapshot, which is opaque JSONB.
+fn unreadable_through_versions(
+    ast: &SchemaAst,
+    parent: &ModelAst,
+    child: &ModelAst,
+    link: &str,
+) -> Option<String> {
     if !platform_access(child).fields.is_empty() {
         return Some(
-            "whose model has per-column read rules, which a snapshot (opaque JSONB) cannot enforce",
+            "whose model has per-column read rules, which a snapshot (opaque JSONB) cannot enforce"
+                .to_string(),
         );
     }
-    if platform_access(child).read != platform_access(parent).read {
+    let read = &platform_access(child).read;
+    if *read != platform_access(parent).read {
         return Some(
             "whose model's read rule is not this model's: a version is read by whoever may read \
-             the record, so the rows it holds must be read by the same rule",
+             the record, so the rows it holds must be read by the same rule"
+                .to_string(),
         );
     }
-    None
+    let rule = read.as_ref()?;
+    let copied: Vec<Inherit> = inherits(ast, child)
+        .into_iter()
+        .filter(|i| i.parent_table == parent.table_name() && i.source_columns == [link])
+        .collect();
+    let mut reads = Vec::new();
+    row_reads(rule, &mut reads);
+    reads
+        .iter()
+        .find_map(|read| not_the_parents(ast, parent, child, &copied, read))
+}
+
+/// One way a read rule reads the row it guards.
+enum RowRead<'r> {
+    /// A column, by name.
+    Column(&'r str),
+    /// `Owner<field>`, whose column each model resolves for itself.
+    Owner(&'r str),
+}
+
+/// Every way `rule` reads the row it guards. A `Rows` source's filter is not among them: it is
+/// qualified with its own table (`rls::rows_filter_sql`).
+fn row_reads<'r>(rule: &'r AccessRule, out: &mut Vec<RowRead<'r>>) {
+    match rule {
+        AccessRule::Owner { field } => out.push(RowRead::Owner(field)),
+        AccessRule::Matches { column, .. }
+        | AccessRule::In { column, .. }
+        | AccessRule::MemberOf { column, .. } => out.push(RowRead::Column(column)),
+        AccessRule::Compare { left, right, .. } => {
+            operand_reads(left, out);
+            operand_reads(right, out);
+        }
+        AccessRule::NullCheck { operand, .. } => operand_reads(operand, out),
+        AccessRule::Any { rules } | AccessRule::All { rules } => {
+            rules.iter().for_each(|inner| row_reads(inner, out));
+        }
+        AccessRule::Not { rule } => row_reads(rule, out),
+        AccessRule::Public
+        | AccessRule::Private
+        | AccessRule::Authenticated
+        | AccessRule::Role { .. }
+        | AccessRule::Exists { .. }
+        | AccessRule::Event { .. }
+        | AccessRule::Payload { .. } => {}
+    }
+}
+
+/// [`row_reads`] for one operand. A channel's `Param` has no place in a model's rule; it is taken
+/// for a column, so a rule holding one is refused rather than passed.
+fn operand_reads<'r>(operand: &'r Operand, out: &mut Vec<RowRead<'r>>) {
+    match operand {
+        Operand::Column { name }
+        | Operand::Param { name }
+        | Operand::Length { column: name, .. }
+        | Operand::ItemCount { column: name, .. } => out.push(RowRead::Column(name)),
+        Operand::After { base, .. } | Operand::Before { base, .. } => operand_reads(base, out),
+        Operand::AuthUid
+        | Operand::AuthRole
+        | Operand::Claim { .. }
+        | Operand::Folder { .. }
+        | Operand::Literal { .. }
+        | Operand::Now
+        | Operand::StartOf { .. }
+        | Operand::Ago { .. }
+        | Operand::FromNow { .. } => {}
+    }
+}
+
+/// The child's and the parent's column behind `read`, or why an `Owner` rule means something else
+/// on each: owned through different models.
+fn columns_read(
+    ast: &SchemaAst,
+    parent: &ModelAst,
+    child: &ModelAst,
+    read: &RowRead,
+) -> std::result::Result<(String, String), String> {
+    match read {
+        RowRead::Column(name) => Ok((name.to_string(), name.to_string())),
+        RowRead::Owner(field) => {
+            let through = |model| owner_join(ast, model, field).map(|j| (j.table, j.owner_column));
+            if through(child) != through(parent) {
+                return Err(format!(
+                    "whose read rule `Owner<'{field}'>` is owned through another model than this \
+                     model's"
+                ));
+            }
+            Ok((
+                resolve_owner_column(child, field),
+                resolve_owner_column(parent, field),
+            ))
+        }
+    }
+}
+
+/// Why the child's value behind `read` may differ from the parent's, if it may: the column is
+/// not among `copied`, or the parent's column it is copied from can change.
+fn not_the_parents(
+    ast: &SchemaAst,
+    parent: &ModelAst,
+    child: &ModelAst,
+    copied: &[Inherit],
+    read: &RowRead,
+) -> Option<String> {
+    let (child_column, parent_column) = match columns_read(ast, parent, child, read) {
+        Ok(columns) => columns,
+        Err(why) => return Some(why),
+    };
+    let Some(inherit) = copied.iter().find(|i| {
+        i.columns
+            .iter()
+            .zip(&i.parent_columns)
+            .any(|(c, p)| *c == child_column && *p == parent_column)
+    }) else {
+        return Some(format!(
+            "whose read rule reads column \"{child_column}\" of each row, which is not copied from \
+             this model's \"{parent_column}\" by `inheritFrom` on the relation back to it: a \
+             version is read by whoever may read the record, so every row it holds must be \
+             readable by the same readers"
+        ));
+    };
+    let fixed = parent
+        .fields
+        .get(&inherit.field)
+        .is_some_and(|f| field_annotations(f).db.is_immutable());
+    if fixed {
+        return None;
+    }
+    Some(format!(
+        "whose read rule reads column \"{child_column}\", copied from this model's \
+         \"{parent_column}\", which is not immutable: a record moved after its rows copied it \
+         would hold rows its new readers cannot read. Mark '{}' on '{}' `Immutable`",
+        inherit.field, parent.name
+    ))
 }
 
 /// The child's column that holds the parent's key: the one the relation names, or the child's one

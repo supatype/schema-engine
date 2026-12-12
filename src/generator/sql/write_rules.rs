@@ -174,6 +174,8 @@ fn stamp_body(stamps: &[(String, FieldStamp)]) -> String {
 /// columns and the parent columns they hold, and the parent's link columns for the same field.
 #[derive(Debug, Clone)]
 pub struct Inherit {
+    /// The relation's field name, on the child and on the parent alike.
+    pub field: String,
     /// This field's link columns on the child, in key order.
     pub columns: Vec<String>,
     /// The source relation's link columns on the child.
@@ -224,6 +226,7 @@ fn inherit_of(ast: &SchemaAst, model: &ModelAst, name: &str, field: &FieldAst) -
         .map(|(c, _)| c)
         .collect();
     Some(Inherit {
+        field: name.to_string(),
         columns,
         source_columns,
         parent_key,

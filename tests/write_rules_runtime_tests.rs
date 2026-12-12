@@ -843,53 +843,82 @@ fn model(
         "annotations": { "db": { "tableName": table, "indexes": [] }, "platform": access } })
 }
 
-/// Documents each readable only by their owner, with notes under them that share the rule, in
-/// tenants everyone may read. `note_read` is the notes' read rule.
+/// The rule the documents and their notes are read and written by: the row's `owner_id` is the
+/// caller.
+fn owned() -> serde_json::Value {
+    serde_json::json!({ "type": "compare", "op": "eq",
+        "left": { "kind": "column", "name": "owner_id" }, "right": { "kind": "authUid" } })
+}
+
+/// A belongsTo `field` to `target` held in `column`, with `db` merged into its annotations.
+fn belongs_to(target: &str, column: &str, db: serde_json::Value) -> serde_json::Value {
+    let mut field = serde_json::json!({ "kind": "relation", "cardinality": "belongsTo",
+        "target": target, "required": true, "annotations": { "db": { "foreignKey": column } } });
+    if let (Some(f), Some(e)) = (field["annotations"]["db"].as_object_mut(), db.as_object()) {
+        f.extend(e.clone());
+    }
+    field
+}
+
+/// Documents each readable only by their owner, with notes under them that share the rule and
+/// copy their owner from the document, in tenants everyone may read. `note_read` is the notes'
+/// read rule.
 fn owned_docs(note_read: serde_json::Value) -> serde_json::Value {
-    let owner = serde_json::json!({ "type": "owner", "field": "owner_id" });
     let key = || {
         uuid_field(
             serde_json::json!({ "primaryKey": true, "default": { "kind": "genRandomUuid" } }),
         )
     };
-    let tenant = || {
-        serde_json::json!({ "kind": "relation", "cardinality": "belongsTo",
-        "target": "Tenant", "required": true, "annotations": { "db": { "foreignKey": "tenant_id" } } })
-    };
+    let tenant = || belongs_to("Tenant", "tenant_id", serde_json::json!({}));
     let mut doc = model(
         "Doc",
         "doc",
         serde_json::json!({
-            "id": key(), "title": text_field(), "owner_id": uuid_field(serde_json::json!({})),
+            "id": key(), "title": text_field(),
+            "owner": belongs_to("Person", "owner_id", serde_json::json!({ "immutable": true })),
             "tenant": tenant(),
             "notes": { "kind": "relation", "cardinality": "hasMany", "target": "Note", "annotations": { "db": {} } },
         }),
-        rules(owner.clone(), owner.clone()),
+        rules(owned(), owned()),
     );
     doc["options"]["versions"] =
         serde_json::json!({ "drafts": false, "keep": 5, "include": ["notes"] });
+    let mut parent = belongs_to("Doc", "doc_id", serde_json::json!({}));
+    parent["onDelete"] = "cascade".into();
     let note = model(
         "Note",
         "note",
         serde_json::json!({
-            "id": key(), "body": text_field(), "owner_id": uuid_field(serde_json::json!({})),
+            "id": key(), "body": text_field(),
+            "owner": belongs_to("Person", "owner_id",
+                serde_json::json!({ "inheritFrom": "doc", "immutable": true })),
             "tenant": tenant(),
-            "doc": { "kind": "relation", "cardinality": "belongsTo", "target": "Doc", "required": true,
-                     "onDelete": "cascade", "annotations": { "db": { "foreignKey": "doc_id" } } },
+            "doc": parent,
         }),
-        rules(note_read, owner),
+        rules(note_read, owned()),
     );
     let everyone = serde_json::json!({ "type": "authenticated" });
-    let tenants = model(
-        "Tenant",
-        "tenant",
-        serde_json::json!({ "id": key(), "name": text_field() }),
-        rules(everyone.clone(), everyone),
-    );
+    let open = |name: &str, table: &str| {
+        model(
+            name,
+            table,
+            serde_json::json!({ "id": key(), "name": text_field() }),
+            rules(everyone.clone(), everyone.clone()),
+        )
+    };
     let mut schema = fixture();
-    schema["models"] = serde_json::json!([tenants, doc, note]);
+    schema["models"] = serde_json::json!([
+        open("Tenant", "tenant"),
+        open("Person", "person"),
+        doc,
+        note
+    ]);
     schema
 }
+
+/// Where the documents and notes sit in [`owned_docs`]' models.
+const DOC_MODEL: usize = 2;
+const NOTE_MODEL: usize = 3;
 
 /// Push [`owned_docs`] with the notes sharing the documents' rule, edited by `edit`, and seed a
 /// tenant and USER_1's document in it, as the owner.
@@ -897,7 +926,7 @@ async fn seeded_docs(
     pool: &sqlx::PgPool,
     edit: impl FnOnce(&mut serde_json::Value),
 ) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
-    let mut schema = owned_docs(serde_json::json!({ "type": "owner", "field": "owner_id" }));
+    let mut schema = owned_docs(owned());
     edit(&mut schema);
     common::push(pool, &ast_of(&schema))
         .await
@@ -907,6 +936,7 @@ async fn seeded_docs(
         &mut db,
         &format!(
             "INSERT INTO public.tenant (id, name) VALUES ('{TENANT}', 't');
+             INSERT INTO public.person (id, name) VALUES ('{USER_1}', 'one'), ('{USER_2}', 'two');
              INSERT INTO public.doc (id, title, owner_id, tenant_id)
                VALUES ('{DOC}', 'Salaries', '{USER_1}', '{TENANT}');
              GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;"
@@ -942,12 +972,64 @@ async fn an_included_relation_must_be_read_by_the_same_rule_as_its_record() {
     .await;
 }
 
+/// Push [`owned_docs`] edited by `edit`, and the push's refusal, which it must give.
+async fn refused_push(pool: &sqlx::PgPool, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut schema = owned_docs(owned());
+    edit(&mut schema);
+    let refusal = common::push(pool, &ast_of(&schema))
+        .await
+        .expect_err("the push must be refused");
+    format!("{refusal:#}")
+}
+
 #[tokio::test]
-async fn a_writer_who_cannot_read_the_record_cannot_version_it() {
+async fn a_row_rule_on_an_included_relation_must_read_values_copied_from_the_record() {
     common::with_integration_pool(|pool| async move {
-        let mut db = seeded_docs(&pool, |_| {}).await;
+        // A note's owner set apart from its document's: a reader of the document is not a reader
+        // of every note under it.
+        let message = refused_push(&pool, |schema| {
+            let db = &mut schema["models"][NOTE_MODEL]["fields"]["owner"]["annotations"]["db"];
+            db.as_object_mut()
+                .expect("annotations")
+                .remove("inheritFrom");
+        })
+        .await;
+        assert!(message.contains("Model 'Doc'"), "{message}");
+        assert!(message.contains("'notes'"), "{message}");
+        assert!(message.contains("\"owner_id\""), "{message}");
+        assert!(message.contains("inheritFrom"), "{message}");
+        // Copied, but the document's owner may change after its notes copied it.
+        let message = refused_push(&pool, |schema| {
+            schema["models"][DOC_MODEL]["fields"]["owner"]["annotations"]["db"]["immutable"] =
+                false.into();
+        })
+        .await;
+        assert!(message.contains("\"owner_id\""), "{message}");
+        assert!(message.contains("immutable"), "{message}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_child_saved_under_a_record_its_writer_cannot_read_is_rolled_back() {
+    common::with_integration_pool(|pool| async move {
+        // Documents and notes read by editors only, a rule no column decides, so the notes need
+        // copy nothing; anyone signed in may write a note.
+        let editors = serde_json::json!({ "type": "role", "roles": ["editor"] });
+        let mut db = seeded_docs(&pool, |schema| {
+            for i in [DOC_MODEL, NOTE_MODEL] {
+                schema["models"][i]["annotations"]["platform"]["access"]["read"] = editors.clone();
+            }
+            let note = &mut schema["models"][NOTE_MODEL];
+            note["annotations"]["platform"]["access"]["create"] =
+                serde_json::json!({ "type": "authenticated" });
+            let db = &mut note["fields"]["owner"]["annotations"]["db"];
+            db.as_object_mut()
+                .expect("annotations")
+                .remove("inheritFrom");
+        })
+        .await;
         let before = count(&mut db, "SELECT count(*) FROM public.doc_versions").await;
-        // USER_2 may write a note of their own, but cannot read USER_1's document.
         ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
         let e = refused(
             &mut db,
@@ -958,7 +1040,24 @@ async fn a_writer_who_cannot_read_the_record_cannot_version_it() {
         )
         .await;
         assert_hidden_record(&e, "doc", DOC);
-        // Nor restore it, or learn its version, whatever version it names.
+        ok(&mut db, "RESET ROLE").await;
+        assert_eq!(
+            count(&mut db, "SELECT count(*) FROM public.doc_versions").await,
+            before
+        );
+        assert_eq!(count(&mut db, "SELECT count(*) FROM public.note").await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_writer_who_cannot_read_the_record_cannot_version_it() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded_docs(&pool, |_| {}).await;
+        let before = count(&mut db, "SELECT count(*) FROM public.doc_versions").await;
+        // USER_2 cannot read USER_1's document: nor restore it, or learn its version, whatever
+        // version it names.
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
         let e = refused(
             &mut db,
             &format!("SELECT supatype.restore_to_version('doc', '{DOC}', '1', '1')"),
@@ -1009,13 +1108,14 @@ async fn a_writer_who_cannot_read_the_record_cannot_version_it() {
 async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
     common::with_integration_pool(|pool| async move {
         let mut db = seeded_docs(&pool, |schema| {
-            schema["models"][2]["fields"]["tenant"]["annotations"]["db"]["inheritFrom"] = "doc".into();
+            schema["models"][NOTE_MODEL]["fields"]["tenant"]["annotations"]["db"]["inheritFrom"] =
+                "doc".into();
         })
         .await;
         ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
         let e = refused(
             &mut db,
-            &format!("INSERT INTO public.note (doc_id, owner_id, body) VALUES ('{DOC}', '{USER_2}', 'probe')"),
+            &format!("INSERT INTO public.note (doc_id, body) VALUES ('{DOC}', 'probe')"),
         )
         .await;
         assert_eq!(e.code(), "42501", "{e:?}");
@@ -1028,11 +1128,87 @@ async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
         ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
         ok(
             &mut db,
-            &format!("INSERT INTO public.note (doc_id, owner_id, body) VALUES ('{DOC}', '{USER_1}', 'mine')"),
+            &format!("INSERT INTO public.note (doc_id, body) VALUES ('{DOC}', 'mine')"),
         )
         .await;
-        let tenant = scalar(&mut db, "SELECT tenant_id::text FROM public.note").await;
-        assert_eq!(tenant.as_deref(), Some(TENANT));
+        let copied = scalar(
+            &mut db,
+            "SELECT tenant_id::text || ':' || owner_id::text FROM public.note",
+        )
+        .await;
+        assert_eq!(copied, Some(format!("{TENANT}:{USER_1}")));
+    })
+    .await;
+}
+
+/// How many versions of `record` of `table` the caller's history lists.
+async fn listed(db: &mut PgConnection, table: &str, record: &str) -> i64 {
+    count(
+        db,
+        &format!(
+            "SELECT jsonb_array_length(supatype.list_versions('{table}', '{record}'))::bigint"
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn anyone_who_can_read_a_record_reads_its_history() {
+    common::with_integration_pool(|pool| async move {
+        const ENTRY: &str = "eeeeeeee-0000-0000-0000-000000000002";
+        let mut db = seeded(&pool).await;
+        // Ledger entries anyone signed in may read, but only editors may change.
+        let editors_change = edited("Ledger", |m| {
+            m["annotations"]["platform"]["access"]["update"] =
+                serde_json::json!({ "type": "role", "roles": ["editor"] });
+        });
+        common::push(&pool, &editors_change).await.expect("push the ledger's update rule");
+        ok(&mut db, &format!("INSERT INTO public.ledger (id, note) VALUES ('{ENTRY}', 'a')")).await;
+        // Saved by USER_1; USER_2 made no version of either record but may read both.
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(&mut db, &save_with_three_fields("")).await;
+        ok(&mut db, "RESET ROLE").await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
+        assert_eq!(listed(&mut db, "interface", IFACE).await, 2, "an aggregate model");
+        assert_eq!(listed(&mut db, "ledger", ENTRY).await, 1, "a model versioned per write");
+        let held = scalar(
+            &mut db,
+            &format!(
+                "SELECT jsonb_array_length(supatype.get_version('interface', '{IFACE}', '2') -> 'children' -> 'fields')::text"
+            ),
+        )
+        .await;
+        assert_eq!(held.as_deref(), Some("3"));
+        // Restoring is a save: it still needs the record's update rule.
+        let e = refused(
+            &mut db,
+            &format!("SELECT supatype.restore_to_version('ledger', '{ENTRY}', '1', NULL)"),
+        )
+        .await;
+        assert_eq!(e.code(), "42501", "{e:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_record_the_caller_cannot_read_has_no_history_for_them() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded_docs(&pool, |_| {}).await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.doc SET title = 'Plans' WHERE id = '{DOC}'"),
+        )
+        .await;
+        assert_eq!(listed(&mut db, "doc", DOC).await, 2);
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
+        assert_eq!(listed(&mut db, "doc", DOC).await, 0);
+        let e = refused(
+            &mut db,
+            &format!("SELECT supatype.get_version('doc', '{DOC}', '1')"),
+        )
+        .await;
+        assert_eq!(e.code(), "02000", "{e:?}");
     })
     .await;
 }

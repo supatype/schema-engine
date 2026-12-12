@@ -532,10 +532,17 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
 /// never by a direct `POST /posts_versions`, so `anon` and `authenticated` are granted `SELECT` and
 /// nothing else: a privilege that is not held cannot be reasoned around.
 ///
-/// The policy references no other table, deliberately. The obvious phrasing, "whoever can see the
-/// record", would join the model's table, whose own draft-aware policy would want to join back here,
-/// and Postgres answers a cycle like that with `infinite recursion detected in policy for relation`.
-/// Everything this needs is on the version row itself.
+/// On a model keeping drafts the policy references no other table, deliberately. The obvious
+/// phrasing, "whoever can see the record", would join the model's table, whose own draft-aware
+/// policy would want to join back here, and Postgres answers a cycle like that with `infinite
+/// recursion detected in policy for relation`. Everything this needs is on the version row itself.
+///
+/// **A model keeping no drafts, keyed on one field, shows its history to whoever may read the
+/// record** (`record_readers`): its own policy never reads this table, so there is no cycle, and
+/// `record_visible` asks the record's read rule as the caller. Restoring is still a save, under the
+/// record's update rule. A version of an aggregate model holds child rows too; the push admits an
+/// include only when its rows are readable by exactly the record's readers
+/// (`aggregate_versions::included`).
 ///
 /// **Not `FORCE ROW LEVEL SECURITY`**, unlike the model tables. The publish functions write this
 /// table as its owner, and the API roles are never its owner, so forcing would break the owner path
@@ -545,6 +552,7 @@ fn versions_table_access_sql(
     model_table: &str,
     versions_table: &str,
     key: &[KeyColumn],
+    record_readers: bool,
 ) -> String {
     let policy = crate::managed::policy_name(versions_table, "select");
     // Which preview link covers a version row: by the one id, or by the object of key columns.
@@ -556,6 +564,14 @@ fn versions_table_access_sql(
     } else {
         composite_versions::preview_allows_row(model_table, key, "")
     };
+    let readers = if record_readers {
+        format!(
+            "\n    OR {HELPER_SCHEMA}.record_visible({}, \"record_id\"::text)",
+            quote_literal(model_table)
+        )
+    } else {
+        String::new()
+    };
     format!(
         "{rls_on}\n\
          DROP POLICY IF EXISTS {policy_q} ON {schema_q}.{versions_q};\n\
@@ -564,7 +580,7 @@ fn versions_table_access_sql(
          (\"created_by\" IS NOT NULL AND \"created_by\" = {helper}.caller_id())\n    \
          -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.\n    \
          OR (SELECT {helper}.sees_all_drafts())\n    \
-         OR {preview}\n  \
+         OR {preview}{readers}\n  \
          );\n\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM anon;\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM authenticated;\n\
@@ -767,7 +783,8 @@ fn render_model_layer(
     let drafts = versions_of(model).is_some_and(|v| v.drafts);
 
     // Reading history is the same question for every kind of versioned model.
-    let mut out = versions_table_access_sql(schema, table, &versions_table, &key);
+    let record_readers = !drafts && key.is_empty();
+    let mut out = versions_table_access_sql(schema, table, &versions_table, &key, record_readers);
     if drafts {
         out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
     } else if aggregate_versions::is_aggregate(model) {

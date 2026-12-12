@@ -682,7 +682,7 @@
         "name": "ledger_versions_select",
         "command": "r",
         "permissive": true,
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('ledger'::text, (record_id)::text))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('ledger'::text, (record_id)::text) OR _supatype.record_visible('ledger'::text, (record_id)::text))",
         "checkExpr": null,
         "managed": false
       },
@@ -4459,7 +4459,7 @@
         "roles": [
           "public"
         ],
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('ledger'::text, (record_id)::text))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('ledger'::text, (record_id)::text) OR _supatype.record_visible('ledger'::text, (record_id)::text))",
         "checkExpr": null,
         "comment": null
       },

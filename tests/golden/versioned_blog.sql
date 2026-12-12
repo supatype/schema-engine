@@ -2434,6 +2434,7 @@ CREATE POLICY "ledger_versions_select" ON "public"."ledger_versions"
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
     OR _supatype.preview_allows('ledger', "record_id"::text)
+    OR _supatype.record_visible('ledger', "record_id"::text)
   );
 
 REVOKE ALL PRIVILEGES ON "public"."ledger_versions" FROM anon;
