@@ -96,7 +96,7 @@ impl TriggerFunction {
     }
 }
 
-/// One `BEFORE ... FOR EACH ROW` trigger on a model table.
+/// One `FOR EACH ROW` trigger on a model table, `BEFORE` the write unless [`Self::after`].
 #[derive(Debug, Clone, Default)]
 pub struct ModelTrigger {
     pub table: String,
@@ -111,15 +111,26 @@ pub struct ModelTrigger {
     pub when: Option<String>,
     /// Created `ENABLE ALWAYS`, so it fires under `session_replication_role = replica` too.
     pub always: bool,
+    /// Fired `AFTER` the write, on the row as stored, rather than `BEFORE` it.
+    pub after: bool,
 }
 
 impl ModelTrigger {
+    /// `BEFORE` or `AFTER`, as `pg_trigger` reports the timing.
+    pub fn timing(&self) -> &'static str {
+        if self.after {
+            "AFTER"
+        } else {
+            "BEFORE"
+        }
+    }
+
     /// `_platform.name`, as the catalog reports the function a trigger runs.
     pub fn qualified_function(&self) -> String {
         qualified_function(&self.function)
     }
 
-    /// The events as written after `BEFORE`: `UPDATE OF "a", "b"` when columns are named.
+    /// The events as written after the timing: `UPDATE OF "a", "b"` when columns are named.
     fn events_sql(&self) -> String {
         if self.columns.is_empty() {
             return self.events.join(" OR ");
@@ -149,8 +160,9 @@ impl ModelTrigger {
             String::new()
         };
         format!(
-            "CREATE OR REPLACE TRIGGER {}\nBEFORE {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n{always}",
+            "CREATE OR REPLACE TRIGGER {}\n{} {} ON {}\nFOR EACH ROW{when} EXECUTE FUNCTION {}();\n{always}",
             quote_ident(&self.name),
+            self.timing(),
             self.events_sql(),
             quote_qualified(schema, &self.table),
             self.qualified_function()
@@ -383,6 +395,7 @@ fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, 
         function: names.key_guard_function(table),
         when: Some(guard.trigger_condition()),
         always: false,
+        after: false,
     };
     Some((function, trigger))
 }

@@ -1253,7 +1253,7 @@ impl<'a> Builder<'a> {
         }
         for trigger in triggers::model_triggers(self.ast, model, &self.names) {
             let mut structure = BTreeMap::new();
-            structure.insert("timing", "BEFORE".to_string());
+            structure.insert("timing", trigger.timing().to_string());
             structure.insert("events", trigger.events.join(","));
             structure.insert("columns", trigger.columns.join(","));
             structure.insert("for_each_row", flag(true));

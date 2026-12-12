@@ -10,6 +10,8 @@
 
 mod common;
 
+use common::session::{as_caller, count, ok, refused, scalar};
+
 use sqlx::postgres::PgDatabaseError;
 use sqlx::PgConnection;
 use supatype_engine::parser::{self, ast::SchemaAst};
@@ -31,59 +33,6 @@ fn fixture() -> serde_json::Value {
 
 fn ast_of(doc: &serde_json::Value) -> SchemaAst {
     parser::parse(&doc.to_string()).expect("the fixture parses")
-}
-
-/// Run `sql` as one batch on `db`, rolling back whatever it left open when it fails, so the
-/// connection is usable for the next statement.
-async fn run(db: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
-    let outcome = sqlx::raw_sql(sql).execute(&mut *db).await.map(|_| ());
-    if outcome.is_err() {
-        sqlx::raw_sql("ROLLBACK").execute(&mut *db).await.ok();
-    }
-    outcome
-}
-
-async fn ok(db: &mut PgConnection, sql: &str) {
-    if let Err(e) = run(db, sql).await {
-        panic!("{sql}\nfailed: {e}");
-    }
-}
-
-/// The Postgres error `sql` fails with. Panics when it succeeds.
-async fn refused(db: &mut PgConnection, sql: &str) -> Box<PgDatabaseError> {
-    match run(db, sql).await {
-        Ok(()) => panic!("{sql}\nsucceeded, and should have been refused"),
-        Err(sqlx::Error::Database(e)) => e
-            .try_downcast::<PgDatabaseError>()
-            .expect("a Postgres error"),
-        Err(other) => panic!("{sql}\nfailed with a non-database error: {other}"),
-    }
-}
-
-/// Become `role`, signed in as `subject` when one is given, as PostgREST does per request.
-fn as_caller(role: &str, subject: Option<&str>) -> String {
-    let claims = match subject {
-        Some(sub) => serde_json::json!({ "sub": sub, "role": role }),
-        None => serde_json::json!({ "role": role }),
-    };
-    format!(
-        "RESET ROLE; SELECT set_config('request.jwt.claims', '{}', false); SET ROLE {role};",
-        claims
-    )
-}
-
-async fn scalar(db: &mut PgConnection, sql: &str) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>(sql)
-        .fetch_one(&mut *db)
-        .await
-        .unwrap_or_else(|e| panic!("{sql}\nfailed: {e}"))
-}
-
-async fn count(db: &mut PgConnection, sql: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(sql)
-        .fetch_one(&mut *db)
-        .await
-        .unwrap_or_else(|e| panic!("{sql}\nfailed: {e}"))
 }
 
 /// The labels of the interface's versions, oldest first.
@@ -857,4 +806,218 @@ fn the_admin_document_marks_every_field_the_database_fixes_after_create() {
     assert_eq!(immutable("Interface"), ["organization_id", "created_by"]);
     assert_eq!(immutable("InterfaceField"), ["organization_id"]);
     assert!(immutable("Ledger").is_empty());
+}
+
+// ─── Who may take, read and restore a version ─────────────────────────────────
+
+const DOC: &str = "dddddddd-0000-0000-0000-000000000001";
+const TENANT: &str = "cccccccc-0000-0000-0000-00000000000a";
+
+fn uuid_field(extra: serde_json::Value) -> serde_json::Value {
+    let mut field = serde_json::json!({ "kind": "uuid", "required": true,
+        "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false } } });
+    if let (Some(f), Some(e)) = (field.as_object_mut(), extra.as_object()) {
+        f.extend(e.clone());
+    }
+    field
+}
+
+fn text_field() -> serde_json::Value {
+    serde_json::json!({ "kind": "text", "required": false,
+        "annotations": { "db": { "pgType": "TEXT", "unique": false, "index": false } } })
+}
+
+fn rules(read: serde_json::Value, write: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "access": { "read": read, "create": write.clone(),
+        "update": write.clone(), "delete": write } })
+}
+
+fn model(
+    name: &str,
+    table: &str,
+    fields: serde_json::Value,
+    access: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({ "name": name, "fields": fields,
+        "options": { "timestamps": false, "softDelete": false },
+        "annotations": { "db": { "tableName": table, "indexes": [] }, "platform": access } })
+}
+
+/// Documents each readable only by their owner, with notes under them that share the rule, in
+/// tenants everyone may read. `note_read` is the notes' read rule.
+fn owned_docs(note_read: serde_json::Value) -> serde_json::Value {
+    let owner = serde_json::json!({ "type": "owner", "field": "owner_id" });
+    let key = || {
+        uuid_field(
+            serde_json::json!({ "primaryKey": true, "default": { "kind": "genRandomUuid" } }),
+        )
+    };
+    let tenant = || {
+        serde_json::json!({ "kind": "relation", "cardinality": "belongsTo",
+        "target": "Tenant", "required": true, "annotations": { "db": { "foreignKey": "tenant_id" } } })
+    };
+    let mut doc = model(
+        "Doc",
+        "doc",
+        serde_json::json!({
+            "id": key(), "title": text_field(), "owner_id": uuid_field(serde_json::json!({})),
+            "tenant": tenant(),
+            "notes": { "kind": "relation", "cardinality": "hasMany", "target": "Note", "annotations": { "db": {} } },
+        }),
+        rules(owner.clone(), owner.clone()),
+    );
+    doc["options"]["versions"] =
+        serde_json::json!({ "drafts": false, "keep": 5, "include": ["notes"] });
+    let note = model(
+        "Note",
+        "note",
+        serde_json::json!({
+            "id": key(), "body": text_field(), "owner_id": uuid_field(serde_json::json!({})),
+            "tenant": tenant(),
+            "doc": { "kind": "relation", "cardinality": "belongsTo", "target": "Doc", "required": true,
+                     "onDelete": "cascade", "annotations": { "db": { "foreignKey": "doc_id" } } },
+        }),
+        rules(note_read, owner),
+    );
+    let everyone = serde_json::json!({ "type": "authenticated" });
+    let tenants = model(
+        "Tenant",
+        "tenant",
+        serde_json::json!({ "id": key(), "name": text_field() }),
+        rules(everyone.clone(), everyone),
+    );
+    let mut schema = fixture();
+    schema["models"] = serde_json::json!([tenants, doc, note]);
+    schema
+}
+
+/// Push [`owned_docs`] with the notes sharing the documents' rule, edited by `edit`, and seed a
+/// tenant and USER_1's document in it, as the owner.
+async fn seeded_docs(
+    pool: &sqlx::PgPool,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
+    let mut schema = owned_docs(serde_json::json!({ "type": "owner", "field": "owner_id" }));
+    edit(&mut schema);
+    common::push(pool, &ast_of(&schema))
+        .await
+        .expect("the documents schema pushes");
+    let mut db = pool.acquire().await.expect("one connection");
+    ok(
+        &mut db,
+        &format!(
+            "INSERT INTO public.tenant (id, name) VALUES ('{TENANT}', 't');
+             INSERT INTO public.doc (id, title, owner_id, tenant_id)
+               VALUES ('{DOC}', 'Salaries', '{USER_1}', '{TENANT}');
+             GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;"
+        ),
+    )
+    .await;
+    db
+}
+
+#[tokio::test]
+async fn a_child_cannot_take_a_value_from_a_parent_the_caller_cannot_read() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded_docs(&pool, |schema| {
+            schema["models"][2]["fields"]["tenant"]["annotations"]["db"]["inheritFrom"] = "doc".into();
+        })
+        .await;
+        ok(&mut db, &as_caller("authenticated", Some(USER_2))).await;
+        let e = refused(
+            &mut db,
+            &format!("INSERT INTO public.note (doc_id, owner_id, body) VALUES ('{DOC}', '{USER_2}', 'probe')"),
+        )
+        .await;
+        assert_eq!(e.code(), "42501", "{e:?}");
+        assert_eq!(
+            e.detail(),
+            Some(r#"{"code":"parent_not_visible","table":"note","column":"doc_id"}"#),
+            "{e:?}"
+        );
+        // Its owner's own note takes the tenant as before.
+        ok(&mut db, &as_caller("authenticated", Some(USER_1))).await;
+        ok(
+            &mut db,
+            &format!("INSERT INTO public.note (doc_id, owner_id, body) VALUES ('{DOC}', '{USER_1}', 'mine')"),
+        )
+        .await;
+        let tenant = scalar(&mut db, "SELECT tenant_id::text FROM public.note").await;
+        assert_eq!(tenant.as_deref(), Some(TENANT));
+    })
+    .await;
+}
+
+// ─── Stamps and immutability hold against every writer ────────────────────────
+
+#[tokio::test]
+async fn a_caller_with_no_user_cannot_name_who_wrote_a_row() {
+    common::with_integration_pool(|pool| async move {
+        let mut db = seeded(&pool).await;
+        // Interfaces anyone may read and edit, signed in or not, and their parts anyone may read.
+        let public = serde_json::json!({ "type": "public" });
+        let mut open = fixture();
+        for m in open["models"].as_array_mut().expect("models") {
+            if ["Interface", "InterfaceField", "Component"].contains(&m["name"].as_str().unwrap_or("")) {
+                m["annotations"]["platform"]["access"]["read"] = public.clone();
+            }
+            if m["name"] == "Interface" {
+                m["annotations"]["platform"]["access"]["update"] = public.clone();
+            }
+        }
+        common::push(&pool, &ast_of(&open)).await.expect("push the open interfaces");
+        ok(&mut db, &as_caller("anon", None)).await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.interface SET name = 'anonymous', updated_by = '{USER_2}' WHERE id = '{IFACE}'"),
+        )
+        .await;
+        ok(&mut db, "RESET ROLE").await;
+        let who = format!("SELECT name || ':' || COALESCE(updated_by::text, 'nobody') FROM public.interface WHERE id = '{IFACE}'");
+        assert_eq!(scalar(&mut db, &who).await.as_deref(), Some("anonymous:nobody"));
+        // A job (service_role) still names who it acts for.
+        ok(&mut db, &as_caller("service_role", None)).await;
+        ok(
+            &mut db,
+            &format!("UPDATE public.interface SET name = 'job', updated_by = '{USER_2}' WHERE id = '{IFACE}'"),
+        )
+        .await;
+        ok(&mut db, "RESET ROLE").await;
+        assert_eq!(scalar(&mut db, &who).await.as_deref(), Some(format!("job:{USER_2}").as_str()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn no_later_trigger_can_change_an_immutable_column() {
+    common::with_integration_pool(|pool| async move {
+        let zone = serde_json::json!({ "kind": "slug", "required": true, "from": "name",
+            "annotations": { "db": { "pgType": "TEXT", "unique": false, "immutable": true } } });
+        let everyone = serde_json::json!({ "type": "authenticated" });
+        let key = uuid_field(
+            serde_json::json!({ "primaryKey": true, "default": { "kind": "genRandomUuid" } }),
+        );
+        let mut schema = fixture();
+        schema["models"] = serde_json::json!([model(
+            "Area",
+            "area",
+            serde_json::json!({ "id": key, "name": text_field(), "zone": zone }),
+            rules(everyone.clone(), everyone),
+        )]);
+        common::push(&pool, &ast_of(&schema))
+            .await
+            .expect("the area schema pushes");
+        let mut db = pool.acquire().await.expect("one connection");
+        ok(&mut db, "INSERT INTO public.area (name) VALUES ('Alpha')").await;
+        // Renaming the source would move a slug still derived from it; the slug is fixed.
+        let e = refused(&mut db, "UPDATE public.area SET name = 'Beta' WHERE TRUE").await;
+        assert_immutable_refusal(&e, "area", "zone");
+        assert_eq!(
+            scalar(&mut db, "SELECT zone FROM public.area")
+                .await
+                .as_deref(),
+            Some("alpha")
+        );
+    })
+    .await;
 }

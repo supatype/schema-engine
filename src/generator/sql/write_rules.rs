@@ -1,15 +1,16 @@
 //! Write rules: columns fixed once a row exists, columns that record who wrote the row, and link
 //! columns a child takes from its parent (write rules plan, sections 8.2 to 8.4).
 //!
-//! Each is a `BEFORE` row trigger on the model's table, so it holds for every writer: the API roles,
-//! the service role, the table's owner, a nested write and a migration script alike. They are named
-//! so they fire in the order the contract needs (Postgres fires a table's `BEFORE` triggers by name):
-//! the stamp first, then the inherited link, then the immutable check, so a stamp or an inherited
-//! value is never mistaken for a change the client made.
+//! Each is a row trigger on the model's table, so it holds for every writer: the API roles, the
+//! service role, the table's owner, a nested write and a migration script alike. The stamp and the
+//! inherited link are `BEFORE` triggers, named so the stamp fires first (Postgres fires a table's
+//! triggers of one timing by name). The immutable check fires `AFTER` the write, on the row as
+//! stored, so neither they nor any other `BEFORE` trigger can change a fixed column behind it.
+//! Every function runs as the caller.
 //!
 //! The refusals are SQLSTATE `42501` with a JSON `DETAIL` whose `code` (`immutable_column`,
-//! `inherit_mismatch`) is what a server maps to its answer, and `SCHEMA`, `TABLE` and `COLUMN` set,
-//! so a driver reads them from the error without parsing the message.
+//! `inherit_mismatch`, `parent_not_visible`) is what a server maps to its answer, and `SCHEMA`,
+//! `TABLE` and `COLUMN` set, so a driver reads them from the error without parsing the message.
 
 use super::triggers::{ModelTrigger, TriggerFunction};
 use crate::managed::ObjectNames;
@@ -142,27 +143,28 @@ pub fn stamp_columns(model: &ModelAst) -> Vec<(String, FieldStamp)> {
 }
 
 /// The body writing the signed-in user's id into each stamped column: a `createdBy` on insert, an
-/// `updatedBy` on insert and update. With no signed-in user the sent value is kept (D2).
+/// `updatedBy` on insert and update.
+///
+/// With no signed-in user, a job writing as `service_role` (or the table's owner) names who it
+/// acts for and the sent value is kept (D2). An API caller with no user, `anon` or an
+/// `authenticated` request with no subject, cannot vouch for anyone, so the columns are cleared.
 fn stamp_body(stamps: &[(String, FieldStamp)]) -> String {
-    let assign = |stamp: FieldStamp| -> String {
+    let assign = |stamp: FieldStamp, indent: &str| -> String {
         stamps
             .iter()
             .filter(|(_, s)| *s == stamp)
-            .map(|(c, _)| format!("    NEW.{} := uid;\n", quote_ident(c)))
+            .map(|(c, _)| format!("{indent}NEW.{} := uid;\n", quote_ident(c)))
             .collect()
     };
-    let created = assign(FieldStamp::CreatedBy);
+    let created = assign(FieldStamp::CreatedBy, "    ");
     let created = if created.is_empty() {
-        String::new()
+        created
     } else {
-        format!(
-            "    IF TG_OP = 'INSERT' THEN\n  {}    END IF;\n",
-            created.trim_start()
-        )
+        format!("  IF TG_OP = 'INSERT' THEN\n{created}  END IF;\n")
     };
     format!(
-        "\nDECLARE\n  uid uuid := {CALLER};\nBEGIN\n  IF uid IS NOT NULL THEN\n{created}{}  END IF;\n  RETURN NEW;\nEND;\n",
-        assign(FieldStamp::UpdatedBy)
+        "\nDECLARE\n  uid uuid := {CALLER};\nBEGIN\n  IF uid IS NULL AND current_user NOT IN ('anon', 'authenticated') THEN\n    RETURN NEW;\n  END IF;\n{created}{}  RETURN NEW;\nEND;\n",
+        assign(FieldStamp::UpdatedBy, "  ")
     )
 }
 
@@ -241,36 +243,19 @@ impl Inherit {
             .join(" AND ")
     }
 
-    /// On insert: this field's columns from the parent row, always overwriting what was sent, or
-    /// NULL when the source link names no row.
-    fn copy_sql(&self, schema: &str) -> String {
-        let list = |prefix: &str, cols: &[String]| {
-            cols.iter()
-                .map(|c| format!("{prefix}{}", quote_ident(c)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        format!(
-            "    SELECT {} INTO {} FROM {} p WHERE {};\n",
-            list("p.", &self.parent_columns),
-            list("NEW.", &self.columns),
-            quote_qualified(schema, &self.parent_table),
-            self.parent_match()
-        )
-    }
-
-    /// On update: when the source link moved to another parent, that parent must hold the same
-    /// value for this field, or the child would change tenant while its own column stays put.
-    fn check_sql(&self, schema: &str, table: &str) -> String {
-        let moved = any_changed(&self.source_columns);
-        let unset = self
-            .source_columns
+    /// `NEW."interface_id" IS NULL AND ...`: the source link names no row.
+    fn unset(&self) -> String {
+        self.source_columns
             .iter()
             .map(|c| format!("NEW.{} IS NULL", quote_ident(c)))
             .collect::<Vec<_>>()
-            .join(" AND ");
-        let same = self
-            .parent_columns
+            .join(" AND ")
+    }
+
+    /// `p."organization_id" IS NOT DISTINCT FROM NEW."organization_id" AND ...`: the parent holds
+    /// the child's value.
+    fn same(&self) -> String {
+        self.parent_columns
             .iter()
             .zip(&self.columns)
             .map(|(p, c)| {
@@ -281,8 +266,28 @@ impl Inherit {
                 )
             })
             .collect::<Vec<_>>()
-            .join(" AND ");
-        let refusal = Refusal {
+            .join(" AND ")
+    }
+
+    /// The refusal of a source link naming a row the caller cannot read, or none at all: the
+    /// function runs as the caller, so it cannot tell the two apart, and says so.
+    fn hidden<'a>(&'a self, schema: &'a str, table: &'a str) -> Refusal<'a> {
+        let source = &self.source_columns[0];
+        Refusal {
+            code: "parent_not_visible",
+            message: format!(
+                "column \"{source}\" of {} names a row that does not exist or cannot be read",
+                table_label(schema, table)
+            ),
+            schema,
+            table,
+            column: source,
+        }
+    }
+
+    /// The refusal of a parent whose value is not the child's.
+    fn mismatch<'a>(&'a self, schema: &'a str, table: &'a str) -> Refusal<'a> {
+        Refusal {
             code: "inherit_mismatch",
             message: format!(
                 "column \"{}\" of {} must match the row \"{}\" points at",
@@ -293,19 +298,50 @@ impl Inherit {
             schema,
             table,
             column: &self.columns[0],
+        }
+    }
+
+    /// On insert: this field's columns from the parent row, always overwriting what was sent, or
+    /// NULL when the source link names no row. The parent is read as the caller, so a link to a
+    /// row the caller cannot read is refused rather than copied from.
+    fn copy_sql(&self, schema: &str, table: &str) -> String {
+        let list = |prefix: &str, cols: &[String]| {
+            cols.iter()
+                .map(|c| format!("{prefix}{}", quote_ident(c)))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         format!(
-            "    IF ({moved}) AND NOT ({unset}) AND NOT EXISTS (\n      SELECT 1 FROM {} p WHERE {} AND {same}\n    ) THEN\n{}    END IF;\n",
+            "    SELECT {} INTO {} FROM {} p WHERE {};\n    IF NOT FOUND AND NOT ({}) THEN\n{}    END IF;\n",
+            list("p.", &self.parent_columns),
+            list("NEW.", &self.columns),
             quote_qualified(schema, &self.parent_table),
             self.parent_match(),
-            refusal.raise_sql("      ")
+            self.unset(),
+            self.hidden(schema, table).raise_sql("      ")
+        )
+    }
+
+    /// On update: when the source link moved to another parent, the caller must be able to read
+    /// that parent, and it must hold the same value for this field, or the child would change
+    /// tenant while its own column stays put.
+    fn check_sql(&self, schema: &str, table: &str) -> String {
+        let parent = quote_qualified(schema, &self.parent_table);
+        let matched = self.parent_match();
+        format!(
+            "    IF ({}) AND NOT ({}) THEN\n      PERFORM 1 FROM {parent} p WHERE {matched};\n      IF NOT FOUND THEN\n{}      END IF;\n      IF NOT EXISTS (SELECT 1 FROM {parent} p WHERE {matched} AND {}) THEN\n{}      END IF;\n    END IF;\n",
+            any_changed(&self.source_columns),
+            self.unset(),
+            self.hidden(schema, table).raise_sql("        "),
+            self.same(),
+            self.mismatch(schema, table).raise_sql("        ")
         )
     }
 }
 
 /// The body copying every inherited link on insert and checking it on update.
 fn inherit_body(schema: &str, table: &str, links: &[Inherit]) -> String {
-    let copies: String = links.iter().map(|l| l.copy_sql(schema)).collect();
+    let copies: String = links.iter().map(|l| l.copy_sql(schema, table)).collect();
     let checks: String = links.iter().map(|l| l.check_sql(schema, table)).collect();
     format!(
         "\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n{copies}  ELSE\n{checks}  END IF;\n  RETURN NEW;\nEND;\n"
@@ -314,7 +350,7 @@ fn inherit_body(schema: &str, table: &str, links: &[Inherit]) -> String {
 
 // ─── The functions and triggers ───────────────────────────────────────────────
 
-fn function(name: String, body: String, security_definer: bool) -> TriggerFunction {
+fn function(name: String, body: String) -> TriggerFunction {
     TriggerFunction {
         name,
         args: "",
@@ -322,15 +358,13 @@ fn function(name: String, body: String, security_definer: bool) -> TriggerFuncti
         volatility: 'v',
         body,
         search_path: Some("''"),
-        security_definer,
+        security_definer: false,
     }
 }
 
-/// The `_platform` functions `model`'s write rules run.
-///
-/// The stamp and the immutable check read nothing but the row and the caller's claims. The
-/// inheriting function reads the parent, so it runs as its owner with an empty path: the copy must
-/// not depend on whether the caller can read the parent row.
+/// The `_platform` functions `model`'s write rules run, every one as the caller: the stamp and the
+/// immutable check read nothing but the row and the caller's claims, and the inheriting function
+/// reads the parent as the caller, so it copies only from a row the caller may read.
 pub fn functions(
     ast: &SchemaAst,
     model: &ModelAst,
@@ -338,38 +372,32 @@ pub fn functions(
     schema: &str,
 ) -> Vec<TriggerFunction> {
     let table = model.table_name();
-    let mut out = Vec::new();
     let stamps = stamp_columns(model);
-    if !stamps.is_empty() {
-        out.push(function(
-            names.stamp_function(table),
-            stamp_body(&stamps),
-            false,
-        ));
-    }
     let links = inherits(ast, model);
-    if !links.is_empty() {
-        out.push(function(
-            names.inherit_function(table),
-            inherit_body(schema, table, &links),
-            true,
-        ));
-    }
     let fixed = immutable_columns(model);
-    if !fixed.is_empty() {
-        out.push(function(
-            names.immutable_function(table),
-            immutable_body(schema, table, &fixed),
-            false,
-        ));
-    }
-    out
+    [
+        (!stamps.is_empty()).then(|| (names.stamp_function(table), stamp_body(&stamps))),
+        (!links.is_empty()).then(|| {
+            let body = inherit_body(schema, table, &links);
+            (names.inherit_function(table), body)
+        }),
+        (!fixed.is_empty()).then(|| {
+            let body = immutable_body(schema, table, &fixed);
+            (names.immutable_function(table), body)
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(name, body)| function(name, body))
+    .collect()
 }
 
-/// The triggers running [`functions`], each `BEFORE ... FOR EACH ROW` on `model`'s table.
+/// The triggers running [`functions`], each `FOR EACH ROW` on `model`'s table.
 ///
-/// The immutable one is `ENABLE ALWAYS`, so `session_replication_role = replica` does not skip it:
-/// only `ALTER TABLE ... DISABLE TRIGGER` removes it.
+/// The immutable one runs `AFTER` the write, so it checks the row as stored, whatever `BEFORE`
+/// trigger changed it last (a slug following its source, say), and is `ENABLE ALWAYS`, so
+/// `session_replication_role = replica` does not skip it: only `ALTER TABLE ... DISABLE TRIGGER`
+/// removes it.
 pub fn triggers(ast: &SchemaAst, model: &ModelAst, names: &ObjectNames) -> Vec<ModelTrigger> {
     let table = model.table_name();
     let fixed = immutable_columns(model);
@@ -389,6 +417,7 @@ pub fn triggers(ast: &SchemaAst, model: &ModelAst, names: &ObjectNames) -> Vec<M
             function: names.immutable_function(table),
             when: Some(any_changed(&fixed)),
             always: true,
+            after: true,
             ..Default::default()
         }),
     ]
@@ -592,11 +621,14 @@ mod tests {
         assert_eq!(interface[0].events, ["INSERT", "UPDATE"]);
         let immutable = interface.last().expect("an immutable trigger");
         assert!(immutable.always);
-        assert!(immutable
-            .create_sql("public")
-            .contains("ENABLE ALWAYS TRIGGER"));
+        let sql = immutable.create_sql("public");
+        assert!(sql.contains("ENABLE ALWAYS TRIGGER"), "{sql}");
+        assert!(sql.contains("\nAFTER UPDATE ON"), "{sql}");
         let body = stamp_body(&[("created_by".to_string(), FieldStamp::CreatedBy)]);
         assert!(body.contains("IF TG_OP = 'INSERT' THEN"), "{body}");
-        assert!(body.contains("IF uid IS NOT NULL THEN"), "{body}");
+        assert!(
+            body.contains("IF uid IS NULL AND current_user NOT IN ('anon', 'authenticated') THEN"),
+            "{body}"
+        );
     }
 }
