@@ -297,7 +297,7 @@ async fn the_studio_creates_helper_goes_with_the_field_rules_and_the_model() {
         push(&pool, &read).await.unwrap();
         let empty = parser::parse(r#"{ "astVersion": 2, "models": [] }"#).unwrap();
         let force = push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         common::push_with(&pool, &empty, force).await.unwrap();

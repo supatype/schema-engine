@@ -251,7 +251,7 @@ async fn recreate_remakes_the_api_view_over_the_column() {
         };
         applies_and_converges(&pool, &json_score("json")).await;
         let forced = push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         let outcome = common::push_with(&pool, &json_score("integer"), forced)

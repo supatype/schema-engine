@@ -123,7 +123,7 @@ async fn the_key_moves_onto_a_column_the_same_push_adds() {
             .expect("a two-field key pushes");
         let moved = schema(json!({ "id": uuid_key(), "region": text(), "code": text() }));
         let forced = supatype_engine::push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         common::push_with(&pool, &moved, forced)
@@ -148,7 +148,7 @@ async fn the_key_moves_back_onto_a_column_the_same_push_adds() {
             &pool,
             &two_keys(),
             supatype_engine::push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )

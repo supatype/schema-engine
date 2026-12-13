@@ -18,7 +18,7 @@ use supatype_engine::{differ, generator::sql::migration, introspector, parser, p
 /// forced push leaves alone.
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

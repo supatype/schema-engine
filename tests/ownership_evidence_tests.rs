@@ -82,7 +82,7 @@ async fn push(pool: &PgPool, ast: &SchemaAst, force: bool) -> anyhow::Result<()>
         pool,
         ast,
         push::ApplyOptions {
-            force,
+            consent: supatype_engine::differ::consent::Consent::from_force(force),
             ..Default::default()
         },
     )

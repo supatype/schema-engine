@@ -91,6 +91,7 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
 
     let ast_json = require_ast(&req.ast)?;
     let ast = parse_ast(&ast_json)?;
+    let expect_latest = req.expected_latest().map_err(bad_request)?;
     let url = resolve_db_request_url(&req)?;
     let pool = connect_db(&url).await?;
 
@@ -113,8 +114,14 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
         B64.decode(b64).ok()
     });
+    let keys = req
+        .consent
+        .as_ref()
+        .map(|keys| keys.iter().cloned().collect());
+    let consent =
+        crate::differ::consent::Consent::from_flags(req.force, keys).map_err(refusal_error)?;
     let options = push::ApplyOptions {
-        force: req.force,
+        consent,
         strict: req.strict,
         name: req.name.clone(),
         schema_sources,
@@ -122,6 +129,7 @@ pub async fn push(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Valu
         overwrite_drift: req.overwrite_drift,
         run_hooks: req.run_hooks,
         audit: req.audit.clone(),
+        expect_latest,
     };
     let outcome = push::apply(&pool, plan, options)
         .await
@@ -269,11 +277,16 @@ pub async fn migrations(Json(req): Json<DbRequest>) -> EngineResponse<serde_json
 pub async fn rollback(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Value> {
     let url = resolve_db_request_url(&req)?;
     let pool = connect_db(&url).await?;
+    let expect = req.expected_latest().map_err(bad_request)?;
     // Bootstraps first, and is refused with `engine_busy` while another writer holds the engine's
     // lock.
-    let result = crate::state::migration_history::apply_rollback(&pool, &req.schema)
-        .await
-        .map_err(refusal_error)?;
+    let result = crate::state::migration_history::apply_rollback_expecting(
+        &pool,
+        &req.schema,
+        expect.as_ref(),
+    )
+    .await
+    .map_err(refusal_error)?;
     Ok(Json(serde_json::to_value(&result).unwrap()))
 }
 
@@ -327,13 +340,7 @@ pub async fn doctor(Json(req): Json<DbRequest>) -> EngineResponse<serde_json::Va
         req.accept_access_drift,
         req.overwrite_drift,
     ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: refusal.to_string(),
-                ..Default::default()
-            }),
-        ));
+        return Err(bad_request(refusal));
     }
     let ast_json = require_ast(&req.ast)?;
     let ast = parse_ast(&ast_json)?;
@@ -398,6 +405,17 @@ fn refusal_response(refusal: crate::refusal::Refusal) -> ErrorResponse {
     }
 }
 
+/// A request that contradicts itself.
+fn bad_request(e: impl std::fmt::Display) -> (StatusCode, Json<ErrorResponse>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorResponse {
+            error: e.to_string(),
+            ..Default::default()
+        }),
+    )
+}
+
 fn engine_error(e: impl std::fmt::Display) -> (StatusCode, Json<ErrorResponse>) {
     let msg = e.to_string();
     error!(%msg, "engine error");
@@ -415,13 +433,7 @@ fn require_ast(
 ) -> Result<String, (StatusCode, Json<ErrorResponse>)> {
     match ast {
         Some(v) => Ok(serde_json::to_string(v).unwrap_or_default()),
-        None => Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Missing 'ast' field in request body".to_string(),
-                ..Default::default()
-            }),
-        )),
+        None => Err(bad_request("Missing 'ast' field in request body")),
     }
 }
 
@@ -565,6 +577,40 @@ mod tests {
         };
         assert!(parse(serde_json::json!({ "run_hooks": true })).run_hooks);
         assert!(!parse(serde_json::json!({})).run_hooks);
+    }
+
+    /// The push and rollback bodies carry the expectation and the consent keys; a body that gives
+    /// both expectations contradicts itself, and one without them checks nothing.
+    #[test]
+    fn a_body_carries_the_expectation_and_the_consent_keys() {
+        use crate::state::migration_history::ExpectedLatest;
+        let parse = |body: serde_json::Value| {
+            serde_json::from_value::<DbRequest>(body).expect("the body parses")
+        };
+        let latest = parse(serde_json::json!({ "expect_latest": "push_1" }));
+        assert_eq!(
+            latest.expected_latest(),
+            Ok(Some(ExpectedLatest::Migration("push_1".into())))
+        );
+        let none = parse(serde_json::json!({ "expect_no_migrations": true }));
+        assert_eq!(
+            none.expected_latest(),
+            Ok(Some(ExpectedLatest::NoMigrations))
+        );
+        assert_eq!(parse(serde_json::json!({})).expected_latest(), Ok(None));
+        let both = parse(serde_json::json!({ "expect_latest": "a", "expect_no_migrations": true }));
+        assert!(both.expected_latest().is_err());
+
+        assert_eq!(parse(serde_json::json!({})).consent, None);
+        let consent = parse(serde_json::json!({ "consent": ["drop_column:posts.m"] }));
+        assert_eq!(
+            consent.consent,
+            Some(vec!["drop_column:posts.m".to_string()])
+        );
+        assert_eq!(
+            parse(serde_json::json!({ "consent": [] })).consent,
+            Some(vec![])
+        );
     }
 
     /// Another writer holding the engine's lock is a 409 a caller can retry on, told apart by its

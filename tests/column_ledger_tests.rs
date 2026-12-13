@@ -49,7 +49,7 @@ fn posts(extra: Value) -> SchemaAst {
 
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

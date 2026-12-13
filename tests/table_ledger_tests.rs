@@ -63,7 +63,7 @@ fn schema_with_posts_in(posts_table: &str, slug_unique: bool, with_notes: bool) 
 
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

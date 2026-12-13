@@ -29,6 +29,7 @@ use crate::baseline_versions::Baseline;
 use crate::desired::{
     desired_objects_for, security_relevant, statements, FieldEnforcement, ObjectKey,
 };
+use crate::differ::consent::{Consent, ConsentChanged};
 use crate::differ::rewrites::{self, TableRewrite};
 use crate::differ::{self, DiffOutput, FieldMaskingTier, Operation};
 use crate::flat_blocks::BlockMove;
@@ -231,6 +232,7 @@ impl Plan<'_> {
         json["blockConversions"] = self.block_moves.iter().map(BlockMove::to_json).collect();
         json["baselineVersions"] = self.baselines.iter().map(Baseline::to_json).collect();
         json["access"] = serde_json::to_value(&self.access)?;
+        json["consent"] = serde_json::to_value(self.diff.consent_items())?;
         Ok(json)
     }
 
@@ -246,11 +248,11 @@ impl Plan<'_> {
     /// The one migration this plan is: what `supatype migrate` prints, what `apply` runs and what
     /// the history records. On a table with rows an index is built, and a key or check validated,
     /// after the transaction commits.
-    pub fn migration(&self, force: bool) -> Result<Migration> {
+    pub fn migration(&self, consent: &Consent) -> Result<Migration> {
         let migration = Migration::render_online(
             &self.diff,
             &self.reconcile.actions,
-            force,
+            consent,
             &self.schema,
             &self.ast,
             &self.online,
@@ -260,13 +262,14 @@ impl Plan<'_> {
 
     /// [`Plan::migration`] with every statement in the transaction, as `migrate --record`
     /// rehearses it.
-    pub fn migration_in_transaction(&self, force: bool) -> Result<Migration> {
-        let migration = Migration::render(
+    pub fn migration_in_transaction(&self, consent: &Consent) -> Result<Migration> {
+        let migration = Migration::render_online(
             &self.diff,
             &self.reconcile.actions,
-            force,
+            consent,
             &self.schema,
             &self.ast,
+            &OnlineTables::default(),
         )?;
         Ok(self.with_data_sections(migration))
     }
@@ -292,7 +295,12 @@ impl Plan<'_> {
 /// What `apply` was asked to do beyond the plan.
 #[derive(Debug, Default)]
 pub struct ApplyOptions {
-    pub force: bool,
+    /// What the push may do that needs consent: `Refuse` (the default), `All` (`--force`) or
+    /// the items approved by key. Under `Keys` the plan is read again once the engine's lock is
+    /// held, and a push whose items are not exactly these is refused with
+    /// [`crate::differ::consent::ConsentChanged`], nothing applied. `Keys` of none approves
+    /// nothing and still refuses an item that appeared.
+    pub consent: Consent,
     /// Roll back when the post-apply catalog does not match the schema.
     pub strict: bool,
     pub name: Option<String>,
@@ -309,6 +317,10 @@ pub struct ApplyOptions {
     /// Who pushed, through what and from where: recorded on the migration row, applied or failed
     /// (`state::audit`), with the renames the push applies.
     pub audit: crate::state::audit::PushAudit,
+    /// The newest applied migration the caller saw when it planned. Checked once the engine's lock
+    /// is held and before anything is applied: a history that moved is refused with
+    /// [`migration_history::ExpectedLatestMismatch`]. `None` checks nothing.
+    pub expect_latest: Option<migration_history::ExpectedLatest>,
 }
 
 #[derive(Debug)]
@@ -471,20 +483,12 @@ pub(crate) async fn plan_on<'a>(
     // Supatype since, so `diff` showed one plan and push applied another.
     // Which tables are ours is the ledger's to say (Phase 4.11), so the table and column differs
     // drop, rename and attach rules only where it does: `read_state` puts that in the state.
-    let (state, decision) = read_and_decide(conn, ast, schema).await?;
-    let Decision {
+    let Sized {
+        state,
         mut diff,
         reconcile,
-        ..
-    } = decision;
-
-    // An unchanged schema produces an empty diff, so the renderer's own check would never run and
-    // the push would report success while a declared table sat in the API with none of its rules
-    // applied. Checked here, before the CLI asks anything about a push it is going to refuse.
-    migration::assert_no_unmanaged_model_tables(&diff)?;
-
-    let sizes = table_sizes(conn, schema, &diff, &reconcile).await?;
-    flag_rewrites(&mut diff, &sizes);
+        sizes,
+    } = sized_on(conn, ast, schema).await?;
     let online = online_tables(&state, &reconcile, &sizes, schema);
     let block_moves = crate::flat_blocks::plan(conn, ast, (&state, &mut diff), schema).await?;
     crate::versions_reshape::plan(conn, &mut diff, schema).await?;
@@ -502,6 +506,53 @@ pub(crate) async fn plan_on<'a>(
         reconcile,
         inputs: ReconcileInputs::of(&state),
     })
+}
+
+/// What a plan reads before it counts anything in the data: the state, the diff with its rewrites
+/// flagged, the reconcile, and each table's size.
+struct Sized {
+    state: State,
+    diff: DiffOutput,
+    reconcile: reconcile::Plan,
+    sizes: BTreeMap<String, crate::online::TableSize>,
+}
+
+/// The decision against the live catalog and the table sizes it needs to flag rewrites.
+async fn sized_on(conn: &mut PgConnection, ast: &SchemaAst, schema: &str) -> Result<Sized> {
+    let (state, decision) = read_and_decide(conn, ast, schema).await?;
+    let Decision {
+        mut diff,
+        reconcile,
+        ..
+    } = decision;
+
+    // An unchanged schema produces an empty diff, so the renderer's own check would never run and
+    // the push would report success while a declared table sat in the API with none of its rules
+    // applied. Checked here, before the CLI asks anything about a push it is going to refuse.
+    migration::assert_no_unmanaged_model_tables(&diff)?;
+
+    let sizes = table_sizes(conn, schema, &diff, &reconcile).await?;
+    flag_rewrites(&mut diff, &sizes);
+    Ok(Sized {
+        state,
+        diff,
+        reconcile,
+        sizes,
+    })
+}
+
+/// The diff of [`plan_on`] and nothing else: everything [`DiffOutput::consent_items`] reads (the
+/// operations, the flagged rewrites and the counted versions reshapes), without the scans of the
+/// flat block entries and the baseline versions, which only add warnings and which a check made
+/// under the engine's lock does not need to hold it for.
+pub async fn diff_for_consent_on(
+    conn: &mut PgConnection,
+    ast: &SchemaAst,
+    schema: &str,
+) -> Result<DiffOutput> {
+    let Sized { mut diff, .. } = sized_on(conn, ast, schema).await?;
+    crate::versions_reshape::plan(conn, &mut diff, schema).await?;
+    Ok(diff)
 }
 
 /// The operations of `diff` that rewrite a table under a lock, each with the table's estimated
@@ -1429,7 +1480,7 @@ pub async fn apply(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<
     }
 
     let outcome = if !plan.has_changes() {
-        up_to_date(pool, plan, &opts.audit).await?
+        up_to_date(pool, plan, &opts).await?
     } else {
         apply_migration(pool, plan, opts).await?
     };
@@ -1454,7 +1505,7 @@ struct PreApplyRefusal {
 
 /// The refusals a push makes before it writes anything, in the order it makes them: an object in
 /// the way, access changed outside Supatype (plan 3.5), and a change that drops data or rewrites a
-/// large table without `force`. A rename the plan no longer holds is refused too, and returned as
+/// large table without consent. A rename the plan no longer holds is refused too, and returned as
 /// an error rather than recorded: it is a stale plan, not a schema the database refused.
 fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<PreApplyRefusal>> {
     if let Err(error) = refuse_conflicts(plan) {
@@ -1474,9 +1525,14 @@ fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<P
     if let Some(refusal) = drift_refusal(plan, opts.overwrite_drift) {
         return Ok(Some(refusal));
     }
-    let Err(error) = migration::assert_consent(&plan.diff, opts.force) else {
+    let Err(error) = migration::assert_consent(&plan.diff, &opts.consent) else {
         return Ok(None);
     };
+    // Keys not covering the plan is a stale approval, not a refused schema: returned as the
+    // `consent_changed` refusal it is, without a record and before the lock is taken.
+    if error.is::<ConsentChanged>() {
+        return Err(error);
+    }
     let reason = if plan.diff.summary.is_destructive {
         RefusalReason::Destructive
     } else {
@@ -1537,7 +1593,7 @@ async fn record_refusal(
     opts: &ApplyOptions,
     refusal: &PreApplyRefusal,
 ) {
-    let migration = match plan.migration(true) {
+    let migration = match plan.migration(&Consent::All) {
         Ok(migration) => migration,
         Err(e) => return eprintln!("Warning: could not record the refused push: {e}"),
     };
@@ -1559,17 +1615,14 @@ async fn record_refusal(
 /// the storage rules are exactly the kind of change that produces no DDL: widening
 /// `draft_visibility` alters no table, so a steady-state push is the only push that will ever
 /// carry it, and skipping it would mean a security setting that reads as applied and is not.
-async fn up_to_date(
-    pool: &PgPool,
-    plan: Plan<'_>,
-    audit: &crate::state::audit::PushAudit,
-) -> Result<Outcome> {
-    let refresh = Refresh::of(&plan, audit)?;
+async fn up_to_date(pool: &PgPool, plan: Plan<'_>, opts: &ApplyOptions) -> Result<Outcome> {
+    let refresh = Refresh::of(&plan, &opts.audit)?;
 
     // These are writes too: under the engine's lock like any other, and only to the database the
     // plan found up to date. The keys and checks an earlier push left `NOT VALID` are validated
     // once they have committed.
-    let mut session = EngineSession::open(pool).await?;
+    let session = EngineSession::open(pool).await?;
+    let mut session = assert_expectations(session, &plan, &Expectations::of(opts)).await?;
     let mut after = AfterCommit::default();
     for key in &plan.online.unvalidated {
         after.validate(key.clone());
@@ -1758,9 +1811,9 @@ struct Rendered {
 /// transaction (a rehearsal, which cannot build an index concurrently).
 fn render(plan: &Plan<'_>, opts: ApplyOptions, online: bool) -> Result<Rendered> {
     let migration = if online {
-        plan.migration(opts.force)?
+        plan.migration(&opts.consent)?
     } else {
-        plan.migration_in_transaction(opts.force)?
+        plan.migration_in_transaction(&opts.consent)?
     };
     // Millisecond precision so rapid retries do not collide on the name.
     let name = opts
@@ -1785,11 +1838,93 @@ fn render(plan: &Plan<'_>, opts: ApplyOptions, online: bool) -> Result<Rendered>
     })
 }
 
+/// What a push expects to still hold once the engine's lock is taken.
+struct Expectations {
+    expect_latest: Option<migration_history::ExpectedLatest>,
+    consent: Consent,
+}
+
+impl Expectations {
+    fn of(opts: &ApplyOptions) -> Self {
+        Expectations {
+            expect_latest: opts.expect_latest.clone(),
+            consent: opts.consent.clone(),
+        }
+    }
+}
+
+/// The checks a push makes under the engine's lock, before anything is applied or recorded: the
+/// newest applied migration is the one the caller expects, and the consent the caller gave still
+/// matches the plan. The same two for a push with changes and one without.
+async fn assert_expectations(
+    session: EngineSession,
+    plan: &Plan<'_>,
+    expectations: &Expectations,
+) -> Result<EngineSession> {
+    let session = check_expected_latest(session, expectations.expect_latest.as_ref()).await?;
+    check_consent(session, plan, &expectations.consent).await
+}
+
+/// Refuses with [`ConsentChanged`] unless, under `Keys`, the items needing consent are exactly
+/// the keys in both the plan the SQL is rendered from and the plan read again on `session`, which
+/// holds the engine's lock: an item that vanished in the gap would otherwise still run as a stale
+/// statement. `Refuse` and `All` check nothing. A refusal closes the session.
+async fn check_consent(
+    mut session: EngineSession,
+    plan: &Plan<'_>,
+    consent: &Consent,
+) -> Result<EngineSession> {
+    let Consent::Keys(consented) = consent else {
+        return Ok(session);
+    };
+    let checked = consent_is_exact(session.conn(), plan, consented).await;
+    keep_unless_refused(session, checked).await
+}
+
+async fn consent_is_exact(
+    conn: &mut PgConnection,
+    plan: &Plan<'_>,
+    consented: &BTreeSet<String>,
+) -> Result<()> {
+    use crate::differ::consent::{assert_covered, assert_exact};
+    // Rendered from `plan`: every item in it must be approved. An approval it does not need is
+    // harmless here (a rewrite flag follows row estimates, not the SQL) and is judged below.
+    assert_covered(&plan.diff.consent_keys(), consented)?;
+    let fresh = diff_for_consent_on(conn, &plan.ast, &plan.schema).await?;
+    assert_exact(&fresh.consent_keys(), consented)?;
+    Ok(())
+}
+
+/// Refuses with [`migration_history::ExpectedLatestMismatch`] unless the newest applied migration is
+/// `expect`, read on `session`, which holds the engine's lock. A refusal closes the session, giving
+/// the lock back, before anything is applied or recorded.
+async fn check_expected_latest(
+    mut session: EngineSession,
+    expect: Option<&migration_history::ExpectedLatest>,
+) -> Result<EngineSession> {
+    let checked = migration_history::assert_expected_latest(session.conn(), expect).await;
+    keep_unless_refused(session, checked).await
+}
+
+/// `session` when `checked` passed. Otherwise the session is closed, giving the engine's lock
+/// back before the refusal is returned, and the refusal is.
+async fn keep_unless_refused(session: EngineSession, checked: Result<()>) -> Result<EngineSession> {
+    match checked {
+        Ok(()) => Ok(session),
+        Err(e) => {
+            session.close().await;
+            Err(e)
+        }
+    }
+}
+
 async fn apply_migration(pool: &PgPool, plan: Plan<'_>, opts: ApplyOptions) -> Result<Outcome> {
     let strict = opts.strict;
+    let expectations = Expectations::of(&opts);
     let rendered = render(&plan, opts, true)?;
     // Locked before anything is written, so a refusal records no failed migration.
-    let mut session = EngineSession::open(pool).await?;
+    let session = EngineSession::open(pool).await?;
+    let mut session = assert_expectations(session, &plan, &expectations).await?;
     let committed = commit_migration(pool, &mut session, &plan, strict, &rendered).await;
     let unfinished = match &committed {
         Ok(applied) => Some(
@@ -1913,14 +2048,14 @@ impl crate::online::Attempt for Migrate<'_> {
 pub(crate) async fn rehearse(
     tx: &mut Transaction<'_, Postgres>,
     plan: &Plan<'_>,
-    force: bool,
+    consent: Consent,
     name: String,
 ) -> Result<(Migration, i32)> {
     refuse_conflicts(plan)?;
     let rendered = render(
         plan,
         ApplyOptions {
-            force,
+            consent,
             name: Some(name),
             ..Default::default()
         },

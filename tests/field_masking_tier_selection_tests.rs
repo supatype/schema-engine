@@ -97,7 +97,7 @@ async fn push(pool: &sqlx::PgPool) -> differ::DiffOutput {
         pool,
         plan,
         supatype_engine::push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )

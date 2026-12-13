@@ -96,7 +96,9 @@ async fn the_migration_file_carries_the_reconcile_inside_the_transaction_both_wa
             "the bound is the reconcile's, not the differ's: {:?}",
             plan.diff.operations
         );
-        let migration = plan.migration(false).unwrap();
+        let migration = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap();
         let file = migration.file();
 
         let (up, down) = file
@@ -124,7 +126,7 @@ async fn the_migration_file_carries_the_reconcile_inside_the_transaction_both_wa
         let unchanged = push::plan(&pool, &loose, "public")
             .await
             .unwrap()
-            .migration(false)
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
             .unwrap();
         assert_ne!(
             unchanged.hash, migration.hash,

@@ -96,7 +96,7 @@ async fn converges_only_forced(pool: &PgPool, ast: &SchemaAst) {
         pool,
         ast,
         push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )
@@ -371,7 +371,7 @@ async fn a_column_stops_and_starts_being_generated() {
             &pool,
             &generated,
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )
@@ -723,7 +723,7 @@ async fn a_recreated_column_keeps_a_users_own_key_and_index_exactly() {
             &pool,
             &generated,
             push::ApplyOptions {
-                force: true,
+                consent: supatype_engine::differ::consent::Consent::All,
                 ..Default::default()
             },
         )
@@ -760,7 +760,7 @@ async fn recreate_title_lower_around(pool: &PgPool, setup: &str) {
         pool,
         &generated,
         push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )
@@ -941,7 +941,7 @@ async fn recreate_is_refused_around(pool: &PgPool, setup: &str, names: &[&str]) 
         pool,
         &generated,
         push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )

@@ -144,7 +144,7 @@ async fn force_push(pool: &PgPool, ast: &SchemaAst) -> push::Outcome {
         pool,
         ast,
         push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )
@@ -159,7 +159,10 @@ async fn triggers_and_their_functions_are_recorded_on_creation_and_left_alone_on
 
         // Functions before the triggers that call them, both after the table.
         let plan = push::prepare(&pool, &ast, "public").await.unwrap();
-        let file = plan.migration(false).unwrap().file();
+        let file = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap()
+            .file();
         let table = file.find("CREATE TABLE").unwrap();
         let function = file
             .find("CREATE OR REPLACE FUNCTION _platform.set_posts_slug")

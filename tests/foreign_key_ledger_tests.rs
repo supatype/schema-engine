@@ -141,7 +141,7 @@ async fn force_push(pool: &PgPool, ast: &SchemaAst) -> push::Outcome {
         pool,
         ast,
         push::ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         },
     )
@@ -156,7 +156,10 @@ async fn foreign_keys_are_recorded_on_creation_and_left_alone_on_a_second_push()
 
         // The migration creates the tables first and the reconcile's foreign key after them.
         let plan = push::prepare(&pool, &ast, "public").await.unwrap();
-        let file = plan.migration(false).unwrap().file();
+        let file = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap()
+            .file();
         let last_table = file.rfind("CREATE TABLE").expect("tables are created");
         let first_fk = file
             .find("FOREIGN KEY")
@@ -476,7 +479,10 @@ async fn a_relations_on_update_is_applied_kept_and_changed() {
         .unwrap();
         let cascade = schema(vec![users(), posts_on_update("cascade")]);
         let plan = push::prepare(&pool, &cascade, "public").await.unwrap();
-        let file = plan.migration(false).unwrap().file();
+        let file = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap()
+            .file();
         assert!(
             file.contains("ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID;"),
             "the key is replaced, added NOT VALID on a table with rows:\n{file}"

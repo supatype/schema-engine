@@ -299,7 +299,7 @@ async fn dropping_a_policy_edited_by_hand_needs_consent() {
         .await
         .unwrap();
         let forced = ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             ..Default::default()
         };
         assert_eq!(
@@ -307,7 +307,7 @@ async fn dropping_a_policy_edited_by_hand_needs_consent() {
             ["policy public.gadgets.gadgets_select"]
         );
         let forced_with_consent = ApplyOptions {
-            force: true,
+            consent: supatype_engine::differ::consent::Consent::All,
             overwrite_drift: true,
             ..Default::default()
         };

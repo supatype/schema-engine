@@ -88,7 +88,9 @@ async fn an_index_on_an_unanalysed_table_with_rows_is_built_concurrently() {
             "the table was read as empty: {:?}",
             plan.online.with_rows
         );
-        let migration = plan.migration(false).unwrap();
+        let migration = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap();
         assert_eq!(
             migration.after_commit.indexes.len(),
             1,

@@ -84,7 +84,7 @@ const READS_TITLES: &str = "select t.id, t.title from public.task t";
 
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

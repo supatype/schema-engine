@@ -6,6 +6,28 @@ use owo_colors::OwoColorize;
 use std::io::{self, IsTerminal, Read};
 use tracing::info;
 
+/// What `push` may do that needs consent: `--force` is all of it, `--consent` and `--consent-none`
+/// only the items named (none for the latter), and no flag none of it. `--force` with either of the
+/// others is refused by clap, and again here.
+fn push_consent(
+    force: bool,
+    keys: Vec<String>,
+    none: bool,
+) -> Result<supatype_engine::differ::consent::Consent> {
+    let keys = (none || !keys.is_empty()).then(|| keys.into_iter().collect());
+    supatype_engine::differ::consent::Consent::from_flags(force, keys)
+}
+
+/// What `push` was told to expect of the newest applied migration, if anything. The flags exclude
+/// each other (clap), so at most one is set.
+fn expected_latest(
+    name: Option<String>,
+    none_yet: bool,
+) -> Option<supatype_engine::state::migration_history::ExpectedLatest> {
+    supatype_engine::state::migration_history::ExpectedLatest::from_flags(name, none_yet)
+        .expect("clap keeps the two flags apart")
+}
+
 /// `--schema` and `--auth-schema`: a plain identifier, refused before anything is read or
 /// connected to (Q1, Q3).
 fn schema_name(name: &str) -> Result<String, String> {
@@ -145,6 +167,31 @@ enum Command {
             help = "Run after-hooks on the rows this push rewrites (they are skipped by default)"
         )]
         run_hooks: bool,
+        #[arg(
+            long,
+            value_name = "NAME",
+            conflicts_with = "expect_no_migrations",
+            help = "Refuse, applying no migration, unless NAME is the newest applied migration once the engine's lock is held"
+        )]
+        expect_latest: Option<String>,
+        #[arg(
+            long,
+            help = "Refuse, applying no migration, unless no migration has been applied yet (once the engine's lock is held)"
+        )]
+        expect_no_migrations: bool,
+        #[arg(
+            long,
+            value_name = "KEY",
+            conflicts_with_all = ["force", "consent_none"],
+            help = "Approve this destructive or large-rewrite item by its key (repeatable; keys are listed under `consent` by diff). The plan is read again under the engine's lock, and the push is refused, applying nothing, unless it needs consent for exactly these items"
+        )]
+        consent: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with = "force",
+            help = "Approve no destructive or large-rewrite item, and refuse if one has appeared by the time the engine holds its lock"
+        )]
+        consent_none: bool,
         #[command(flatten)]
         audit: AuditArgs,
     },
@@ -212,6 +259,10 @@ enum Command {
         database_url: String,
         #[arg(long, default_value = "public", value_parser = schema_name)]
         schema: String,
+        /// Refuse, undoing no migration, unless this migration is the newest applied one once the engine's
+        /// lock is held. Guards against another writer landing after the caller chose what to undo.
+        #[arg(long, value_name = "NAME")]
+        expect_latest: Option<String>,
     },
     /// Report schema drift between AST and live database (read-only)
     Doctor {
@@ -398,6 +449,10 @@ async fn run(command: Command, input: String) -> Result<()> {
             schema_sources_manifest,
             overwrite_drift,
             run_hooks,
+            expect_latest,
+            expect_no_migrations,
+            consent,
+            consent_none,
             audit,
         } => {
             use supatype_engine::push;
@@ -444,7 +499,7 @@ async fn run(command: Command, input: String) -> Result<()> {
             }
 
             let options = push::ApplyOptions {
-                force,
+                consent: push_consent(force, consent, consent_none)?,
                 strict,
                 name,
                 schema_sources,
@@ -452,6 +507,7 @@ async fn run(command: Command, input: String) -> Result<()> {
                 overwrite_drift,
                 run_hooks,
                 audit: audit.into(),
+                expect_latest: expected_latest(expect_latest, expect_no_migrations),
             };
             // A refusal goes on stdout too (`main`), so the CLI can show the objects and ask
             // (plan 3.5).
@@ -611,10 +667,14 @@ async fn run(command: Command, input: String) -> Result<()> {
         Command::Rollback {
             database_url,
             schema,
+            expect_latest,
         } => {
             use supatype_engine::state::migration_history;
             let pool = supatype_engine::db::connect(&database_url).await?;
-            let result = migration_history::apply_rollback(&pool, &schema).await?;
+            let expect = expect_latest.map(migration_history::ExpectedLatest::Migration);
+            let result =
+                migration_history::apply_rollback_expecting(&pool, &schema, expect.as_ref())
+                    .await?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::Doctor {

@@ -232,7 +232,7 @@ async fn after_a_push_every_created_object_exists_under_its_key() {
             .unwrap();
             // The push a user gets, and the statements it ran.
             let plan = push::prepare(&pool, &ast, "public").await.unwrap();
-            let sql = plan.migration(false).unwrap().up_script();
+            let sql = plan.migration(&supatype_engine::differ::consent::Consent::Refuse).unwrap().up_script();
             push::apply(&pool, plan, push::ApplyOptions::default())
                 .await
                 .unwrap_or_else(|e| panic!("{name}: applies: {e}"));

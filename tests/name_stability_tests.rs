@@ -156,7 +156,7 @@ async fn renaming_a_referenced_table_renames_its_keys_in_place() {
         assert_eq!(before, objects(&pool).await, "nothing was applied");
 
         let plan = push::prepare(&pool, &renamed, "public").await.unwrap();
-        let sql = plan.migration(false).unwrap().file();
+        let sql = plan.migration(&supatype_engine::differ::consent::Consent::Refuse).unwrap().file();
         assert!(
             sql.contains(
                 "ALTER TABLE \"public\".\"postings\" RENAME CONSTRAINT \"posts_pkey\" TO \"postings_pkey\";"
@@ -324,7 +324,7 @@ async fn a_rebuilt_primary_key_takes_its_foreign_keys_with_it() {
         .unwrap();
 
         let plan = push::prepare(&pool, &ast, "public").await.unwrap();
-        let sql = plan.migration(false).unwrap().file();
+        let sql = plan.migration(&supatype_engine::differ::consent::Consent::Refuse).unwrap().file();
         let at = |needle: &str| sql.find(needle).unwrap_or_else(|| panic!("{needle} in {sql}"));
         let pk_drop = at("DROP CONSTRAINT IF EXISTS \"posts_pkey\"");
         assert!(at("DROP CONSTRAINT IF EXISTS \"comments_post_id_fkey\"") < pk_drop, "{sql}");

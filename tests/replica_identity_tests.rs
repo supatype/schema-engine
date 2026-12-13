@@ -159,7 +159,10 @@ async fn a_declared_table_rename_moves_the_replica_identity_row_with_it() {
             })
             .collect();
         assert_eq!(moved, ["notes -> memos"], "{:?}", plan.reconcile.actions);
-        let sql = plan.migration(false).unwrap().file();
+        let sql = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .unwrap()
+            .file();
         assert!(!sql.contains("REPLICA IDENTITY"), "{sql}");
         push::apply(&pool, plan, push::ApplyOptions::default())
             .await

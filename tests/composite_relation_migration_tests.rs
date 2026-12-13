@@ -55,7 +55,7 @@ fn keyed_by_org_and_seat() -> SchemaAst {
 
 fn forced() -> engine_push::ApplyOptions {
     engine_push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }

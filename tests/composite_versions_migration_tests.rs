@@ -70,7 +70,7 @@ fn keyed_by_org_and_seat() -> SchemaAst {
 
 fn forced() -> ApplyOptions {
     ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }
@@ -412,7 +412,10 @@ async fn the_snapshot_table_is_dropped_before_the_reconciles_removals() {
         let plan = engine_push::prepare(&pool, &ast, "public")
             .await
             .expect("plans");
-        let up = plan.migration(false).expect("renders").up();
+        let up = plan
+            .migration(&supatype_engine::differ::consent::Consent::Refuse)
+            .expect("renders")
+            .up();
         let reshape = up
             .find("-- Drop versions table for a new key: membership_versions")
             .expect("the reshape is in the migration");

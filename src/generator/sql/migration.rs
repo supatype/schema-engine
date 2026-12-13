@@ -1,5 +1,6 @@
 use super::composite_links;
 use crate::differ::column_diff::field_pg_type;
+use crate::differ::consent::{assert_covered, Consent};
 use crate::differ::{ColumnDependencySnapshot, DiffOutput, Operation, Risk};
 use crate::generator::sql::column_conversion::{
     add_column_backfill_default, kind_migrate_pre_update, rich_text_default_sql,
@@ -72,32 +73,37 @@ pub fn assert_no_unmanaged_model_tables(diff: &DiffOutput) -> Result<()> {
     .into())
 }
 
-fn assert_forward_allowed(diff: &DiffOutput, force: bool) -> Result<()> {
+fn assert_forward_allowed(diff: &DiffOutput, consent: &Consent) -> Result<()> {
     // Defence in depth for library callers that render SQL without going through a push entry point.
     assert_no_unmanaged_model_tables(diff)?;
-    assert_consent(diff, force)
+    assert_consent(diff, consent)
 }
 
-/// Refuse, without `force`, a diff that drops data or rewrites a large table. Public because a push
-/// asks it before it renders anything, to record the refusal with what it would have run.
-pub fn assert_consent(diff: &DiffOutput, force: bool) -> Result<()> {
+/// Refuse a diff that drops data or rewrites a large table unless `consent` allows it: `Refuse`
+/// refuses all of it, `All` none, and `Keys` any item whose key is not in the set
+/// ([`ConsentChanged`]). Public because a push asks it before it renders anything, to record the
+/// refusal with what it would have run.
+pub fn assert_consent(diff: &DiffOutput, consent: &Consent) -> Result<()> {
+    match consent {
+        Consent::All => Ok(()),
+        Consent::Keys(keys) => Ok(assert_covered(&diff.consent_keys(), keys)?),
+        Consent::Refuse => refuse_unconsented(diff),
+    }
+}
+
+fn refuse_unconsented(diff: &DiffOutput) -> Result<()> {
     // The history a reshape would lose is named, rather than counted among the destructive ones.
-    if let Some(reshape) = diff
-        .versions_reshapes
-        .iter()
-        .find(|r| r.refuses())
-        .filter(|_| !force)
-    {
+    if let Some(reshape) = diff.versions_reshapes.iter().find(|r| r.refuses()) {
         bail!(reshape.message());
     }
-    if diff.summary.is_destructive && !force {
+    if diff.summary.is_destructive {
         bail!(
             "{} destructive operation(s) detected. Use --force to proceed.",
             diff.summary.destructive
         );
     }
     // IN-C 3: a rewrite that stops a large table's reads and writes needs the same consent.
-    if let Some(refusal) = crate::differ::rewrites::refusal(&diff.rewrites).filter(|_| !force) {
+    if let Some(refusal) = crate::differ::rewrites::refusal(&diff.rewrites) {
         bail!(refusal);
     }
     Ok(())
@@ -711,7 +717,7 @@ impl Migration {
         Migration::render_online(
             diff,
             reconcile,
-            force,
+            &Consent::from_force(force),
             schema,
             ast,
             &OnlineTables::default(),
@@ -724,12 +730,12 @@ impl Migration {
     pub fn render_online(
         diff: &DiffOutput,
         reconcile: &[reconcile::Action],
-        force: bool,
+        consent: &Consent,
         schema: &str,
         ast: &SchemaAst,
         tables: &OnlineTables,
     ) -> Result<Migration> {
-        assert_forward_allowed(diff, force)?;
+        assert_forward_allowed(diff, consent)?;
         // The reconcile's removals first, so a drop the operations depend on has happened (a
         // foreign key into a table they drop, a function taking its row type; nothing ever
         // cascades), then the operations, then the reconcile's additions, which may need a table

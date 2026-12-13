@@ -11,7 +11,7 @@ use supatype_engine::{differ, generator::sql::migration, introspector, parser, p
 /// A retype is destructive, so the push that makes one is forced.
 fn forced() -> push::ApplyOptions {
     push::ApplyOptions {
-        force: true,
+        consent: supatype_engine::differ::consent::Consent::All,
         ..Default::default()
     }
 }
