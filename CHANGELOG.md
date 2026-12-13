@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/supatype/schema-engine/compare/v0.14.2...v0.15.0) (2026-12-13)
+
+
+### Features
+
+* **push:** approve destructive items by key and refuse when the newest migration moved ([#188](https://github.com/supatype/schema-engine/issues/188)) ([a90fd12](https://github.com/supatype/schema-engine/commit/a90fd12d485d9912eb4d3ace855e8e33094b4a9f))
+* write rules and aggregate versions ([#187](https://github.com/supatype/schema-engine/issues/187)) ([a5c9d91](https://github.com/supatype/schema-engine/commit/a5c9d91fe74e66f50f046a321ae2cfe95eb53034))
+
 ## [0.14.2](https://github.com/supatype/schema-engine/compare/v0.14.1...v0.14.2) (2026-12-10)
 
 
