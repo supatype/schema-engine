@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/supatype/schema-engine/compare/v0.15.0...v0.15.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **pg18:** accept restrict_violation (23001) for ON DELETE RESTRICT ([2aacd69](https://github.com/supatype/schema-engine/commit/2aacd69cea659f39df20193b85bf3e4208c772a9))
+
 ## [0.15.0](https://github.com/supatype/schema-engine/compare/v0.14.2...v0.15.0) (2026-12-13)
 
 
