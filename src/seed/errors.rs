@@ -302,7 +302,9 @@ pub struct DatabaseFailure {
 pub fn map_failure(failure: &DatabaseFailure, index: &ConstraintIndex) -> SeedFailure {
     let kind = match failure.sqlstate.as_str() {
         "23505" => Some(ConstraintKind::Unique),
-        "23503" => Some(ConstraintKind::ForeignKey),
+        // PostgreSQL 18 reports ON DELETE/UPDATE RESTRICT as 23001 (restrict_violation);
+        // 17 and earlier reported 23503 (foreign_key_violation).
+        "23503" | "23001" => Some(ConstraintKind::ForeignKey),
         "23502" => Some(ConstraintKind::NotNull),
         "23514" => Some(ConstraintKind::Check),
         "22P02" => {
@@ -448,6 +450,12 @@ mod tests {
     #[test]
     fn a_foreign_key_violation_names_the_relation() {
         let mapped = map_failure(&failure("23503", Some("booking_event_id_fkey")), &index());
+        assert!(mapped.to_string().contains("`Booking.event`"), "{mapped}");
+    }
+
+    #[test]
+    fn a_pg18_restrict_violation_names_the_relation_too() {
+        let mapped = map_failure(&failure("23001", Some("booking_event_id_fkey")), &index());
         assert!(mapped.to_string().contains("`Booking.event`"), "{mapped}");
     }
 

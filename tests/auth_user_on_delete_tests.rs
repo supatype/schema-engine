@@ -177,7 +177,12 @@ async fn restrict_refuses_to_delete_a_user_who_still_owns_rows() {
             .as_database_error()
             .and_then(|e| e.code())
             .map(|c| c.to_string());
-        assert_eq!(code.as_deref(), Some("23503"), "{refused}");
+        // PostgreSQL 18 reports ON DELETE RESTRICT as 23001 (restrict_violation);
+        // 17 and earlier reported 23503 (foreign_key_violation).
+        assert!(
+            matches!(code.as_deref(), Some("23503") | Some("23001")),
+            "expected foreign_key_violation (PG17) or restrict_violation (PG18), got {code:?}: {refused}"
+        );
         assert!(refused.to_string().contains(FK), "{refused}");
     })
     .await;
