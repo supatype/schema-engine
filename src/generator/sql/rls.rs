@@ -82,6 +82,7 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<String> {
             out.push_str(&render_delete_policy_sql(schema, table, ast, model, rule));
         }
     }
+    out.push_str(&crate::generator::sql::tenancy::generate(ast, schema));
 
     Ok(out)
 }
@@ -291,10 +292,7 @@ pub const STUDIO_POLICIES: [(&str, &str); 2] =
 /// them in the app. Read admits `read` and `write`; write admits only `write`, and is `FOR ALL`
 /// so a delete, which has no `WITH CHECK`, is admitted by it and never by the read policy.
 pub fn studio_policy_sql(schema: &str, table: &str, suffix: &str) -> String {
-    let outside_rule = format!(
-        "current_setting({}, true) IS DISTINCT FROM 'on'",
-        quote_literal(IN_RULE_SETTING)
-    );
+    let outside_rule = outside_rule_sql();
     let head = policy_head(schema, table, suffix);
     if suffix == STUDIO_READ_POLICY {
         return format!(
@@ -305,6 +303,15 @@ pub fn studio_policy_sql(schema: &str, table: &str, suffix: &str) -> String {
     let admitted = format!("{}\n    AND {outside_rule}", studio_writer_sql());
     format!(
         "{head}\nAS PERMISSIVE FOR ALL USING (\n    {admitted}\n  ) WITH CHECK (\n    {admitted}\n  );"
+    )
+}
+
+/// No field rule is being evaluated ([`IN_RULE_SETTING`] is not on), so a Studio request may be
+/// admitted as Studio rather than judged by the app's rules.
+pub(crate) fn outside_rule_sql() -> String {
+    format!(
+        "current_setting({}, true) IS DISTINCT FROM 'on'",
+        quote_literal(IN_RULE_SETTING)
     )
 }
 
@@ -860,6 +867,8 @@ enum ColumnReading {
     /// value such as 1e400, so a float column keeps the text reading and the push is refused.
     Number,
     Boolean,
+    /// uuid: a string holding one, any case.
+    Uuid,
 }
 
 /// [`compared_operand_expr`] for a comparison inside `model`'s rules, where a column operand has
@@ -889,17 +898,23 @@ fn compared_in_model(
         (Operand::Claim { path }, Some(ColumnReading::Boolean)) => {
             typed_claim_expr(path, "boolean", "boolean")
         }
+        (Operand::Claim { path }, Some(ColumnReading::Uuid)) => uuid_claim_expr(path),
         _ => compared_operand_expr(operand, other),
     }
 }
 
-/// How a claim is read against `column` of `model`, or `None` where it stays text: a text or uuid
-/// column, and one the model does not have.
+/// How a claim is read against `column` of `model`, or `None` where it stays text: a text column,
+/// and one the model does not have.
 fn column_reading(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<ColumnReading> {
     use crate::parser::membership::{column_type, KeyType};
     if let Some(key) = column_type(ast, model, column) {
-        let whole = matches!(key, KeyType::SmallInt | KeyType::Integer | KeyType::BigInt);
-        return whole.then_some(ColumnReading::WholeNumber);
+        return match key {
+            KeyType::SmallInt | KeyType::Integer | KeyType::BigInt => {
+                Some(ColumnReading::WholeNumber)
+            }
+            KeyType::Uuid => Some(ColumnReading::Uuid),
+            KeyType::Text => None,
+        };
     }
     let (_, field) = model.fields.iter().find(|(name, field)| {
         crate::parser::accessors::column_names_for(name, field)
@@ -926,6 +941,17 @@ fn whole_number_claim_expr(path: &str) -> String {
         "(SELECT CASE WHEN jsonb_typeof(c) IN ('number', 'string') \
          AND (c #>> '{{}}') ~ '^-?[0-9]{{1,18}}$' THEN (c #>> '{{}}')::bigint END \
          FROM {CLAIMS_SCHEMA}.jwt_claim({}) AS c)",
+        quote_literal(path)
+    )
+}
+
+/// The claim at `path` as a uuid, or NULL unless it is a string holding one, so a token carrying
+/// anything else sees no row rather than failing the query on the cast.
+fn uuid_claim_expr(path: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN jsonb_typeof(c) = 'string' \
+         AND (c #>> '{{}}') ~* '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$' \
+         THEN (c #>> '{{}}')::uuid END FROM {CLAIMS_SCHEMA}.jwt_claim({}) AS c)",
         quote_literal(path)
     )
 }

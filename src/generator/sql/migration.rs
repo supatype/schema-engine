@@ -1395,6 +1395,13 @@ fn add_column_sql(
             "ALTER TABLE {target} ADD COLUMN IF NOT EXISTS {definition};"
         ));
     }
+    let tenant_column = ast
+        .models
+        .iter()
+        .any(|m| m.table_name() == table && crate::parser::tenancy::is_tenant_column(m, column));
+    if tenant_column {
+        return add_tenant_column_sql(names, schema, table, column, field);
+    }
     // The table's key is made by the primary key reconcile, which drops the old one first: a column
     // added with its own `PRIMARY KEY` is a second key while the old one is still there.
     let col_def = field_to_column_def_without_key(names, table, column, field)?;
@@ -1406,6 +1413,38 @@ fn add_column_sql(
         ));
     }
     Ok(format!("ALTER TABLE {target} ADD COLUMN {col_def};"))
+}
+
+/// The tenant column added to a table that already exists: nullable and without its default
+/// first, so the rows the table holds get no tenant (a default read now, with no caller, would be
+/// NULL anyway, and a NOT NULL column would refuse them), then the caller's claim as the default
+/// for new rows, then `NOT NULL` once no row lacks a tenant.
+fn add_tenant_column_sql(
+    names: &ObjectNames,
+    schema: &str,
+    table: &str,
+    column: &str,
+    field: &FieldAst,
+) -> Result<String> {
+    let target = quote_qualified(schema, table);
+    let mut nullable = field.clone();
+    if let Some(scalar) = crate::parser::ast::scalar_of_mut(&mut nullable) {
+        scalar.required = false;
+        scalar.default = None;
+    }
+    let col_def = field_to_column_def_without_key(names, table, column, &nullable)?;
+    let mut sql = format!("ALTER TABLE {target} ADD COLUMN {col_def};");
+    if let Some(default) = declared_default_sql(field) {
+        sql.push_str(&format!(
+            "\n{} SET DEFAULT {default};",
+            alter_column_prefix(schema, table, column)
+        ));
+    }
+    sql.push('\n');
+    sql.push_str(&super::tenancy::require_when_filled_sql(
+        schema, table, column,
+    ));
+    Ok(sql)
 }
 
 /// The definition of a column a composite field (`timestamps`, `publishable`, `softDelete`) expands
@@ -2431,6 +2470,12 @@ fn nullability_and_identity_sql(
 ) -> Vec<String> {
     let nullability = changes.get("nullability").map(|n| {
         let to = n.get("to").and_then(|v| v.as_str()).unwrap_or("");
+        let until_filled = n.get("untilFilled").and_then(|v| v.as_bool()) == Some(true);
+        if to == "not_null" && until_filled {
+            return vec![super::tenancy::require_when_filled_sql(
+                schema, table, column,
+            )];
+        }
         nullability_sql(schema, table, column, (to == "not_null").then_some("set"))
     });
     let identity = changes.get("identity");

@@ -54,6 +54,7 @@ fn schema() -> SchemaAst {
         model("t_int", field("integer"), rule("shop", "eq")),
         model("t_num", decimal, rule("shop", "eq")),
         model("t_flag", field("boolean"), rule("shop", "eq")),
+        model("t_uuid", field("uuid"), rule("shop", "eq")),
         model("t_nested", field("bigInt"), rule("app_metadata.shop", "eq")),
         model("t_ne", field("bigInt"), rule("shop", "neq")),
         model("t_not", field("bigInt"), rule("shop", "not")),
@@ -97,6 +98,7 @@ async fn seeded(pool: &PgPool) {
         ("t_int", "7), (100000".to_string()),
         ("t_num", "7.50".to_string()),
         ("t_flag", "true".to_string()),
+        ("t_uuid", format!("'{SUBJECT}'")),
         ("t_ne", "7".to_string()),
         ("t_not", "7".to_string()),
     ];
@@ -251,6 +253,25 @@ async fn numeric_and_boolean_columns_take_their_own_json_type() {
             (None, vec![]),
         ];
         check(&pool, "t_flag", "shop", flag).await;
+    })
+    .await;
+}
+
+/// A uuid column takes a string holding a uuid, and a value of any other shape sees nothing and
+/// raises nothing. Before, the push failed with `operator does not exist: uuid = text`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_uuid_column_matches_a_uuid_string_only() {
+    common::with_integration_pool(|pool| async move {
+        seeded(&pool).await;
+        let upper = SUBJECT.to_uppercase();
+        let uuid = vec![
+            (Some(json!(SUBJECT)), vec![SUBJECT]),
+            (Some(json!(upper)), vec![SUBJECT]),
+            (Some(json!("not-a-uuid")), vec![]),
+            (Some(json!(42)), vec![]),
+            (None, vec![]),
+        ];
+        check(&pool, "t_uuid", "shop", uuid).await;
     })
     .await;
 }

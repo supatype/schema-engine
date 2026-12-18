@@ -40,6 +40,7 @@ use crate::generator::sql::composite_versions::{
 };
 use crate::generator::sql::membership as membership_sql;
 use crate::generator::sql::migration::quote_ident_list;
+use crate::generator::sql::tenancy as tenancy_sql;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
     constraint_helpers,
@@ -390,6 +391,7 @@ pub fn desired_objects_for(
         b.model_indexes(model)?;
         b.model_policies(model)?;
         b.studio_policies(model.table_name());
+        b.tenant_policies(model);
         b.rls_enabled(model.table_name());
         b.replica_identity_full(model.table_name());
         b.model_triggers(model);
@@ -1027,12 +1029,35 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The restrictive policies keeping a tenanted model's rows inside their tenant
+    /// (`generator::sql::tenancy`). Owned, so turning `tenanted` off drops them.
+    fn tenant_policies(&mut self, model: &ModelAst) {
+        for (suffix, command) in tenancy_sql::TENANT_POLICIES {
+            let policy = (suffix, command);
+            if let Some(create) = tenancy_sql::policy_sql(self.ast, model, self.schema, policy) {
+                self.policy(model.table_name(), suffix, command, false, create);
+            }
+        }
+    }
+
     /// One permissive policy on `table` that no access rule declares, named by `suffix`.
     fn engine_policy(&mut self, table: &str, suffix: &str, command: &str, create: String) {
+        self.policy(table, suffix, command, true, create);
+    }
+
+    /// One policy on `table` the engine makes, named by `suffix`.
+    fn policy(
+        &mut self,
+        table: &str,
+        suffix: &str,
+        command: &str,
+        permissive: bool,
+        create: String,
+    ) {
         let name = policy_name(table, suffix);
         let structure = BTreeMap::from([
             ("command", command.to_string()),
-            ("permissive", flag(true)),
+            ("permissive", flag(permissive)),
             ("roles", "public".to_string()),
         ]);
         self.push(

@@ -30,6 +30,7 @@ pub mod settled;
 pub mod sso;
 pub mod storage;
 pub mod studio_guard;
+pub mod tenancy;
 pub mod triggers;
 pub mod type_checks;
 pub mod versions;
