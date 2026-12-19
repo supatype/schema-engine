@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/supatype/schema-engine/compare/v0.15.1...v0.16.0) (2026-12-19)
+
+
+### Features
+
+* tenanted models, isolated by generated row security ([#192](https://github.com/supatype/schema-engine/issues/192)) ([8194803](https://github.com/supatype/schema-engine/commit/8194803a8e7356acaceb8923ed7f4f376c576059))
+
 ## [0.15.1](https://github.com/supatype/schema-engine/compare/v0.15.0...v0.15.1) (2026-12-17)
 
 
