@@ -175,6 +175,38 @@ pub fn scalar_of(field: &FieldAst) -> Option<&ScalarFieldAst> {
     }
 }
 
+/// [`scalar_of`], for changing the field: the same variants, in the same order.
+pub fn scalar_of_mut(field: &mut FieldAst) -> Option<&mut ScalarFieldAst> {
+    match field {
+        FieldAst::Text(f)
+        | FieldAst::RichText(f)
+        | FieldAst::Integer(f)
+        | FieldAst::Float(f)
+        | FieldAst::Boolean(f)
+        | FieldAst::Datetime(f)
+        | FieldAst::Date(f)
+        | FieldAst::Timestamp(f)
+        | FieldAst::Uuid(f)
+        | FieldAst::Email(f)
+        | FieldAst::BigInt(f)
+        | FieldAst::Bytes(f)
+        | FieldAst::SmallInt(f)
+        | FieldAst::Serial(f)
+        | FieldAst::BigSerial(f)
+        | FieldAst::Money(f)
+        | FieldAst::Url(f)
+        | FieldAst::Ip(f)
+        | FieldAst::Cidr(f)
+        | FieldAst::Macaddr(f)
+        | FieldAst::Interval(f)
+        | FieldAst::TsQuery(f)
+        | FieldAst::TsVector(f)
+        | FieldAst::Xml(f)
+        | FieldAst::Color(f) => Some(f),
+        _ => None,
+    }
+}
+
 /// The DEFAULT a field declares, for every kind that holds one as a [`DefaultValueAst`]: all but an
 /// enum, whose default is the bare name of one of its values, and the kinds the parser refuses a
 /// default on.
@@ -1123,6 +1155,44 @@ pub struct ModelOptions {
     /// `MemberOf` rules on any model read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership: Option<MembershipAst>,
+    /// Each row belongs to one tenant, named by a claim in the caller's token, and no caller sees
+    /// or writes another tenant's rows. The CLI normalises `tenanted: true` into this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenanted: Option<TenancyAst>,
+}
+
+/// What a tenanted model declares: the column holding each row's tenant, and the token claim
+/// naming the caller's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenancyAst {
+    /// The field, and column, holding the row's tenant. Added as `text` when the model does not
+    /// declare it; a declared one keeps its own type.
+    #[serde(default = "TenancyAst::default_column")]
+    pub column: String,
+    /// The dotted path of the claim naming the caller's tenant. Shopify sign-in sets
+    /// `app_metadata.tenant` to the shop's domain, and only the auth server can write it.
+    #[serde(default = "TenancyAst::default_claim")]
+    pub claim: String,
+}
+
+impl TenancyAst {
+    fn default_column() -> String {
+        "tenant".to_string()
+    }
+
+    fn default_claim() -> String {
+        "app_metadata.tenant".to_string()
+    }
+}
+
+impl Default for TenancyAst {
+    fn default() -> Self {
+        Self {
+            column: Self::default_column(),
+            claim: Self::default_claim(),
+        }
+    }
 }
 
 /// What a members model declares: who belongs to what, and optionally in which role.

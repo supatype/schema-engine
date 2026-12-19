@@ -992,7 +992,12 @@ pub fn diff(
     for col in &added {
         if !renamed.contains_key(*col) {
             if let Some((_, field)) = schema_columns.get(*col) {
-                if needs_backfill_warning(field) {
+                if crate::parser::tenancy::is_tenant_column(model, col) {
+                    warnings.push(crate::generator::sql::tenancy::existing_rows_warning(
+                        model.table_name(),
+                        col,
+                    ));
+                } else if needs_backfill_warning(field) {
                     warnings.push(required_field_existing_table_warning(
                         model.table_name(),
                         col,
@@ -1103,6 +1108,14 @@ pub fn diff(
                 }
                 if let Some(map) = changes.as_object_mut() {
                     map.extend(generation.alter.clone());
+                }
+            }
+            if crate::parser::tenancy::is_tenant_column(model, col_name) {
+                if let Some(n) = changes
+                    .get_mut("nullability")
+                    .and_then(|n| n.as_object_mut())
+                {
+                    n.insert("untilFilled".into(), json!(true));
                 }
             }
             if let Some(default) = super::default_diff::default_change(field, db_col) {

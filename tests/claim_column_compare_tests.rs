@@ -3,8 +3,9 @@
 //! A claim reads as text, and Postgres has no `bigint = text`, `integer = text`, `numeric = text`
 //! or `boolean = text`, so a rule comparing a claim with such a column failed the push. The claim
 //! is read as the column's type instead, and any token value of another shape reads as NULL so the
-//! rule denies rather than failing the query on a cast. Text and uuid columns keep the text
-//! reading, and the column side is never cast, so an index on it stays usable.
+//! rule denies rather than failing the query on a cast. A uuid column reads a string holding a uuid,
+//! since `uuid = text` does not exist either. Text columns keep the text reading, and the column
+//! side is never cast, so an index on it stays usable.
 
 use serde_json::{json, Value};
 use supatype_engine::generator::sql::rls::access_rule_to_expr;
@@ -17,6 +18,9 @@ const NUMBER: &str = "(SELECT CASE WHEN jsonb_typeof(c) = 'number' THEN c::numer
      FROM _supatype.jwt_claim('shop') AS c)";
 const BOOLEAN: &str = "(SELECT CASE WHEN jsonb_typeof(c) = 'boolean' THEN c::boolean END \
      FROM _supatype.jwt_claim('shop') AS c)";
+const UUID: &str = "(SELECT CASE WHEN jsonb_typeof(c) = 'string' \
+     AND (c #>> '{}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+     THEN (c #>> '{}')::uuid END FROM _supatype.jwt_claim('shop') AS c)";
 const TEXT: &str = "_supatype.jwt_claim_text('shop')";
 
 fn schema() -> SchemaAst {
@@ -105,13 +109,13 @@ fn a_claim_against_a_text_column_still_reads_as_text() {
 }
 
 #[test]
-fn a_claim_against_a_uuid_column_still_reads_as_text() {
-    both_sides("owner_ref", TEXT);
+fn a_claim_against_a_uuid_column_reads_as_a_uuid() {
+    both_sides("owner_ref", UUID);
 }
 
 #[test]
 fn the_column_side_is_never_cast_so_its_index_stays_usable() {
-    for column in ["big", "int", "small", "num", "flag"] {
+    for column in ["big", "int", "small", "num", "flag", "owner_ref"] {
         let sql = compiled(column, false);
         assert!(sql.starts_with(&format!("\"{column}\" = ")), "{sql}");
     }

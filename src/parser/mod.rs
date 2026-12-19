@@ -10,6 +10,7 @@ pub mod owner_rules;
 pub mod relation_columns;
 pub mod resolver;
 pub mod table_names;
+pub mod tenancy;
 pub mod v2;
 pub mod validator;
 
@@ -20,7 +21,8 @@ pub fn parse(input: &str) -> Result<SchemaAst> {
     let value: serde_json::Value =
         serde_json::from_str(input).map_err(|e| anyhow::anyhow!("Invalid schema AST JSON: {e}"))?;
     let raw = v2::deserialize_schema(&value)?;
-    let validated = validator::validate(raw)?;
+    let tenanted = tenancy::apply(raw)?;
+    let validated = validator::validate(tenanted)?;
     let resolved = resolver::resolve(validated)?;
     let keyed = normaliser::give_every_model_a_key(resolved);
     let linked = relation_columns::resolve(keyed)?;
