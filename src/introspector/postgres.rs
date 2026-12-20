@@ -14,6 +14,8 @@ pub async fn introspect(conn: &mut PgConnection, schema: &str) -> Result<Databas
     let db_enums = enums::read(conn, schema).await?;
     let column_dependents = dependents::read(conn, schema).await?;
     let realtime_functions = super::realtime::read_function_sources(conn).await?;
+    let topics = super::topics::read(conn).await?;
+    let topic_functions = super::topics::read_function_sources(conn).await?;
     let database: String = sqlx::query_scalar("SELECT current_database()::text")
         .fetch_one(&mut *conn)
         .await?;
@@ -41,5 +43,7 @@ pub async fn introspect(conn: &mut PgConnection, schema: &str) -> Result<Databas
         database,
         column_dependents,
         realtime_functions,
+        topics,
+        topic_functions,
     })
 }

@@ -27,6 +27,9 @@ pub struct SchemaAst {
     /// Realtime channels the schema declares, compiled to `_supatype.realtime_channel_access`.
     /// Empty when the project declares none, which still emits the functions (returning no rows).
     pub channels: Vec<ChannelAst>,
+    /// Topics the schema declares, compiled to `pg_topics` queue tables and `topics.*` functions.
+    /// Empty when the project declares none, which emits nothing.
+    pub topics: Vec<TopicAst>,
     /// The project's realtime settings. `None` means `open`.
     pub realtime: Option<RealtimeAst>,
     /// SQL tools (`McpTool` with `sql`): each becomes a function Supatype owns in `supatype_mcp`.
@@ -1297,6 +1300,110 @@ pub struct ChannelAst {
     #[serde(default)]
     pub params: Vec<ChannelParamAst>,
     pub access: ChannelAccessAst,
+}
+
+/// One declared topic: a durable, ordered event log with its own access rules and consumer groups.
+///
+/// Compiled to a `pg_topics` queue table and the `topics.*` functions that guard it (see
+/// `generator::sql::topics`). The AST is the CLI's; the engine validates it again
+/// (`parser::topics`) because a name, a literal or a rule that slips through becomes SQL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicAst {
+    /// The name as declared (`order-events`). Its snake case form (`order_events`) names the
+    /// queue table and is the name callers pass to every `topics.*` function.
+    pub name: String,
+    /// The event's top-level fields, in declaration order.
+    pub event: Vec<TopicFieldAst>,
+    /// A top-level string or UUID field whose value picks the band, so events with one key stay in
+    /// order. Without it events are spread round robin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Partitions of the log, 1 to 1024. Fixed at creation.
+    #[serde(default = "default_topic_bands")]
+    pub bands: u32,
+    /// How long events are kept: a count and a unit (`7 days`).
+    #[serde(default = "default_topic_retention")]
+    pub retention: String,
+    #[serde(default)]
+    pub durability: TopicDurability,
+    #[serde(default)]
+    pub access: TopicAccessAst,
+    /// The consumer groups the API may use, each with the rule that admits a caller to it.
+    #[serde(default)]
+    pub groups: IndexMap<String, AccessRule>,
+}
+
+fn default_topic_bands() -> u32 {
+    4
+}
+
+fn default_topic_retention() -> String {
+    "7 days".to_string()
+}
+
+/// How hard `pg_topics` works to keep an acknowledged event: `relaxed` may lose the last moments
+/// on a crash, `durable` flushes before it answers, `replicated` also waits for a standby.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TopicDurability {
+    Relaxed,
+    #[default]
+    Durable,
+    Replicated,
+}
+
+impl TopicDurability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TopicDurability::Relaxed => "relaxed",
+            TopicDurability::Durable => "durable",
+            TopicDurability::Replicated => "replicated",
+        }
+    }
+}
+
+/// One field of an event, or of an object inside it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicFieldAst {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: TopicEventType,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// The types an event field takes in slice 1: scalars, string unions, objects and arrays.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TopicEventType {
+    String,
+    Number,
+    Boolean,
+    Uuid,
+    Timestamp,
+    /// A union of string literals (`"placed" | "paid"`).
+    Literals {
+        values: Vec<String>,
+    },
+    Object {
+        fields: Vec<TopicFieldAst>,
+    },
+    Array {
+        items: Box<TopicEventType>,
+    },
+}
+
+/// Who may publish to and read from a topic. A `None` is denied to every caller but the service
+/// role, as an operation a model or a channel leaves out is.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicAccessAst {
+    #[serde(default)]
+    pub publish: Option<AccessRule>,
+    #[serde(default)]
+    pub subscribe: Option<AccessRule>,
 }
 
 /// A SQL tool the app MCP serves, as the CLI sends it in `mcp_tools`: a name, typed arguments and

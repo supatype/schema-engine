@@ -31,6 +31,8 @@ pub mod sso;
 pub mod storage;
 pub mod studio_guard;
 pub mod tenancy;
+pub mod topic_validator;
+pub mod topics;
 pub mod triggers;
 pub mod type_checks;
 pub mod versions;

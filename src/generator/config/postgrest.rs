@@ -27,8 +27,14 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<Value> {
         })
         .collect();
 
+    let mut schemas = vec![schema];
+    if !ast.topics.is_empty() {
+        // The functions that guard each topic: callable at `/rpc/*` with `Content-Profile: topics`.
+        schemas.push(crate::parser::topics::SCHEMA);
+    }
+
     Ok(json!({
-        "db-schemas": [schema],
+        "db-schemas": schemas,
         "db-extra-search-path": EXTRA_SEARCH_PATH,
         "tables": tables,
     }))

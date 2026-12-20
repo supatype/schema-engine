@@ -11,6 +11,7 @@ pub mod relation_columns;
 pub mod resolver;
 pub mod table_names;
 pub mod tenancy;
+pub mod topics;
 pub mod v2;
 pub mod validator;
 

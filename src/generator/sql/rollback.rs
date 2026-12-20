@@ -266,6 +266,13 @@ fn rollback_op(
         Operation::RelocateExtension { name, from, .. } => {
             super::extensions::relocate_sql(name, from)
         }
+        // A topic's log cannot be put back: the rollback says so rather than make an empty one.
+        Operation::RecreateTopic { topic, .. } | Operation::DropTopic { topic, .. } => {
+            warning(&format!(
+                "Cannot automatically roll back the loss of topic {}'s log. Restore from backup.",
+                quote_ident(topic)
+            ))
+        }
     };
     Ok(Some(sql))
 }
@@ -502,6 +509,8 @@ fn forward_description(op: &Operation) -> String {
         }
         Operation::EnableExtension { name, .. } => format!("enable extension {name}"),
         Operation::RelocateExtension { name, to, .. } => format!("move extension {name} to {to}"),
+        Operation::RecreateTopic { topic, .. } => format!("recreate topic {topic}"),
+        Operation::DropTopic { topic, .. } => format!("drop topic {topic}"),
     }
 }
 

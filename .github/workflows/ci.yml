@@ -322,6 +322,7 @@ jobs:
             --test grant_ledger_tests \
             --test role_access_tests \
             --test realtime_channels_tests \
+            --test topics_tests \
             --test storage_folder_rule_tests \
             --test rls_ledger_tests \
             --test column_ledger_tests \

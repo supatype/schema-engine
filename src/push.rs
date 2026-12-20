@@ -1654,6 +1654,9 @@ struct Refresh<'p> {
     /// schema changed: a hand edit of one is put back, and an engine that adds them reaches a
     /// project that has nothing else to apply.
     realtime_sql: String,
+    /// The `topics` functions, the same way. Empty when no topic is declared: a push that drops one
+    /// is not up to date, and renders them through the migration.
+    topics_sql: String,
     admin_cfg: serde_json::Value,
     schema_snap: serde_json::Value,
     audit: &'p crate::state::audit::PushAudit,
@@ -1687,6 +1690,11 @@ impl<'p> Refresh<'p> {
                 &plan.schema,
             ),
             realtime_sql: crate::generator::sql::realtime::generate(&plan.ast, &plan.schema),
+            topics_sql: if plan.ast.topics.is_empty() {
+                String::new()
+            } else {
+                crate::generator::sql::topics::generate(&plan.ast)
+            },
             // AST-only changes (widgets, labels) still need admin_config and the snapshot so
             // Studio and tooling see the latest schema without a DDL migration.
             admin_cfg: admin::generate(&plan.ast)?,
@@ -1715,6 +1723,7 @@ impl<'p> Refresh<'p> {
                 &self.realtime_sql,
                 "Failed to apply the realtime channel functions",
             ),
+            (&self.topics_sql, "Failed to apply the topic functions"),
         ];
         for (sql, failure) in scripts {
             if !sql.trim().is_empty() {

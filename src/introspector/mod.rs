@@ -9,6 +9,7 @@ pub mod postgres;
 pub mod realtime;
 pub mod rls;
 pub mod tables;
+pub mod topics;
 pub mod triggers;
 
 use crate::state::database_state::DatabaseState;
