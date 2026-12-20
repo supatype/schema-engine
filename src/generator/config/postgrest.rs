@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 /// Extra schemas PostgREST resolves unqualified names against, beyond the request schema.
 ///
 /// `extensions` is where a Supatype database installs its extensions; `public` covers a plain
-/// Postgres where `CREATE EXTENSION` without `SCHEMA` put them there instead — a column default of
+/// Postgres where `CREATE EXTENSION` without `SCHEMA` put them there instead - a column default of
 /// `uuid_generate_v4()` stops resolving without it.
 const EXTRA_SEARCH_PATH: &str = "public, extensions";
 
