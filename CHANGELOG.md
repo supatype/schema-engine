@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/supatype/schema-engine/compare/v0.16.0...v0.17.0) (2026-12-21)
+
+
+### Features
+
+* **topics:** declare topics in the schema and push them onto pg_topics ([#194](https://github.com/supatype/schema-engine/issues/194)) ([920a81e](https://github.com/supatype/schema-engine/commit/920a81ef3bf82d40437e350d2fa6627efe002e4c))
+
 ## [0.16.0](https://github.com/supatype/schema-engine/compare/v0.15.1...v0.16.0) (2026-12-19)
 
 
