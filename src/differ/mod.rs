@@ -13,6 +13,7 @@ pub mod renames;
 pub mod rewrites;
 pub mod rls_diff;
 pub mod table_diff;
+pub mod topic_diff;
 pub mod versions_reshape;
 
 use crate::parser::ast::{FieldAst, IndexAst, ModelAst, RelationFieldAst, SchemaAst};
@@ -283,6 +284,22 @@ pub enum Operation {
         warning: String,
         risk: Risk,
     },
+    /// A topic's queue table dropped and made again, because a setting `pg_topics` fixes at
+    /// creation changed (its bands, or the key that picks a band). Destructive: the log, and every
+    /// group's position in it, is lost.
+    RecreateTopic {
+        /// The topic's snake case name, as `topics.*` calls it.
+        topic: String,
+        /// What changed, for the person asked to consent to it.
+        reason: String,
+        risk: Risk,
+    },
+    /// A topic's queue table dropped because the schema no longer declares it. Destructive: the
+    /// log is lost.
+    DropTopic {
+        topic: String,
+        risk: Risk,
+    },
 }
 
 /// What depends on a column, captured before the column is dropped and recreated. `kind` is
@@ -358,6 +375,7 @@ pub fn diff_with_previous(
     extension_diff::diff(db, &mut ops, &mut warnings);
     table_diff::diff(ast, db, previous, &mut ops, &mut warnings)?;
     link_loss::warn(ast, db, &ops, &mut warnings);
+    topic_diff::diff(ast, db, previous, &mut ops, &mut warnings);
     rls_diff::diff(ast, db, &mut warnings)?;
     let channel_diff::Outcome {
         channels,
@@ -517,6 +535,8 @@ pub fn risk_of(op: &Operation) -> &Risk {
         | Operation::CreateVersionsTable { risk, .. }
         | Operation::ReshapeVersionsTable { risk, .. }
         | Operation::EnableExtension { risk, .. }
-        | Operation::RelocateExtension { risk, .. } => risk,
+        | Operation::RelocateExtension { risk, .. }
+        | Operation::RecreateTopic { risk, .. }
+        | Operation::DropTopic { risk, .. } => risk,
     }
 }

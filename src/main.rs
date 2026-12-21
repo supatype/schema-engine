@@ -865,6 +865,7 @@ fn risky_op_summary(op: &supatype_engine::differ::Operation) -> Option<String> {
                     }))
                 }
                 Operation::RelocateExtension { warning, .. } => Some(warning.clone()),
+                Operation::RecreateTopic { reason, .. } => Some(reason.clone()),
                 other => Some(destructive_op_summary(other)),
             }
         }
@@ -893,6 +894,10 @@ fn destructive_op_summary(op: &supatype_engine::differ::Operation) -> String {
     use supatype_engine::differ::Operation;
     match op {
         Operation::DropTable { table, .. } => format!("Drop table '{}'", table),
+        Operation::DropTopic { topic, .. } => format!("Drop topic '{topic}' (its log is lost)"),
+        Operation::RecreateTopic { topic, .. } => {
+            format!("Recreate topic '{topic}' (its log is lost)")
+        }
         Operation::DropColumn { table, column, .. } => {
             format!("Drop column '{}.{}'", table, column)
         }

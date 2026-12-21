@@ -3,4 +3,5 @@ pub mod augmentation;
 pub mod client;
 pub mod relationships;
 pub mod seed;
+pub mod topics;
 pub mod types;

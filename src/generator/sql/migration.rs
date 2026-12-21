@@ -300,6 +300,27 @@ fn render_realtime_lines(ast: &SchemaAst, schema: &str) -> Vec<String> {
     ]
 }
 
+/// Topics: the extension, the `topics` schema, the functions that guard each queue table, and the
+/// queue tables themselves. Emitted when the schema declares a topic, or when this push drops one,
+/// so the functions lose the dropped topic's branch.
+///
+/// Creating a missing queue table is part of the script; dropping one, or making it again, is the
+/// differ's operation (`differ::topic_diff`), which ran above and needs the consent it asks for.
+fn render_topic_lines(diff: &DiffOutput, ast: &SchemaAst) -> Vec<String> {
+    let drops_topic = diff
+        .operations
+        .iter()
+        .any(|op| matches!(op, Operation::DropTopic { .. }));
+    if ast.topics.is_empty() && !drops_topic {
+        return Vec::new();
+    }
+    vec![
+        "-- Topics: pg_topics queue tables and the functions that guard them".into(),
+        crate::generator::sql::topics::generate(ast).trim().into(),
+        String::new(),
+    ]
+}
+
 /// The schema's names for each end of a relation, in the `@graphql` directive pg_graphql reads
 /// from the key's comment. Re-asserted on every push, after the reconcile's additions, which make
 /// the keys; a key whose comment already holds its directive is not touched.
@@ -350,6 +371,7 @@ fn render_reasserted_lines(
     let mut lines = render_membership_lines(ast, schema);
     lines.extend(render_can_function_lines(ast, schema));
     lines.extend(render_realtime_lines(ast, schema));
+    lines.extend(render_topic_lines(diff, ast));
 
     // One tier or the other, never both. Labels *and* views would give every deployment the views'
     // weaker aggregate behaviour, and the extension rejects the whole-row references the write
@@ -471,7 +493,9 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
             | Operation::CreateVersionsTable { risk, .. }
             | Operation::ReshapeVersionsTable { risk, .. }
             | Operation::EnableExtension { risk, .. }
-            | Operation::RelocateExtension { risk, .. } => match risk {
+            | Operation::RelocateExtension { risk, .. }
+            | Operation::RecreateTopic { risk, .. }
+            | Operation::DropTopic { risk, .. } => match risk {
                 Risk::Safe => "safe",
                 Risk::Cautious => "cautious",
                 Risk::Destructive => "destructive",
@@ -1079,6 +1103,10 @@ fn op_description(op: &Operation) -> String {
         Operation::RelocateExtension { name, from, to, .. } => {
             format!("Move extension: {name} from {from} to {to}")
         }
+        Operation::RecreateTopic { topic, .. } => {
+            format!("Recreate topic (its log is lost): {topic}")
+        }
+        Operation::DropTopic { topic, .. } => format!("Drop topic (its log is lost): {topic}"),
     }
 }
 
@@ -1357,6 +1385,12 @@ fn render_operation_reconciled(
         Operation::RelocateExtension { name, to, .. } => {
             Ok(super::extensions::relocate_sql(name, to))
         }
+        Operation::RecreateTopic { topic, .. } => Ok(super::topics::drop_topic_sql(topic)),
+        Operation::DropTopic { topic, .. } => Ok(format!(
+            "{}\n{}",
+            super::topics::drop_topic_sql(topic),
+            super::topics::drop_validator_sql(topic)
+        )),
     }
 }
 

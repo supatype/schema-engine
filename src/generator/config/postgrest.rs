@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 /// Extra schemas PostgREST resolves unqualified names against, beyond the request schema.
 ///
 /// `extensions` is where a Supatype database installs its extensions; `public` covers a plain
-/// Postgres where `CREATE EXTENSION` without `SCHEMA` put them there instead — a column default of
+/// Postgres where `CREATE EXTENSION` without `SCHEMA` put them there instead - a column default of
 /// `uuid_generate_v4()` stops resolving without it.
 const EXTRA_SEARCH_PATH: &str = "public, extensions";
 
@@ -27,8 +27,14 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<Value> {
         })
         .collect();
 
+    let mut schemas = vec![schema];
+    if !ast.topics.is_empty() {
+        // The functions that guard each topic: callable at `/rpc/*` with `Content-Profile: topics`.
+        schemas.push(crate::parser::topics::SCHEMA);
+    }
+
     Ok(json!({
-        "db-schemas": [schema],
+        "db-schemas": schemas,
         "db-extra-search-path": EXTRA_SEARCH_PATH,
         "tables": tables,
     }))

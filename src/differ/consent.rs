@@ -127,6 +127,8 @@ fn operation_key(op: &Operation) -> String {
         Operation::ReshapeVersionsTable { table, .. } => ("reshape_versions_table", table.clone()),
         Operation::EnableExtension { name, .. } => ("enable_extension", name.clone()),
         Operation::RelocateExtension { name, .. } => ("relocate_extension", name.clone()),
+        Operation::RecreateTopic { topic, .. } => ("recreate_topic", topic.clone()),
+        Operation::DropTopic { topic, .. } => ("drop_topic", topic.clone()),
     };
     format!("{kind}:{target}")
 }
