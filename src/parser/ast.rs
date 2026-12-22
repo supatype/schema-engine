@@ -611,6 +611,24 @@ pub struct BlockDefinitionAst {
     /// Fields within this block, keyed by field name.
     #[serde(default)]
     pub fields: IndexMap<String, FieldAst>,
+    /// Which of this block's fields Studio shows on the block's collapsed card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<BlockPreviewAst>,
+}
+
+/// The fields a block's card shows in Studio. Each names a field of the same block.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockPreviewAst {
+    /// Text-like field shown as the card's heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Text-like field shown under the heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Image field shown as the card's thumbnail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -612,12 +612,16 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                                 field
                             })
                             .collect();
-                        json!({
+                        let mut block = json!({
                             "name": bd.name,
                             "label": bd.label.as_deref().unwrap_or(&to_label(&bd.name)),
                             "icon": bd.icon,
                             "fields": block_fields,
-                        })
+                        });
+                        if let Some(preview) = &bd.preview {
+                            block["preview"] = json!(preview);
+                        }
+                        block
                     })
                     .collect();
                 let mut entry = json!({
