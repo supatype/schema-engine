@@ -114,7 +114,8 @@ jobs:
             --test table_name_collision_tests \
             --test sql_quote_lint \
             --test relation_columns_tests \
-            --test relation_columns_lint
+            --test relation_columns_lint \
+            --test studio_settings_tests
 
   sdk-exec:
     name: SDK Exec Tests (${{ matrix.os }})

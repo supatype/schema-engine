@@ -65,7 +65,7 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
 
     let storage_buckets = serde_json::to_value(&ast.storage_buckets).unwrap_or_else(|_| json!([]));
 
-    Ok(json!({
+    let config = json!({
         "version": 1,
         "localization": localization,
         "navigation": navigation,
@@ -86,7 +86,20 @@ pub fn generate(ast: &SchemaAst) -> Result<Value> {
             }),
             _ => Value::Null,
         },
-    }))
+    });
+    Ok(with_studio_settings(config, ast))
+}
+
+/// `config` with the project's Studio settings added, so the copy a push stores is the one
+/// Studio needs. A key the engine derives from the schema keeps the engine's value: a setting
+/// never replaces the models or navigation Studio is built from.
+fn with_studio_settings(mut config: Value, ast: &SchemaAst) -> Value {
+    if let Some(root) = config.as_object_mut() {
+        for (key, value) in &ast.studio {
+            root.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    config
 }
 
 // ─── Model config builder ─────────────────────────────────────────────────────

@@ -66,7 +66,18 @@ pub fn deserialize_schema(value: &Value) -> Result<SchemaAst> {
         warnings: deserialize_optional_string_vec(value, "warnings"),
         rename_journal: deserialize_optional_vec(value, "renameJournal")?,
         recorded_names: Default::default(),
+        studio: deserialize_studio(value)?,
     })
+}
+
+/// The `studio` settings object, empty when absent or null. Anything else is refused, so a
+/// settings value the CLI got wrong fails the push instead of vanishing from Studio.
+fn deserialize_studio(value: &Value) -> Result<serde_json::Map<String, Value>> {
+    match value.get("studio") {
+        None | Some(Value::Null) => Ok(serde_json::Map::new()),
+        Some(Value::Object(settings)) => Ok(settings.clone()),
+        Some(_) => bail!("invalid \"studio\" settings: expected an object"),
+    }
 }
 
 fn deserialize_optional_vec<T: for<'de> Deserialize<'de>>(

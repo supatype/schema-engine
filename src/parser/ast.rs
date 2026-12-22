@@ -44,6 +44,12 @@ pub struct SchemaAst {
     /// indexes, which keep them (F2d). Filled by a push from the database, never parsed or
     /// serialized; empty everywhere else, where names are chosen from the schema alone.
     pub recorded_names: crate::managed::RecordedNames,
+    /// Studio settings from the project config that the schema cannot express: which roles may
+    /// open Studio, where each model renders, and the like. The CLI sends them beside the schema
+    /// so a push records them in the stored admin config, which is the copy the API server serves
+    /// to Studio. Read on the way in and never serialized, so they stay out of the stored schema
+    /// snapshot. Empty when the project sent none.
+    pub studio: serde_json::Map<String, serde_json::Value>,
 }
 
 impl SchemaAst {
