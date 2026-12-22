@@ -199,11 +199,15 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
                 .blocks
                 .iter()
                 .map(|bd| {
-                    json!({
+                    let mut block = json!({
                         "name": bd.name,
                         "label": bd.label,
                         "icon": bd.icon,
-                    })
+                    });
+                    if let Some(preview) = &bd.preview {
+                        block["preview"] = json!(preview);
+                    }
+                    block
                 })
                 .collect();
             json!({

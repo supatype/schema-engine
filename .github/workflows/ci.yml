@@ -96,6 +96,7 @@ jobs:
             --test admin_composite_relation_tests \
             --test admin_default_sort_tests \
             --test admin_geopoint_widget_tests \
+            --test block_preview_tests \
             --test generated_types_contract_tests \
             --test generated_types_relationships_tests \
             --test generated_types_blocks_tests \
