@@ -2227,20 +2227,6 @@ async fn apply_statements(
     plan.inputs.assert_current(&now)?;
     reassert_auth_helpers(tx).await?;
     crate::online::refuse_missing_auth_users(tx, &plan.reconcile.actions).await?;
-    let moved: Vec<(&str, &str)> = plan
-        .block_moves
-        .iter()
-        .map(|m| (m.column.table.as_str(), m.column.column.as_str()))
-        .collect();
-    crate::online::refuse_broken_rows(
-        tx,
-        &plan.reconcile.actions,
-        &rendered.migration.after_commit.validations,
-        &moved,
-    )
-    .await
-    .context("Failed to apply migration")?;
-
     if let Err(e) = (&mut *tx)
         .execute(sqlx::raw_sql(&rendered.apply_body))
         .await
@@ -2260,6 +2246,15 @@ async fn apply_statements(
         }
         return Err(anyhow::anyhow!(msg).context("Failed to apply migration"));
     }
+    // After the block moves in the script above, so rows they rewrite are counted as rewritten, and
+    // before commit, so a refusal rolls the whole push back.
+    crate::online::refuse_broken_rows(
+        tx,
+        &plan.reconcile.actions,
+        &rendered.migration.after_commit.validations,
+    )
+    .await
+    .context("Failed to apply migration")?;
     // Before the push reads back what it made, so the ledger records the owner it will keep.
     crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
     crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;

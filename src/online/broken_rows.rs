@@ -8,24 +8,21 @@ use crate::desired::ObjectKey;
 use crate::introspector::fingerprint::ObjectKind;
 use crate::sql_quote::quote_qualified;
 
-/// Before anything is applied, refuses when rows already break a key or check this push adds
+/// Once the migration's statements have run (the block moves included, so rows they rewrite are
+/// counted as rewritten) and before commit, refuses when rows break a key or check this push adds
 /// `NOT VALID` (one of `validations` that an action of `actions` places): it would be validated
-/// only after commit, and fail there with the rest applied. A count the database cannot make (a
+/// only after commit, and fail there with the rest applied. The refusal rolls the push back. A count the database cannot make (a
 /// column this push adds, a key this cannot read) is left to the validation.
 pub async fn refuse_broken_rows(
     tx: &mut PgConnection,
     actions: &[crate::ledger::reconcile::Action],
     validations: &[ObjectKey],
-    moved: &[(&str, &str)],
 ) -> Result<()> {
     for key in validations {
         let placed = actions.iter().find(|a| a.key() == key && a.is_change());
         let Some(create_sql) = placed.and_then(|a| a.create_sql()) else {
             continue;
         };
-        if moved_by_this_push(key, create_sql, moved) {
-            continue;
-        }
         let Some(count_sql) = broken_rows_sql(key, create_sql) else {
             continue;
         };
@@ -41,15 +38,6 @@ pub async fn refuse_broken_rows(
         }
     }
     Ok(())
-}
-
-/// Whether the check holds a column whose rows this same push rewrites before it validates the
-/// check, as it does for flat block entries. Counting the rows now would refuse the very push that
-/// fixes them; the validation after commit still sees them as moved.
-fn moved_by_this_push(key: &ObjectKey, create_sql: &str, moved: &[(&str, &str)]) -> bool {
-    moved.iter().any(|(table, column)| {
-        key.parent == *table && create_sql.contains(&crate::sql_quote::quote_ident(column))
-    })
 }
 
 /// What to say about `rows` rows that break `key`. A key to `auth.users` is the one a

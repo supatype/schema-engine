@@ -294,36 +294,22 @@ async fn section_bodies(pool: &sqlx::PgPool) -> Vec<(Option<Value>, String)> {
         .expect("read sections")
 }
 
-/// Only the flat entry naming a declared block is moved. Everything else is kept as it was, the
-/// rows holding nothing to move are not rewritten, and what was left is said.
+/// The rows this test keeps on purpose (a type the schema does not declare, entries that are not
+/// objects) are what the blocks CHECK refuses. The flat entry the push would move does not hide
+/// them: the rows are counted once the move has run, and the refusal rolls the whole push back, so
+/// nothing is moved and nothing is left half applied.
 #[tokio::test]
-async fn only_flat_entries_of_declared_blocks_are_moved() {
+async fn rows_the_move_leaves_broken_refuse_the_whole_push() {
     with_integration_pool(|pool| async move {
         seed_sections(&pool).await;
         let before = section_bodies(&pool).await;
-        // The rows this test keeps on purpose (a type the schema does not declare, entries that are
-        // not objects) are what the blocks CHECK refuses. The push still moves the flat entries, and
-        // then says the CHECK cannot be validated against what it left, as it should.
-        let pushed = common::push(&pool, &schema()).await;
-        let refusal = pushed.expect_err("the rows left alone break the new check");
-        assert!(
-            format!("{refusal:#}").contains("could not be validated"),
-            "{refusal:#}"
-        );
-        let after = section_bodies(&pool).await;
-
-        let moved = json!([
-            {"type": "hero", "data": {"heading": {"en": "Hi"}}},
-            {"type": "speakerGrid", "data": {"limit": 3}}
-        ]);
-        for (i, ((was, was_xmin), (is, is_xmin))) in before.iter().zip(&after).enumerate() {
-            if i == 5 {
-                assert_eq!(is.as_ref(), Some(&moved));
-            } else {
-                assert_eq!(is, was, "row {} is kept", i + 1);
-                assert_eq!(is_xmin, was_xmin, "row {} is not rewritten", i + 1);
-            }
-        }
+        let refusal = common::push(&pool, &schema())
+            .await
+            .expect_err("the rows left alone break the new check");
+        let said = format!("{refusal:#}");
+        assert!(said.contains("row(s) of section break"), "{said}");
+        assert!(!said.contains("could not be validated"), "{said}");
+        assert_eq!(section_bodies(&pool).await, before, "nothing was applied");
     })
     .await;
 }
