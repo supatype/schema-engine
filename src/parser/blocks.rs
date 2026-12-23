@@ -31,22 +31,37 @@ struct Position<'a> {
     path: String,
     depth: usize,
     locale_root: Option<String>,
-    /// The fields of this position's blocks sit directly in a localized `Blocks` field, where a
-    /// localized field is what the extractor's `autoLocalize` has always written, so it is allowed.
-    legacy: bool,
-    /// This field's own `localized` flag is that legacy one.
-    tolerate: bool,
+    /// The field at this position sits directly in a localized `Blocks` field, where a localized
+    /// field is what the extractor's `autoLocalize` has always written, so it is allowed. Set by
+    /// the parent, for the fields of its blocks, and by nothing else.
+    tolerate_localized: bool,
 }
 
-impl Position<'_> {
-    fn child(&self, field: &str) -> Position<'_> {
+impl<'a> Position<'a> {
+    /// The position of field `field` of a block held at this one.
+    fn child(&self, field: &str) -> Position<'a> {
         Position {
-            model: self.model,
             path: format!("{}.{field}", self.path),
-            depth: self.depth,
             locale_root: self.locale_root.clone(),
-            legacy: false,
-            tolerate: self.legacy,
+            ..*self
+        }
+    }
+
+    /// The position of the blocks of `field`, a union at this position: one level deeper, inside
+    /// the nearest stored-per-locale container (this field, when it is the first), and one that
+    /// tolerates a localized field only directly in a localized `Blocks`.
+    fn into_union(&self, field: &FieldAst) -> Position<'a> {
+        let localized = is_localized(field);
+        let starts_locale = self.locale_root.is_none() && localized;
+        Position {
+            path: self.path.clone(),
+            depth: self.depth + 1,
+            locale_root: self
+                .locale_root
+                .clone()
+                .or_else(|| localized.then(|| self.path.clone())),
+            tolerate_localized: starts_locale && matches!(field, FieldAst::Blocks(_)),
+            ..*self
         }
     }
 }
@@ -59,8 +74,7 @@ pub fn validate_blocks(model: &ModelAst) -> Result<()> {
             path: format!("{}.{name}", model.name),
             depth: 0,
             locale_root: None,
-            legacy: false,
-            tolerate: false,
+            tolerate_localized: false,
         };
         walk_field(&at, field)?;
     }
@@ -79,7 +93,7 @@ pub fn union_of(field: &FieldAst) -> Option<&[BlockDefinitionAst]> {
 
 fn walk_field(at: &Position<'_>, field: &FieldAst) -> Result<()> {
     if let Some(root) = &at.locale_root {
-        if is_localized(field) && !at.tolerate {
+        if is_localized(field) && !at.tolerate_localized {
             bail!(
                 "Model '{}': '{}' is localized inside '{root}', which is already stored per \
                  locale. That is a locale inside a locale. Drop Localized<> from '{}', or let \
@@ -112,21 +126,7 @@ fn walk_field(at: &Position<'_>, field: &FieldAst) -> Result<()> {
             at.path
         );
     }
-    let locale_root = match (&at.locale_root, is_localized(field)) {
-        (Some(root), _) => Some(root.clone()),
-        (None, true) => Some(at.path.clone()),
-        (None, false) => None,
-    };
-    let starts_locale = at.locale_root.is_none() && is_localized(field);
-    let inside = Position {
-        model: at.model,
-        path: at.path.clone(),
-        depth,
-        locale_root,
-        legacy: starts_locale && is_blocks,
-        tolerate: false,
-    };
-    walk_union(&inside, blocks)
+    walk_union(&at.into_union(field), blocks)
 }
 
 fn walk_union(at: &Position<'_>, blocks: &[BlockDefinitionAst]) -> Result<()> {
