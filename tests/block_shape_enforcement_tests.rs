@@ -371,9 +371,21 @@ async fn narrowing_a_union_checks_the_rows_already_stored() {
         let err = push(&pool, &body_allowing(&["note"]))
             .await
             .expect_err("a stored quote must stop the push that removes quote from the union");
+        // The rows are counted once the new validator exists and before commit, so the refusal
+        // names them and rolls the whole push back: the wide union is still the one enforced.
+        let said = format!("{err:#}");
         assert!(
-            format!("{err:#}").contains("could not be validated"),
-            "the refusal should be the failed validation of the stored rows: {err:#}"
+            said.contains("row(s) of pages break") && said.contains("Nothing was applied"),
+            "the refusal should name the stored rows that break the narrower union: {said}"
+        );
+        assert!(
+            accepts(
+                &pool,
+                "body",
+                Some(&doc(vec![block_node(entry("quote", json!({})))]))
+            )
+            .await,
+            "the refused push left the wide union in force"
         );
 
         sqlx::raw_sql("DELETE FROM public.pages WHERE true")
