@@ -99,6 +99,7 @@ jobs:
             --test block_preview_tests \
             --test block_validation_tests \
             --test block_validator_sql_tests \
+            --test admin_nested_block_types_tests \
             --test generated_types_rich_text_blocks_tests \
             --test generated_types_contract_tests \
             --test generated_types_relationships_tests \

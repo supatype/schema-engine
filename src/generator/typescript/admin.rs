@@ -1,7 +1,7 @@
 use crate::parser::accessors::{field_annotations, junction_side_columns, JunctionSide};
 use crate::parser::ast::{
-    scalar_of, DefaultValueAst, FieldAst, JunctionTableAst, ModelAst, RelationCardinality,
-    RelationFieldAst, ScalarFieldAst, SchemaAst,
+    scalar_of, BlockDefinitionAst, DefaultValueAst, FieldAst, JunctionTableAst, ModelAst,
+    RelationCardinality, RelationFieldAst, ScalarFieldAst, SchemaAst,
 };
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -574,56 +574,7 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                 fields.push(entry);
             }
             FieldAst::Blocks(b) => {
-                let block_defs: Vec<Value> = b
-                    .blocks
-                    .iter()
-                    .map(|bd| {
-                        let block_fields: Vec<Value> = bd
-                            .fields
-                            .iter()
-                            .map(|(fname, ffield)| {
-                                let localized = field_is_localized(ffield);
-                                let mut field = json!({
-                                    "name": fname,
-                                    "label": to_label(fname),
-                                    "widget": field_widget_named(ffield, fname),
-                                    "required": false,
-                                    "localized": localized,
-                                });
-                                let options: Option<Value> = match ffield {
-                                    FieldAst::Image(s) | FieldAst::File(s) => {
-                                        Some(json!({ "bucket": s.bucket }))
-                                    }
-                                    FieldAst::Enum(e) => Some(json!({ "values": e.values })),
-                                    FieldAst::Money(_) => {
-                                        Some(json!({ "currency": true, "step": "0.01" }))
-                                    }
-                                    FieldAst::Vector(v) => {
-                                        Some(json!({ "dimensions": v.dimensions }))
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(opts) = options {
-                                    field["options"] = opts;
-                                }
-                                if localized {
-                                    field["defaultLocale"] = json!(default_locale);
-                                }
-                                field
-                            })
-                            .collect();
-                        let mut block = json!({
-                            "name": bd.name,
-                            "label": bd.label.as_deref().unwrap_or(&to_label(&bd.name)),
-                            "icon": bd.icon,
-                            "fields": block_fields,
-                        });
-                        if let Some(preview) = &bd.preview {
-                            block["preview"] = json!(preview);
-                        }
-                        block
-                    })
-                    .collect();
+                let block_defs = block_types(&b.blocks, default_locale);
                 let mut entry = json!({
                     "name": name,
                     "label": to_label(name),
@@ -701,6 +652,9 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                     }
                     FieldAst::Money(_) => Some(json!({ "currency": true, "step": "0.01" })),
                     FieldAst::Vector(v) => Some(json!({ "dimensions": v.dimensions })),
+                    FieldAst::RichText(r) if !r.blocks.is_empty() => {
+                        Some(json!({ "blockTypes": block_types(&r.blocks, default_locale) }))
+                    }
                     _ => None,
                 };
                 if let Some(opts) = options {
@@ -721,6 +675,60 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
     }
 
     fields
+}
+
+/// The block types of one union, in the shape Studio reads from `options.blockTypes`: each block's
+/// name, label, icon and fields, and its `preview` hint when it has one. A field of a block that
+/// holds blocks of its own (a `Blocks` field, or rich text that allows blocks) carries its own
+/// `options.blockTypes`, so the shape is the same at every depth.
+fn block_types(blocks: &[BlockDefinitionAst], default_locale: &str) -> Vec<Value> {
+    blocks
+        .iter()
+        .map(|bd| {
+            let fields: Vec<Value> = bd
+                .fields
+                .iter()
+                .map(|(name, field)| block_field(name, field, default_locale))
+                .collect();
+            let mut block = json!({
+                "name": bd.name,
+                "label": bd.label.as_deref().unwrap_or(&to_label(&bd.name)),
+                "icon": bd.icon,
+                "fields": fields,
+            });
+            if let Some(preview) = &bd.preview {
+                block["preview"] = json!(preview);
+            }
+            block
+        })
+        .collect()
+}
+
+/// One field of a block: its widget, whether it is localized, and the options its kind needs.
+fn block_field(name: &str, field: &FieldAst, default_locale: &str) -> Value {
+    let localized = field_is_localized(field);
+    let mut entry = json!({
+        "name": name,
+        "label": to_label(name),
+        "widget": field_widget_named(field, name),
+        "required": false,
+        "localized": localized,
+    });
+    let options: Option<Value> = match field {
+        FieldAst::Image(s) | FieldAst::File(s) => Some(json!({ "bucket": s.bucket })),
+        FieldAst::Enum(e) => Some(json!({ "values": e.values })),
+        FieldAst::Money(_) => Some(json!({ "currency": true, "step": "0.01" })),
+        FieldAst::Vector(v) => Some(json!({ "dimensions": v.dimensions })),
+        other => crate::parser::blocks::union_of(other)
+            .map(|blocks| json!({ "blockTypes": block_types(blocks, default_locale) })),
+    };
+    if let Some(options) = options {
+        entry["options"] = options;
+    }
+    if localized {
+        entry["defaultLocale"] = json!(default_locale);
+    }
+    entry
 }
 
 /// Resolve a relation's target to the PostgREST table name (public schema).
