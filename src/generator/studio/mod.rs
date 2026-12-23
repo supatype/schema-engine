@@ -1,3 +1,4 @@
+use crate::generator::typescript::admin::block_head;
 use crate::parser::ast::{BlockDefinitionAst, FieldAst, RelationCardinality, SchemaAst};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -258,14 +259,7 @@ fn block_defs(blocks: &[BlockDefinitionAst]) -> Vec<Value> {
     blocks
         .iter()
         .map(|bd| {
-            let mut block = json!({
-                "name": bd.name,
-                "label": bd.label,
-                "icon": bd.icon,
-            });
-            if let Some(preview) = &bd.preview {
-                block["preview"] = json!(preview);
-            }
+            let mut block = block_head(bd);
             let nested: Vec<Value> = bd
                 .fields
                 .iter()

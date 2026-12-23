@@ -152,3 +152,21 @@ fn a_localised_block_field_in_a_shared_rich_text_document_stays_localised() {
     assert_eq!(heading["localized"], true, "{heading}");
     assert_eq!(heading["defaultLocale"], "en");
 }
+
+/// A block with no declared label is labelled from its name in both configs, so Studio shows the
+/// same title wherever it reads it from.
+#[test]
+fn the_admin_and_studio_configs_label_a_block_alike() {
+    let hero = block("heroBanner", &[("heading", text(false))]);
+    let schema = parser::parse(&page_schema(&[("sections", blocks(&[hero], false))])).unwrap();
+    let admin_config = admin::generate(&schema).unwrap();
+    let admin_fields = fields_of(&admin_config);
+    let studio_config = studio::generate(&schema).unwrap();
+    let studio_fields = fields_of(&studio_config);
+    let in_admin = &field(&admin_fields, "sections")["options"]["blockTypes"][0];
+    let in_studio = &field(&studio_fields, "sections")["blocks"][0];
+    assert_eq!(in_admin["label"], "Hero banner");
+    for key in ["name", "label", "icon"] {
+        assert_eq!(in_admin[key], in_studio[key], "{key}");
+    }
+}

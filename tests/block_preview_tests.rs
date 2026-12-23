@@ -199,6 +199,6 @@ fn the_studio_config_carries_a_hint_and_omits_it_when_absent() {
     assert!(block.as_object().unwrap().get("preview").is_none());
     assert_eq!(
         block,
-        json!({ "name": "hero", "label": null, "icon": null })
+        json!({ "name": "hero", "label": "Hero", "icon": null })
     );
 }

@@ -697,18 +697,26 @@ fn block_types(
                 .iter()
                 .map(|(name, field)| block_field(name, field, default_locale, per_locale))
                 .collect();
-            let mut block = json!({
-                "name": bd.name,
-                "label": bd.label.as_deref().unwrap_or(&to_label(&bd.name)),
-                "icon": bd.icon,
-                "fields": fields,
-            });
-            if let Some(preview) = &bd.preview {
-                block["preview"] = json!(preview);
-            }
+            let mut block = block_head(bd);
+            block["fields"] = json!(fields);
             block
         })
         .collect()
+}
+
+/// What a block definition says about itself, the same in the admin config and the Studio config: its
+/// name, its label (the declared one, else the name as a label), its icon and its `preview` hint when
+/// it has one. What its fields look like is each config's own.
+pub fn block_head(bd: &BlockDefinitionAst) -> Value {
+    let mut head = json!({
+        "name": bd.name,
+        "label": bd.label.as_deref().unwrap_or(&to_label(&bd.name)),
+        "icon": bd.icon,
+    });
+    if let Some(preview) = &bd.preview {
+        head["preview"] = json!(preview);
+    }
+    head
 }
 
 /// One field of a block: its widget, whether it is localized, and the options its kind needs.
