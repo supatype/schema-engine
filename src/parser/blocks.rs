@@ -50,7 +50,7 @@ impl<'a> Position<'a> {
     /// The position of the blocks of `field`, a union at this position: one level deeper, inside
     /// the nearest stored-per-locale container (this field, when it is the first), and one that
     /// tolerates a localized field only directly in a localized `Blocks`.
-    fn into_union(&self, field: &FieldAst) -> Position<'a> {
+    fn union_of_field(&self, field: &FieldAst) -> Position<'a> {
         let localized = is_localized(field);
         let starts_locale = self.locale_root.is_none() && localized;
         Position {
@@ -126,7 +126,7 @@ fn walk_field(at: &Position<'_>, field: &FieldAst) -> Result<()> {
             at.path
         );
     }
-    walk_union(&at.into_union(field), blocks)
+    walk_union(&at.union_of_field(field), blocks)
 }
 
 fn walk_union(at: &Position<'_>, blocks: &[BlockDefinitionAst]) -> Result<()> {
