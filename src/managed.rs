@@ -591,8 +591,8 @@ mod engine {
 
     pub(super) use crate::differ::column_diff::field_is_primary_key;
 
-    pub(super) fn has_bounds(field: &FieldAst, column: &str) -> bool {
-        crate::generator::sql::migration::field_check_expression(field, column).is_some()
+    pub(super) fn has_bounds(table: &str, field: &FieldAst, column: &str) -> bool {
+        crate::generator::sql::migration::field_check_expression(table, field, column).is_some()
     }
 
     /// The `CHECK` expression a model rule renders to, which a ledger row's statement records.
@@ -622,7 +622,7 @@ mod engine {
         false
     }
 
-    pub(super) fn has_bounds(_: &FieldAst, _: &str) -> bool {
+    pub(super) fn has_bounds(_: &str, _: &FieldAst, _: &str) -> bool {
         false
     }
 
@@ -924,7 +924,7 @@ impl ObjectNames {
                         ch.constraint(table, "check", Some(&column), "check")
                     });
                 }
-                if engine::has_bounds(field, &column) {
+                if engine::has_bounds(table, field, &column) {
                     self.pick(table, "bounds", &column, || {
                         ch.constraint(table, "check", Some(&column), "bounds")
                     });

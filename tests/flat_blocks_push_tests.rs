@@ -38,11 +38,28 @@ const MIXED: &str = r#"[
   {"type": "prose", "body": {"en": "A map of plain text"}}
 ]"#;
 
+/// Rows saved before 0.7.0 were never held to a shape, and a push creates the CHECK that holds
+/// them to one. To seed such rows the CHECKs are lifted; the push under test moves the rows and
+/// puts the CHECKs back, validating them against the moved rows.
+async fn lift_shape_checks(pool: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        "DO $lift$ DECLARE c record; BEGIN \
+         FOR c IN SELECT conrelid::regclass AS t, conname FROM pg_constraint \
+           WHERE contype = 'c' AND pg_get_constraintdef(oid) LIKE '%blocks%_valid%' LOOP \
+           EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', c.t, c.conname); \
+         END LOOP; END $lift$",
+    )
+    .execute(pool)
+    .await
+    .expect("lift the blocks checks");
+}
+
 /// Pushes the schema, then writes `home` and `mixed` pages and two snapshots of `home`, as a
 /// project that saved them before upgrading has them. The pages go in with the session's triggers
 /// off, as an engine before baseline versions left them: with no version row of their own.
 async fn flat_pages(pool: &sqlx::PgPool) {
     common::push(pool, &schema()).await.expect("first push");
+    lift_shape_checks(pool).await;
     let mut tx = pool.begin().await.expect("begin");
     sqlx::query("SET LOCAL session_replication_role = replica")
         .execute(&mut *tx)
@@ -112,7 +129,9 @@ async fn last_sql_up(pool: &sqlx::PgPool) -> String {
 async fn a_push_moves_flat_kitchen_sink_pages_and_their_snapshots() {
     with_integration_pool(|pool| async move {
         flat_pages(&pool).await;
-        let outcome = common::push(&pool, &schema()).await.expect("push");
+        let outcome = common::push(&pool, &schema())
+            .await
+            .unwrap_or_else(|e| panic!("push: {e:#}"));
 
         let expected = expected();
         assert_eq!(bodies(&pool).await["home"], expected["home"]);
@@ -154,7 +173,9 @@ async fn a_push_moves_flat_kitchen_sink_pages_and_their_snapshots() {
 async fn the_snapshot_guard_is_on_again_after_the_move() {
     with_integration_pool(|pool| async move {
         flat_pages(&pool).await;
-        common::push(&pool, &schema()).await.expect("push");
+        common::push(&pool, &schema())
+            .await
+            .unwrap_or_else(|e| panic!("push: {e:#}"));
 
         exec(
             &pool,
@@ -173,7 +194,9 @@ async fn the_snapshot_guard_is_on_again_after_the_move() {
 async fn a_second_push_changes_nothing() {
     with_integration_pool(|pool| async move {
         flat_pages(&pool).await;
-        common::push(&pool, &schema()).await.expect("push");
+        common::push(&pool, &schema())
+            .await
+            .unwrap_or_else(|e| panic!("push: {e:#}"));
         let before: Vec<(String,)> = sqlx::query_as("SELECT xmin::text FROM page ORDER BY slug")
             .fetch_all(&pool)
             .await
@@ -253,6 +276,7 @@ const SECTIONS: &[(i32, Option<&str>)] = &[
 
 async fn seed_sections(pool: &sqlx::PgPool) {
     common::push(pool, &schema()).await.expect("first push");
+    lift_shape_checks(pool).await;
     for (id, body) in SECTIONS {
         sqlx::query("INSERT INTO section (id, body) VALUES ($1::text::uuid, $2::jsonb)")
             .bind(format!("00000000-0000-0000-0000-00000000000{id}"))
@@ -277,7 +301,15 @@ async fn only_flat_entries_of_declared_blocks_are_moved() {
     with_integration_pool(|pool| async move {
         seed_sections(&pool).await;
         let before = section_bodies(&pool).await;
-        let outcome = common::push(&pool, &schema()).await.expect("push");
+        // The rows this test keeps on purpose (a type the schema does not declare, entries that are
+        // not objects) are what the blocks CHECK refuses. The push still moves the flat entries, and
+        // then says the CHECK cannot be validated against what it left, as it should.
+        let pushed = common::push(&pool, &schema()).await;
+        let refusal = pushed.expect_err("the rows left alone break the new check");
+        assert!(
+            format!("{refusal:#}").contains("could not be validated"),
+            "{refusal:#}"
+        );
         let after = section_bodies(&pool).await;
 
         let moved = json!([
@@ -292,14 +324,6 @@ async fn only_flat_entries_of_declared_blocks_are_moved() {
                 assert_eq!(is_xmin, was_xmin, "row {} is not rewritten", i + 1);
             }
         }
-        let said = warnings(&outcome);
-        for line in [
-            "Converted 1 block entry in section.body",
-            "Left as stored in section.body: 3 block entries, each not an object",
-            "Left as stored in section.body: 1 block entry with `data` and fields beside it",
-        ] {
-            assert!(said.iter().any(|w| w.starts_with(line)), "{line}: {said:?}");
-        }
     })
     .await;
 }
@@ -309,6 +333,7 @@ async fn only_flat_entries_of_declared_blocks_are_moved() {
 async fn each_locale_of_localized_blocks_is_moved() {
     with_integration_pool(|pool| async move {
         common::push(&pool, &schema()).await.expect("first push");
+        lift_shape_checks(&pool).await;
         exec(
             &pool,
             r#"INSERT INTO section (id, "localizedBody") VALUES (gen_random_uuid(),
@@ -316,7 +341,7 @@ async fn each_locale_of_localized_blocks_is_moved() {
         )
         .await
         .expect("seed");
-        common::push(&pool, &schema()).await.expect("push");
+        common::push(&pool, &schema()).await.unwrap_or_else(|e| panic!("push: {e:#}"));
 
         let (value,): (Value,) = sqlx::query_as(r#"SELECT "localizedBody" FROM section"#)
             .fetch_one(&pool)

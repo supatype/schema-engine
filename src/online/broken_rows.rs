@@ -16,12 +16,16 @@ pub async fn refuse_broken_rows(
     tx: &mut PgConnection,
     actions: &[crate::ledger::reconcile::Action],
     validations: &[ObjectKey],
+    moved: &[(&str, &str)],
 ) -> Result<()> {
     for key in validations {
         let placed = actions.iter().find(|a| a.key() == key && a.is_change());
         let Some(create_sql) = placed.and_then(|a| a.create_sql()) else {
             continue;
         };
+        if moved_by_this_push(key, create_sql, moved) {
+            continue;
+        }
         let Some(count_sql) = broken_rows_sql(key, create_sql) else {
             continue;
         };
@@ -37,6 +41,15 @@ pub async fn refuse_broken_rows(
         }
     }
     Ok(())
+}
+
+/// Whether the check holds a column whose rows this same push rewrites before it validates the
+/// check, as it does for flat block entries. Counting the rows now would refuse the very push that
+/// fixes them; the validation after commit still sees them as moved.
+fn moved_by_this_push(key: &ObjectKey, create_sql: &str, moved: &[(&str, &str)]) -> bool {
+    moved.iter().any(|(table, column)| {
+        key.parent == *table && create_sql.contains(&crate::sql_quote::quote_ident(column))
+    })
 }
 
 /// What to say about `rows` rows that break `key`. A key to `auth.users` is the one a

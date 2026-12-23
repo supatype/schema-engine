@@ -37,7 +37,8 @@ use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
 use crate::generator::sql::online::{AfterCommit, OnlineTables};
 use crate::generator::sql::{
-    constraint_helpers, field_views, grants, increment, membership, rls, storage, versions,
+    block_validators, constraint_helpers, field_views, grants, increment, membership, rls, storage,
+    versions,
 };
 use crate::generator::typescript::admin;
 use crate::introspector::fingerprint::{
@@ -1385,6 +1386,7 @@ fn created_by_parent(
         schema,
     ));
     rendered.push(constraint_helpers::generate());
+    rendered.push(block_validators::generate(ast));
 
     let mut keys = BTreeSet::new();
     for sql in rendered {
@@ -2225,10 +2227,16 @@ async fn apply_statements(
     plan.inputs.assert_current(&now)?;
     reassert_auth_helpers(tx).await?;
     crate::online::refuse_missing_auth_users(tx, &plan.reconcile.actions).await?;
+    let moved: Vec<(&str, &str)> = plan
+        .block_moves
+        .iter()
+        .map(|m| (m.column.table.as_str(), m.column.column.as_str()))
+        .collect();
     crate::online::refuse_broken_rows(
         tx,
         &plan.reconcile.actions,
         &rendered.migration.after_commit.validations,
+        &moved,
     )
     .await
     .context("Failed to apply migration")?;

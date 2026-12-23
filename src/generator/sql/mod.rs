@@ -1,6 +1,7 @@
 pub mod aggregate_versions;
 pub mod auth_functions;
 pub mod baseline_versions;
+pub mod block_validators;
 pub mod column_conversion;
 pub mod composite_functions;
 pub mod composite_links;

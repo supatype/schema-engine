@@ -593,6 +593,10 @@ fn render_forward_core(f: &Forward<'_>, after: &mut AfterCommit) -> Result<Vec<S
     // A CHECK that calls a function is validated when the table is created, so the helper
     // functions have to exist before any operation line runs, not alongside the triggers.
     lines.push(super::constraint_helpers::generate());
+    let validators = super::block_validators::generate(ast);
+    if !validators.is_empty() {
+        lines.push(validators);
+    }
     // Before the operations, because a draft view depends on every column it selects and would
     // otherwise refuse a column drop. Recreated by the versions layer at the end of this same
     // migration, so the window where they are missing is inside one transaction.
@@ -2003,6 +2007,7 @@ fn column_def(
                 localized: f.localized,
                 check: f.check.clone(),
                 validation: f.validation.clone(),
+                blocks: f.blocks.clone(),
                 ..Default::default()
             },
             false,
@@ -2058,14 +2063,20 @@ fn check_expression_parts(
     localized: bool,
     pg_type: &str,
     rich_text: bool,
+    shape: Option<String>,
 ) -> Option<String> {
-    if localized {
-        return localized_check(validation, name, pg_type, rich_text);
+    let bounds = if localized {
+        localized_check(validation, name, pg_type, rich_text)
+    } else {
+        check.map(|c| c.replace("{name}", name))
+    };
+    match (bounds, shape) {
+        (Some(bounds), Some(shape)) => Some(format!("({bounds}) AND {shape}")),
+        (bounds, shape) => bounds.or(shape),
     }
-    check.map(|c| c.replace("{name}", name))
 }
 
-pub fn field_check_expression(field: &FieldAst, name: &str) -> Option<String> {
+pub fn field_check_expression(table: &str, field: &FieldAst, name: &str) -> Option<String> {
     let (check, validation, localized, pg_type, rich_text) = match field {
         FieldAst::Slug(f) => (
             f.check.as_deref(),
@@ -2136,7 +2147,15 @@ pub fn field_check_expression(field: &FieldAst, name: &str) -> Option<String> {
         }
     };
 
-    check_expression_parts(check, validation, name, localized, &pg_type, rich_text)
+    let blocks: &[crate::parser::ast::BlockDefinitionAst] = match field {
+        FieldAst::Blocks(f) => &f.blocks,
+        FieldAst::RichText(f) => &f.blocks,
+        _ => &[],
+    };
+    let shape = super::block_validators::check_call(table, name, blocks);
+    check_expression_parts(
+        check, validation, name, localized, &pg_type, rich_text, shape,
+    )
 }
 
 /// A column's named `CONSTRAINT ... CHECK (...)` clause, or empty.
@@ -2146,7 +2165,7 @@ pub fn field_check_expression(field: &FieldAst, name: &str) -> Option<String> {
 /// bound is detected. Anonymous inline checks were only ever created, never reconciled, so
 /// tightening a bound used to produce no migration at all.
 fn render_check(names: &ObjectNames, table: &str, name: &str, field: &FieldAst) -> String {
-    field_check_expression(field, name)
+    field_check_expression(table, field, name)
         .map(|expr| {
             format!(
                 " CONSTRAINT {} CHECK ({expr})",
@@ -2277,6 +2296,7 @@ fn scalar_col(
         f.localized,
         pg_type,
         rich_text,
+        super::block_validators::check_call(table, name, &f.blocks),
     )
     .map(|expr| {
         format!(

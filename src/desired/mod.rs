@@ -43,7 +43,7 @@ use crate::generator::sql::migration::quote_ident_list;
 use crate::generator::sql::tenancy as tenancy_sql;
 use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
-    constraint_helpers,
+    block_validators, constraint_helpers,
     constraints::constraint_to_expr,
     field_views::{render_field_views, FieldViewTable},
     grants::{revoke_all_sql, table_grants},
@@ -98,7 +98,7 @@ pub(crate) fn expected_checks(model: &ModelAst, names: &ObjectNames) -> Vec<Expe
             if col.is_empty() {
                 continue;
             }
-            let Some(expression) = field_check_expression(field, &col) else {
+            let Some(expression) = field_check_expression(table, field, &col) else {
                 continue;
             };
             out.push(ExpectedCheck {
@@ -1231,6 +1231,7 @@ impl<'a> Builder<'a> {
     /// any table because a `CHECK` that calls one is validated at `CREATE TABLE`.
     fn constraint_helpers(&mut self) {
         self.attributed_script(&constraint_helpers::generate());
+        self.attributed_script(&block_validators::generate(self.ast));
     }
 
     /// The `_platform` functions every push has (Phase 4.2).
