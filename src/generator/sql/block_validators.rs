@@ -29,6 +29,7 @@ use crate::managed::make_object_name;
 use crate::parser::accessors::column_names_for;
 use crate::parser::ast::{BlockDefinitionAst, FieldAst, ModelAst, SchemaAst};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
+use sha2::{Digest, Sha256};
 
 /// The node type a block has inside a rich text document.
 const BLOCK_NODE_TYPE: &str = "supatype-block";
@@ -56,19 +57,39 @@ fn shape_of(field: &FieldAst) -> Option<Shape<'_>> {
     }
 }
 
-/// The name of the validator for `table.column`.
-pub fn validator_name(table: &str, column: &str) -> String {
-    make_object_name(&format!("blocks_{table}"), Some(column), "valid")
+/// The name of the validator for `table.column` holding `shape`. It ends in a short hash of the
+/// function body, so a changed union is a changed name: the column's `CHECK` text changes with it,
+/// the differ re-adds the constraint, and the rows already stored are validated again. The
+/// function an earlier shape had is no longer desired, so the same push drops it.
+fn validator_name(table: &str, column: &str, shape: &Shape<'_>) -> String {
+    let digest = Sha256::digest(validator_expr(shape).as_bytes());
+    let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    make_object_name(
+        &format!("blocks_{table}"),
+        Some(column),
+        &format!("valid_{hash}"),
+    )
 }
 
 /// The call a column's `CHECK` makes, or `None` for a column that declares no blocks.
-pub fn check_call(table: &str, column: &str, blocks: &[BlockDefinitionAst]) -> Option<String> {
+pub fn check_call(
+    table: &str,
+    column: &str,
+    blocks: &[BlockDefinitionAst],
+    rich_text: bool,
+    localized: bool,
+) -> Option<String> {
     if blocks.is_empty() {
         return None;
     }
+    let shape = Shape {
+        blocks,
+        rich_text,
+        localized,
+    };
     Some(format!(
         "{}({})",
-        quote_qualified(HELPER_SCHEMA, &validator_name(table, column)),
+        quote_qualified(HELPER_SCHEMA, &validator_name(table, column, &shape)),
         quote_ident(column)
     ))
 }
@@ -95,7 +116,7 @@ fn model_functions(model: &ModelAst) -> Vec<String> {
             continue;
         };
         for column in column_names_for(name, field) {
-            let function = quote_qualified(HELPER_SCHEMA, &validator_name(table, &column));
+            let function = quote_qualified(HELPER_SCHEMA, &validator_name(table, &column, &shape));
             let body = format!("\n  SELECT {};\n", validator_expr(&shape));
             out.push(format!(
                 "CREATE OR REPLACE FUNCTION {function}(value jsonb)\n\

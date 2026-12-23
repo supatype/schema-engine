@@ -2152,7 +2152,7 @@ pub fn field_check_expression(table: &str, field: &FieldAst, name: &str) -> Opti
         FieldAst::RichText(f) => &f.blocks,
         _ => &[],
     };
-    let shape = super::block_validators::check_call(table, name, blocks);
+    let shape = super::block_validators::check_call(table, name, blocks, rich_text, localized);
     check_expression_parts(
         check, validation, name, localized, &pg_type, rich_text, shape,
     )
@@ -2296,7 +2296,7 @@ fn scalar_col(
         f.localized,
         pg_type,
         rich_text,
-        super::block_validators::check_call(table, name, &f.blocks),
+        super::block_validators::check_call(table, name, &f.blocks, rich_text, f.localized),
     )
     .map(|expr| {
         format!(

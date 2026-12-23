@@ -321,12 +321,125 @@ async fn dropping_a_columns_blocks_drops_its_check_and_its_validator() {
             accepts(&pool, "body", Some(&bad)).await,
             "nothing holds the column to blocks now"
         );
-        let left: Option<String> =
-            sqlx::query_scalar("SELECT to_regproc('_supatype.blocks_pages_body_valid')::text")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(left, None, "the validator goes with the column's blocks");
+        let left = body_validators(&pool).await;
+        assert!(
+            left.is_empty(),
+            "the validator goes with the column's blocks: {left:?}"
+        );
+    })
+    .await;
+}
+
+/// The names of the validators `_supatype` holds for `pages.body`.
+async fn body_validators(pool: &sqlx::PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT proname::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = '_supatype' AND proname LIKE 'blocks\\_pages\\_body\\_valid%' \
+         ORDER BY proname",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A `Page` whose `body` allows blocks of each of `names`.
+fn body_allowing(names: &[&str]) -> String {
+    let union: Vec<Value> = names
+        .iter()
+        .map(|n| block(n, &[("text", text(false))]))
+        .collect();
+    page_schema(&[("body", rich_text(&union, false))])
+}
+
+async fn insert_body_with(pool: &sqlx::PgPool, kind: &str) {
+    let value = doc(vec![block_node(entry(kind, json!({})))]);
+    sqlx::query("INSERT INTO public.pages (body) VALUES ($1::jsonb)")
+        .bind(value.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn narrowing_a_union_checks_the_rows_already_stored() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &body_allowing(&["note", "quote"]))
+            .await
+            .expect("the wide union applies");
+        insert_body_with(&pool, "quote").await;
+
+        let err = push(&pool, &body_allowing(&["note"]))
+            .await
+            .expect_err("a stored quote must stop the push that removes quote from the union");
+        assert!(
+            format!("{err:#}").contains("could not be validated"),
+            "the refusal should be the failed validation of the stored rows: {err:#}"
+        );
+
+        sqlx::raw_sql("DELETE FROM public.pages WHERE true")
+            .execute(&pool)
+            .await
+            .unwrap();
+        push(&pool, &body_allowing(&["note"]))
+            .await
+            .expect("with the row gone the narrower union applies");
+        assert!(
+            !accepts(
+                &pool,
+                "body",
+                Some(&doc(vec![block_node(entry("quote", json!({})))]))
+            )
+            .await,
+            "the narrower union is enforced"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn widening_a_union_passes_over_the_rows_already_stored() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &body_allowing(&["note"]))
+            .await
+            .expect("the narrow union applies");
+        insert_body_with(&pool, "note").await;
+
+        push(&pool, &body_allowing(&["note", "quote"]))
+            .await
+            .expect("widening keeps every stored row valid");
+        assert!(
+            accepts(
+                &pool,
+                "body",
+                Some(&doc(vec![block_node(entry("quote", json!({})))]))
+            )
+            .await,
+            "the widened union takes the new block"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_changed_union_leaves_one_validator_and_the_same_union_changes_nothing() {
+    common::with_integration_pool(|pool| async move {
+        push(&pool, &body_allowing(&["note"])).await.unwrap();
+        let first = body_validators(&pool).await;
+        assert_eq!(first.len(), 1, "one validator for the column: {first:?}");
+
+        push(&pool, &body_allowing(&["note"])).await.unwrap();
+        assert_eq!(
+            body_validators(&pool).await,
+            first,
+            "same union, same function"
+        );
+
+        push(&pool, &body_allowing(&["note", "quote"]))
+            .await
+            .unwrap();
+        let second = body_validators(&pool).await;
+        assert_eq!(second.len(), 1, "the old validator is dropped: {second:?}");
+        assert_ne!(second, first, "a new union is a new function");
     })
     .await;
 }

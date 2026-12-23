@@ -34,16 +34,30 @@ fn two_columns() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// The quoted name of `column`'s validator as the migration spells it, and a check that the same
+/// name is the one the function is created under.
+fn validator_ident(up: &str, column: &str) -> String {
+    let stem = format!("\"_supatype\".\"blocks_pages_{column}_valid_");
+    let start = up
+        .find(&stem)
+        .unwrap_or_else(|| panic!("no call to the {column} validator in:\n{up}"));
+    let end = start + stem.len() + up[start + stem.len()..].find('"').expect("a closing quote") + 1;
+    let name = up[start..end].to_string();
+    assert!(
+        up.contains(&format!("CREATE OR REPLACE FUNCTION {name}(value jsonb)")),
+        "the check calls {name}, which is never created:\n{up}"
+    );
+    name
+}
+
 #[test]
 fn every_column_that_declares_blocks_gets_a_validator_and_no_other_does() {
     let ast = parser::parse(&page_schema(&two_columns())).unwrap();
     let sql = block_validators::generate(&ast);
     for column in ["sections", "body"] {
-        let name = format!("\"_supatype\".\"blocks_pages_{column}_valid\"");
-        assert!(
-            sql.contains(&format!("CREATE OR REPLACE FUNCTION {name}(value jsonb)")),
-            "no validator for {column}:\n{sql}"
-        );
+        let prefix =
+            format!("CREATE OR REPLACE FUNCTION \"_supatype\".\"blocks_pages_{column}_valid_");
+        assert!(sql.contains(&prefix), "no validator for {column}:\n{sql}");
     }
     assert_eq!(
         sql.matches("CREATE OR REPLACE FUNCTION").count(),
@@ -66,7 +80,7 @@ fn a_schema_without_blocks_generates_no_validator() {
 fn the_validators_are_created_before_the_table_that_calls_them() {
     let up = script(&two_columns());
     let function = up
-        .find("blocks_pages_sections_valid\"(value jsonb)")
+        .find("FUNCTION \"_supatype\".\"blocks_pages_sections_valid_")
         .expect("the validator is created");
     let table = up.find("CREATE TABLE").expect("the table is created");
     assert!(
@@ -79,9 +93,8 @@ fn the_validators_are_created_before_the_table_that_calls_them() {
 fn the_column_check_calls_the_validator() {
     let up = script(&two_columns());
     for column in ["sections", "body"] {
-        let check = format!(
-            "CONSTRAINT \"pages_{column}_bounds\" CHECK (\"_supatype\".\"blocks_pages_{column}_valid\"(\"{column}\"))"
-        );
+        let name = validator_ident(&up, column);
+        let check = format!("CONSTRAINT \"pages_{column}_bounds\" CHECK ({name}(\"{column}\"))");
         assert!(up.contains(&check), "missing `{check}` in:\n{up}");
     }
     assert!(!up.contains("pages_loose_bounds"), "{up}");
@@ -103,12 +116,9 @@ fn a_declared_bound_and_the_shape_share_the_one_constraint() {
     field["check"] = json!("jsonb_array_length(\"{name}\") <= 3");
     field["validation"] = json!({ "maxItems": 3 });
     let up = script(&[("sections", field)]);
-    assert!(
-        up.contains(
-            "CHECK ((jsonb_array_length(\"sections\") <= 3) AND \"_supatype\".\"blocks_pages_sections_valid\"(\"sections\"))"
-        ),
-        "{up}"
-    );
+    let name = validator_ident(&up, "sections");
+    let check = format!("CHECK ((jsonb_array_length(\"sections\") <= 3) AND {name}(\"sections\"))");
+    assert!(up.contains(&check), "{up}");
 }
 
 #[test]
@@ -141,7 +151,7 @@ fn the_desired_objects_hold_the_validator_and_its_check() {
     assert!(
         names
             .iter()
-            .any(|n| n.starts_with("blocks_pages_body_valid(")),
+            .any(|n| n.starts_with("blocks_pages_body_valid_")),
         "{names:?}"
     );
 
@@ -156,7 +166,7 @@ fn the_desired_objects_hold_the_validator_and_its_check() {
         desired::desired_objects(ast, "public")
             .unwrap()
             .into_iter()
-            .find(|o| o.key.name.starts_with("blocks_pages_body_valid("))
+            .find(|o| o.key.name.starts_with("blocks_pages_body_valid_"))
             .expect("the validator is desired")
             .create_sql
     };
