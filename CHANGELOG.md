@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/supatype/schema-engine/compare/v0.17.0...v0.17.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **topics:** let a consumer renew its lease with topics.hold ([#198](https://github.com/supatype/schema-engine/issues/198)) ([10d9f28](https://github.com/supatype/schema-engine/commit/10d9f286e2d8f3faa54daf6258fce34a5b71826c))
+
 ## [0.17.0](https://github.com/supatype/schema-engine/compare/v0.16.0...v0.17.0) (2026-12-21)
 
 
