@@ -53,18 +53,28 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
 
 /// The named types a column's type can mention. `database.ts` exports them; the seed file declares
 /// its own copy of each it uses, from the same text, so the two cannot drift and the seed file
-/// stands alone. Written without `export`: see [`exported`].
-pub(crate) const JSON_TYPE: &str = "type Json =\n  | string\n  | number\n  | boolean\n  | null\n  | { [key: string]: Json | undefined }\n  | Json[]\n";
-pub(crate) const BUTTON_TYPES: &str = "type ButtonTarget = \"_self\" | \"_blank\"\n\ntype Button = {\n  label: string\n  href: string\n  ariaLabel?: string\n  target?: ButtonTarget\n}\n";
-pub(crate) const STORAGE_REFERENCE_TYPE: &str =
-    "type StorageReference = {\n  bucket: string\n  path: string\n}\n";
+/// stands alone. Each is the declarations of one name, each without its leading `type `, so
+/// [`declarations`] can write them with or without `export`.
+pub(crate) const JSON_TYPE: &[&str] = &[
+    "Json =\n  | string\n  | number\n  | boolean\n  | null\n  | { [key: string]: Json | undefined }\n  | Json[]\n",
+];
+pub(crate) const BUTTON_TYPES: &[&str] = &[
+    "ButtonTarget = \"_self\" | \"_blank\"\n",
+    "Button = {\n  label: string\n  href: string\n  ariaLabel?: string\n  target?: ButtonTarget\n}\n",
+];
+pub(crate) const STORAGE_REFERENCE_TYPE: &[&str] =
+    &["StorageReference = {\n  bucket: string\n  path: string\n}\n"];
 
-/// `declaration` with every top level `type` exported.
-fn exported(declaration: &str) -> String {
-    format!(
-        "export {}",
-        declaration.replace("\n\ntype ", "\n\nexport type ")
-    )
+/// What `database.ts` puts before each shared declaration; the seed file puts nothing.
+const EXPORT: &str = "export ";
+
+/// `shared` as source text: each declaration as `{prefix}type ...`, a blank line apart.
+pub(crate) fn declarations(shared: &[&str], prefix: &str) -> String {
+    shared
+        .iter()
+        .map(|declaration| format!("{prefix}type {declaration}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The type aliases a generated file needs before it can name a column's type.
@@ -96,7 +106,7 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
         out.push_str("import type { SerializedEditorState } from \"@supatype/types/lexical\"\n\n");
     }
 
-    out.push_str(&exported(JSON_TYPE));
+    out.push_str(&declarations(JSON_TYPE, EXPORT));
     out.push('\n');
 
     if has_richtext_blocks {
@@ -106,7 +116,7 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     }
 
     if has_button {
-        out.push_str(&exported(BUTTON_TYPES));
+        out.push_str(&declarations(BUTTON_TYPES, EXPORT));
         out.push('\n');
     }
 
@@ -115,7 +125,7 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     }
 
     if has_storage {
-        out.push_str(&exported(STORAGE_REFERENCE_TYPE));
+        out.push_str(&declarations(STORAGE_REFERENCE_TYPE, EXPORT));
         out.push('\n');
     }
 }
@@ -476,5 +486,21 @@ pub(crate) fn ts_type_of(field: &FieldAst) -> (String, bool) {
             ("never".into(), false)
         }
         FieldAst::Relation(_) => ("never".into(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every declaration takes the prefix, however it is laid out, and the file written without one
+    /// is the one written with one minus the prefix.
+    #[test]
+    fn every_shared_declaration_takes_the_prefix() {
+        let exported = declarations(BUTTON_TYPES, EXPORT);
+        assert_eq!(exported.matches("export type ").count(), 2, "{exported}");
+        assert_eq!(exported.replace(EXPORT, ""), declarations(BUTTON_TYPES, ""));
+        let tight = declarations(&["A = 1", "B = 2"], "export ");
+        assert_eq!(tight, "export type A = 1\nexport type B = 2");
     }
 }

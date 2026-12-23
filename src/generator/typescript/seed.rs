@@ -17,7 +17,7 @@
 //! structure; that it type-checks is proven where it is compiled against the runtime, in
 //! the acceptance app.
 
-use super::types::{blocks_ts_type, BUTTON_TYPES, JSON_TYPE, STORAGE_REFERENCE_TYPE};
+use super::types::{blocks_ts_type, declarations, BUTTON_TYPES, JSON_TYPE, STORAGE_REFERENCE_TYPE};
 use crate::generator::seed_model::{
     describe, RelationKind, ScalarKind, SeedColumn, SeedModel, SeedRelation,
 };
@@ -67,7 +67,7 @@ const IMPORTS: [&str; 5] = [
 ];
 
 /// The helper types the generated file may declare, each with its documentation.
-const HELPERS: [(&str, &str); 8] = [
+const HELPERS: [(&str, &str); 5] = [
     (
         "Branded",
         "/**
@@ -116,6 +116,11 @@ type LocalizedValue<T> = { [locale: string]: T }
 type SeedRichText = SerializedEditorState
 ",
     ),
+];
+
+/// The helper types `database.ts` also declares: the same declarations, written here without
+/// `export`.
+const SHARED_HELPERS: [(&str, &[&str]); 3] = [
     ("Json", JSON_TYPE),
     ("Button", BUTTON_TYPES),
     ("StorageReference", STORAGE_REFERENCE_TYPE),
@@ -157,6 +162,10 @@ fn preamble(fingerprint: &str, rest: &[&str]) -> String {
     out.push_str(&fixed_exports(fingerprint));
     for (_, declaration) in HELPERS.iter().filter(|(name, _)| used(name)) {
         out.push_str(declaration);
+        out.push('\n');
+    }
+    for (_, shared) in SHARED_HELPERS.iter().filter(|(name, _)| used(name)) {
+        out.push_str(&declarations(shared, ""));
         out.push('\n');
     }
     out
@@ -1092,6 +1101,7 @@ mod tests {
         IMPORTS
             .into_iter()
             .chain(HELPERS.map(|(name, _)| name))
+            .chain(SHARED_HELPERS.map(|(name, _)| name))
             .chain(["ModelApi"])
             .filter(|name| mentions(head, name) && !outside.iter().any(|part| mentions(part, name)))
             .collect()
