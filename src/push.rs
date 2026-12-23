@@ -2212,8 +2212,9 @@ async fn record_objects(
 }
 
 /// Re-reads what the reconcile was decided from, refuses if it moved, and runs the migration's
-/// statements: first making sure a key to `auth.users` has an `auth.users` to point at, and that no
-/// row already breaks a key or check it adds `NOT VALID`, which is then validated after commit.
+/// statements: first making sure a key to `auth.users` has an `auth.users` to point at, then, once
+/// the statements have run (block moves included), that no row breaks a key or check they add
+/// `NOT VALID`, which is validated after commit.
 async fn apply_statements(
     tx: &mut PgConnection,
     plan: &Plan<'_>,
