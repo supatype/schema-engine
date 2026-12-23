@@ -39,7 +39,7 @@ pub const EXTENSION: &str = "pg_topics";
 /// The suffix `topic.create_topic` requires on a queue table's name.
 pub const QUEUE_SUFFIX: &str = "_q";
 
-/// How long a claim, and each read and commit, holds a group.
+/// How long a claim, and each renewal, read and commit, holds a group.
 pub const LEASE_SECONDS: u32 = 30;
 
 /// The start of the comment on a queue table Supatype made. What follows is JSON: `{"key": ...}`.
@@ -190,7 +190,7 @@ fn api_function(
         returns,
         attributes,
         body,
-        api: !matches!(name, "event_key" | "hold"),
+        api: name != "event_key",
     }
 }
 
@@ -357,6 +357,10 @@ fn fill(template: &str) -> String {
         .replace("@LEASE@", &format!("interval '{LEASE_SECONDS} seconds'"))
 }
 
+/// Moves the expiry of the lease the caller names, and only while that lease is live and the
+/// caller's: read and commit call it first, and a consumer renews with it between reads. It
+/// never changes the lease id, so a read or commit already carrying the id survives a renewal
+/// that commits ahead of it.
 fn hold_function() -> TopicFunction {
     api_function(
         "hold",
@@ -420,8 +424,9 @@ fn claim_function() -> TopicFunction {
 }
 
 /// A claim is refused while another reader's lease is unexpired, or Kafka members are live in the
-/// group. The same caller claiming again takes its own lease over, so a reader that restarted
-/// before its lease expired is not locked out of its own group.
+/// group. The same caller claiming again takes its own lease over with a new id, so a reader that
+/// restarted before its lease expired is not locked out of its own group, and the reader it
+/// replaced loses the group. That is why a claim is no renewal: `hold` is.
 const CLAIM_BODY: &str = r#"
 #variable_conflict use_column
 DECLARE
@@ -806,6 +811,7 @@ mod tests {
             "read",
             "commit",
             "release",
+            "hold",
             "allowed",
             "group_allowed",
         ] {
@@ -814,12 +820,10 @@ mod tests {
                 "{f}"
             );
         }
-        for f in ["hold", "event_key"] {
-            assert!(
-                !sql.contains(&format!("GRANT EXECUTE ON FUNCTION \"topics\".\"{f}\"(")),
-                "{f}"
-            );
-        }
+        assert!(
+            !sql.contains("GRANT EXECUTE ON FUNCTION \"topics\".\"event_key\"("),
+            "{sql}"
+        );
         assert!(
             !sql.contains("GRANT SELECT")
                 && !sql.contains("GRANT INSERT")
