@@ -51,6 +51,22 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
     Ok(out)
 }
 
+/// The named types a column's type can mention. `database.ts` exports them; the seed file declares
+/// its own copy of each it uses, from the same text, so the two cannot drift and the seed file
+/// stands alone. Written without `export`: see [`exported`].
+pub(crate) const JSON_TYPE: &str = "type Json =\n  | string\n  | number\n  | boolean\n  | null\n  | { [key: string]: Json | undefined }\n  | Json[]\n";
+pub(crate) const BUTTON_TYPES: &str = "type ButtonTarget = \"_self\" | \"_blank\"\n\ntype Button = {\n  label: string\n  href: string\n  ariaLabel?: string\n  target?: ButtonTarget\n}\n";
+pub(crate) const STORAGE_REFERENCE_TYPE: &str =
+    "type StorageReference = {\n  bucket: string\n  path: string\n}\n";
+
+/// `declaration` with every top level `type` exported.
+fn exported(declaration: &str) -> String {
+    format!(
+        "export {}",
+        declaration.replace("\n\ntype ", "\n\nexport type ")
+    )
+}
+
 /// The type aliases a generated file needs before it can name a column's type.
 ///
 /// Emitted only where the schema uses them, and shared with the client augmentation so the
@@ -80,15 +96,8 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
         out.push_str("import type { SerializedEditorState } from \"@supatype/types/lexical\"\n\n");
     }
 
-    out.push_str(
-        "export type Json =\n  \
-         | string\n  \
-         | number\n  \
-         | boolean\n  \
-         | null\n  \
-         | { [key: string]: Json | undefined }\n  \
-         | Json[]\n\n",
-    );
+    out.push_str(&exported(JSON_TYPE));
+    out.push('\n');
 
     if has_richtext_blocks {
         out.push_str(RICH_TEXT_BLOCKS_ALIAS);
@@ -97,15 +106,8 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     }
 
     if has_button {
-        out.push_str(
-            "export type ButtonTarget = \"_self\" | \"_blank\"\n\n\
-             export type Button = {\n  \
-             label: string\n  \
-             href: string\n  \
-             ariaLabel?: string\n  \
-             target?: ButtonTarget\n\
-             }\n\n",
-        );
+        out.push_str(&exported(BUTTON_TYPES));
+        out.push('\n');
     }
 
     if has_localized {
@@ -113,12 +115,8 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     }
 
     if has_storage {
-        out.push_str(
-            "export type StorageReference = {\n  \
-             bucket: string\n  \
-             path: string\n\
-             }\n\n",
-        );
+        out.push_str(&exported(STORAGE_REFERENCE_TYPE));
+        out.push('\n');
     }
 }
 

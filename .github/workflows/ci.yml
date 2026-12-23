@@ -101,6 +101,7 @@ jobs:
             --test block_validator_sql_tests \
             --test admin_nested_block_types_tests \
             --test generated_types_rich_text_blocks_tests \
+            --test seed_named_types_tests \
             --test generated_types_contract_tests \
             --test generated_types_relationships_tests \
             --test generated_types_blocks_tests \

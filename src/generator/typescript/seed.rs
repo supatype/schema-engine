@@ -17,7 +17,7 @@
 //! structure; that it type-checks is proven where it is compiled against the runtime, in
 //! the acceptance app.
 
-use super::types::blocks_ts_type;
+use super::types::{blocks_ts_type, BUTTON_TYPES, JSON_TYPE, STORAGE_REFERENCE_TYPE};
 use crate::generator::seed_model::{
     describe, RelationKind, ScalarKind, SeedColumn, SeedModel, SeedRelation,
 };
@@ -67,7 +67,7 @@ const IMPORTS: [&str; 5] = [
 ];
 
 /// The helper types the generated file may declare, each with its documentation.
-const HELPERS: [(&str, &str); 5] = [
+const HELPERS: [(&str, &str); 8] = [
     (
         "Branded",
         "/**
@@ -116,6 +116,9 @@ type LocalizedValue<T> = { [locale: string]: T }
 type SeedRichText = SerializedEditorState
 ",
     ),
+    ("Json", JSON_TYPE),
+    ("Button", BUTTON_TYPES),
+    ("StorageReference", STORAGE_REFERENCE_TYPE),
 ];
 
 /// Whether `text` names `name` as a whole identifier, not as part of a longer one.
