@@ -172,3 +172,46 @@ fn the_desired_objects_hold_the_validator_and_its_check() {
     };
     assert_ne!(body_function(&ast), body_function(&wider));
 }
+
+/// What the name generator asks (does this field carry a bounds CHECK?) agrees with what the
+/// renderer builds, for every kind of bound a column can have, so it never hashes a validator to
+/// find out and never disagrees with the CHECK that is rendered.
+#[test]
+fn asking_whether_a_field_has_a_check_agrees_with_rendering_it() {
+    use supatype_engine::generator::sql::migration::{field_check_expression, field_has_check};
+    let bounded = |localized: bool, validation: serde_json::Value| {
+        let mut f = text(localized);
+        f["validation"] = validation;
+        f
+    };
+    let mut checked = text(false);
+    checked["check"] = json!("char_length({name}) > 1");
+    let fields = vec![
+        ("plain_text", text(false)),
+        ("checked", checked),
+        ("short", bounded(false, json!({ "maxLength": 5 }))),
+        ("short_i18n", bounded(true, json!({ "maxLength": 5 }))),
+        ("bare_i18n", text(true)),
+        ("empty_i18n", bounded(true, json!({}))),
+        ("sections", blocks(&[block("hero", &[])], false)),
+        ("loose", blocks(&[], false)),
+        ("body", rich_text(&[block("hero", &[])], true)),
+        ("plain_rich", rich_text(&[], false)),
+    ];
+    let ast = parser::parse(&page_schema(&fields)).unwrap();
+    let model = &ast.models[0];
+    let mut with_check = Vec::new();
+    for (name, field) in &model.fields {
+        let rendered = field_check_expression(model.table_name(), field, name).is_some();
+        assert_eq!(field_has_check(field), rendered, "{name}");
+        if rendered {
+            with_check.push(name.as_str());
+        }
+    }
+    with_check.sort_unstable();
+    assert_eq!(
+        with_check,
+        ["body", "checked", "sections", "short_i18n"],
+        "the fixture covers checks and non-checks"
+    );
+}

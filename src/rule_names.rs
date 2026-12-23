@@ -12,9 +12,7 @@
 //! share a prefix still differ, and the same rule always gets the same name. Two rules on one
 //! table that want the same name are told apart by [`crate::managed::ObjectNames`].
 
-use sha2::{Digest, Sha256};
-
-use crate::managed::MAX_IDENTIFIER_BYTES;
+use crate::managed::{short_hash, MAX_IDENTIFIER_BYTES};
 use crate::parser::ast::{AccessRule, CompareOp, Operand};
 
 /// The bytes of a hashed name kept from the name itself: the rest is `_` and 8 hex characters.
@@ -54,8 +52,7 @@ fn fit(name: String) -> String {
     if name.len() <= MAX_IDENTIFIER_BYTES {
         return name;
     }
-    let digest = Sha256::digest(name.as_bytes());
-    let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let hash = short_hash(&name);
     let mut cut = HASHED_PREFIX_BYTES;
     while !name.is_char_boundary(cut) {
         cut -= 1;

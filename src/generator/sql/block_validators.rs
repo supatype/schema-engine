@@ -25,11 +25,11 @@
 //! the wrong type, and SQL does not promise to evaluate `AND` left to right.
 
 use crate::generator::sql::constraint_helpers::HELPER_SCHEMA;
-use crate::managed::make_object_name;
+use crate::managed::{make_object_name, short_hash};
 use crate::parser::accessors::column_names_for;
-use crate::parser::ast::{BlockDefinitionAst, FieldAst, ModelAst, SchemaAst};
+use crate::parser::ast::{BlockDefinitionAst, FieldAst, ModelAst, ScalarFieldAst, SchemaAst};
+use crate::parser::blocks::union_of;
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
-use sha2::{Digest, Sha256};
 
 /// The node type a block has inside a rich text document.
 const BLOCK_NODE_TYPE: &str = "supatype-block";
@@ -42,56 +42,81 @@ struct Shape<'a> {
 }
 
 fn shape_of(field: &FieldAst) -> Option<Shape<'_>> {
-    match field {
-        FieldAst::Blocks(f) if !f.blocks.is_empty() => Some(Shape {
-            blocks: &f.blocks,
-            rich_text: false,
-            localized: f.localized,
-        }),
-        FieldAst::RichText(f) if !f.blocks.is_empty() => Some(Shape {
-            blocks: &f.blocks,
-            rich_text: true,
-            localized: f.localized,
-        }),
-        _ => None,
-    }
-}
-
-/// The name of the validator for `table.column` holding `shape`. It ends in a short hash of the
-/// function body, so a changed union is a changed name: the column's `CHECK` text changes with it,
-/// the differ re-adds the constraint, and the rows already stored are validated again. The
-/// function an earlier shape had is no longer desired, so the same push drops it.
-fn validator_name(table: &str, column: &str, shape: &Shape<'_>) -> String {
-    let digest = Sha256::digest(validator_expr(shape).as_bytes());
-    let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    make_object_name(
-        &format!("blocks_{table}"),
-        Some(column),
-        &format!("valid_{hash}"),
-    )
-}
-
-/// The call a column's `CHECK` makes, or `None` for a column that declares no blocks.
-pub fn check_call(
-    table: &str,
-    column: &str,
-    blocks: &[BlockDefinitionAst],
-    rich_text: bool,
-    localized: bool,
-) -> Option<String> {
-    if blocks.is_empty() {
-        return None;
-    }
-    let shape = Shape {
+    let blocks = union_of(field).filter(|b| !b.is_empty())?;
+    let (rich_text, localized) = match field {
+        FieldAst::Blocks(f) => (false, f.localized),
+        FieldAst::RichText(f) => (true, f.localized),
+        _ => return None,
+    };
+    Some(Shape {
         blocks,
         rich_text,
         localized,
+    })
+}
+
+/// Whether `field` is held to a block union by a validator. Builds nothing.
+pub fn has_validator(field: &FieldAst) -> bool {
+    shape_of(field).is_some()
+}
+
+/// A column's validator: the function's name and the boolean expression over `$1` it returns. Built
+/// once per column, from one rendering of the expression, because the name carries a hash of it.
+struct Validator {
+    name: String,
+    expr: String,
+}
+
+impl Validator {
+    /// The name ends in a short hash of the function body, so a changed union is a changed name: the
+    /// column's `CHECK` text changes with it, the differ re-adds the constraint, and the rows
+    /// already stored are validated again. The function an earlier shape had is no longer desired,
+    /// so the same push drops it.
+    fn of(table: &str, column: &str, shape: &Shape<'_>) -> Self {
+        let expr = validator_expr(shape);
+        let name = make_object_name(
+            &format!("blocks_{table}"),
+            Some(column),
+            &format!("valid_{}", short_hash(&expr)),
+        );
+        Self { name, expr }
+    }
+
+    fn qualified_name(&self) -> String {
+        quote_qualified(HELPER_SCHEMA, &self.name)
+    }
+}
+
+/// The call a column's `CHECK` makes, or `None` for a field that declares no blocks.
+pub fn check_call(table: &str, column: &str, field: &FieldAst) -> Option<String> {
+    Some(call_of(table, column, &shape_of(field)?))
+}
+
+/// [`check_call`] for a column def that has the field's scalar (a `Blocks` column is given one that
+/// carries its blocks) and not the `FieldAst`.
+pub fn scalar_check_call(
+    table: &str,
+    column: &str,
+    f: &ScalarFieldAst,
+    rich_text: bool,
+) -> Option<String> {
+    if f.blocks.is_empty() {
+        return None;
+    }
+    let shape = Shape {
+        blocks: &f.blocks,
+        rich_text,
+        localized: f.localized,
     };
-    Some(format!(
+    Some(call_of(table, column, &shape))
+}
+
+fn call_of(table: &str, column: &str, shape: &Shape<'_>) -> String {
+    format!(
         "{}({})",
-        quote_qualified(HELPER_SCHEMA, &validator_name(table, column, &shape)),
+        Validator::of(table, column, shape).qualified_name(),
         quote_ident(column)
-    ))
+    )
 }
 
 /// `CREATE OR REPLACE` for the validator of every such column of every model, safe to run on each
@@ -116,8 +141,9 @@ fn model_functions(model: &ModelAst) -> Vec<String> {
             continue;
         };
         for column in column_names_for(name, field) {
-            let function = quote_qualified(HELPER_SCHEMA, &validator_name(table, &column, &shape));
-            let body = format!("\n  SELECT {};\n", validator_expr(&shape));
+            let validator = Validator::of(table, &column, &shape);
+            let function = validator.qualified_name();
+            let body = format!("\n  SELECT {};\n", validator.expr);
             out.push(format!(
                 "CREATE OR REPLACE FUNCTION {function}(value jsonb)\n\
                  RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS {};",

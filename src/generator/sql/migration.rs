@@ -24,6 +24,7 @@ use crate::sql_quote::{
 };
 use anyhow::{anyhow, bail, Result};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// A push refused because the schema declares tables Supatype does not manage.
 ///
@@ -2046,116 +2047,113 @@ fn column_def(
     }
 }
 
+/// What decides a column's bounds `CHECK`: the declared check, the validation, whether the column is
+/// localized, the type the localized helpers measure it by, and whether it is rich text.
+struct CheckInputs<'a> {
+    check: Option<&'a str>,
+    validation: Option<&'a ValidationAst>,
+    localized: bool,
+    pg_type: Cow<'a, str>,
+    rich_text: bool,
+}
+
+/// The inputs of a field whose type has `check`, `validation` and `localized` of its own (each
+/// declares its own struct, so a function cannot take them all).
+macro_rules! check_inputs_of {
+    ($f:expr, $pg_type:expr, $rich_text:expr) => {
+        CheckInputs {
+            check: $f.check.as_deref(),
+            validation: $f.validation.as_ref(),
+            localized: $f.localized,
+            pg_type: Cow::Borrowed($pg_type),
+            rich_text: $rich_text,
+        }
+    };
+}
+
+impl CheckInputs<'_> {
+    /// The bounds half of the expression: the localized helpers' calls, or the declared check.
+    fn bounds(&self, name: &str) -> Option<String> {
+        if self.localized {
+            localized_check(self.validation, name, &self.pg_type, self.rich_text)
+        } else {
+            self.check.map(|c| c.replace("{name}", name))
+        }
+    }
+
+    /// Whether [`Self::bounds`] is `Some`, without building it.
+    fn has_bounds(&self) -> bool {
+        if self.localized {
+            self.validation.is_some_and(|v| !v.is_empty())
+        } else {
+            self.check.is_some()
+        }
+    }
+}
+
+/// The inputs to a field's `CHECK`, or `None` for a field that has no scalar to bound.
+fn check_inputs(field: &FieldAst) -> Option<CheckInputs<'_>> {
+    // Stated here rather than left to `pg_type`, for Decimal and Money both. This is the one place
+    // the field's `pg_type` reaches generated SQL (a localized column's CHECK), so a Money field
+    // falling through to the catch-all below would have bounded a numeric column with a text
+    // expression. Decimal already named itself; Money was the one relying on the default.
+    Some(match field {
+        FieldAst::Slug(f) => check_inputs_of!(f, "TEXT", false),
+        FieldAst::Decimal(f) => check_inputs_of!(f, "NUMERIC", false),
+        // Separate arm rather than joined to Decimal above: Money carries a ScalarFieldAst and
+        // Decimal its own type, so one pattern cannot bind both.
+        FieldAst::Money(f) => check_inputs_of!(f, "NUMERIC", false),
+        FieldAst::Json(f) | FieldAst::Button(f) => check_inputs_of!(f, "JSONB", false),
+        FieldAst::Blocks(f) => check_inputs_of!(f, "JSONB", false),
+        // An array column is never localized: translations of a list are a model change, not a
+        // column one, so there is no locale map to iterate.
+        FieldAst::Array(f) => CheckInputs {
+            check: f.check.as_deref(),
+            validation: f.validation.as_ref(),
+            localized: false,
+            pg_type: Cow::Owned(f.element_type.to_uppercase()),
+            rich_text: false,
+        },
+        FieldAst::RichText(f) => check_inputs_of!(f, "JSONB", true),
+        other => {
+            let f = scalar_of(other)?;
+            check_inputs_of!(f, &f.pg_type, false)
+        }
+    })
+}
+
 /// The `CHECK` expression a column carries, or `None`.
 ///
 /// One function rather than a clause built inside each `field_to_column_def` arm, because the same
 /// answer is needed twice: once to render the column, and once to stamp the constraint's comment
 /// with a fingerprint of it. Two derivations of the same expression would drift, and a comment that
 /// disagrees with its constraint is worse than no comment, since the differ trusts it.
+pub fn field_check_expression(table: &str, field: &FieldAst, name: &str) -> Option<String> {
+    let inputs = check_inputs(field)?;
+    let shape = super::block_validators::check_call(table, name, field);
+    check_expression_parts(&inputs, name, shape)
+}
+
+/// Whether [`field_check_expression`] is `Some`, for a caller that only needs to know: nothing
+/// is rendered and no validator is hashed.
+pub fn field_has_check(field: &FieldAst) -> bool {
+    check_inputs(field)
+        .is_some_and(|inputs| inputs.has_bounds() || super::block_validators::has_validator(field))
+}
+
 /// The expression itself, from already-decomposed parts.
 ///
 /// `scalar_col` is handed synthesized `ScalarFieldAst` values for image, file and blocks columns and
 /// never sees the enum, so both entry points meet here rather than each deriving the expression.
 fn check_expression_parts(
-    check: Option<&str>,
-    validation: Option<&ValidationAst>,
+    inputs: &CheckInputs<'_>,
     name: &str,
-    localized: bool,
-    pg_type: &str,
-    rich_text: bool,
     shape: Option<String>,
 ) -> Option<String> {
-    let bounds = if localized {
-        localized_check(validation, name, pg_type, rich_text)
-    } else {
-        check.map(|c| c.replace("{name}", name))
-    };
-    match (bounds, shape) {
+    match (inputs.bounds(name), shape) {
         (Some(bounds), Some(shape)) => Some(format!("({bounds}) AND {shape}")),
         (bounds, shape) => bounds.or(shape),
     }
-}
-
-pub fn field_check_expression(table: &str, field: &FieldAst, name: &str) -> Option<String> {
-    let (check, validation, localized, pg_type, rich_text) = match field {
-        FieldAst::Slug(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "TEXT".to_string(),
-            false,
-        ),
-        // Stated here rather than left to `pg_type`, for both. This is the one place the field's
-        // `pg_type` reaches generated SQL (a localized column's CHECK), so a Money field falling
-        // through to the catch-all below would have bounded a numeric column with a text
-        // expression. Decimal already named itself; Money was the one relying on the default.
-        FieldAst::Decimal(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "NUMERIC".to_string(),
-            false,
-        ),
-        // Separate arm rather than joined to Decimal above: Money carries a ScalarFieldAst and
-        // Decimal its own type, so one pattern cannot bind both.
-        FieldAst::Money(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "NUMERIC".to_string(),
-            false,
-        ),
-        FieldAst::Json(f) | FieldAst::Button(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "JSONB".to_string(),
-            false,
-        ),
-        // An array column is never localized: translations of a list are a model change, not a
-        // column one, so there is no locale map to iterate.
-        FieldAst::Array(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            false,
-            f.element_type.to_uppercase(),
-            false,
-        ),
-        FieldAst::Blocks(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "JSONB".to_string(),
-            false,
-        ),
-        FieldAst::RichText(f) => (
-            f.check.as_deref(),
-            f.validation.as_ref(),
-            f.localized,
-            "JSONB".to_string(),
-            true,
-        ),
-        other => {
-            let f = scalar_of(other)?;
-            (
-                f.check.as_deref(),
-                f.validation.as_ref(),
-                f.localized,
-                f.pg_type.clone(),
-                false,
-            )
-        }
-    };
-
-    let blocks: &[crate::parser::ast::BlockDefinitionAst] = match field {
-        FieldAst::Blocks(f) => &f.blocks,
-        FieldAst::RichText(f) => &f.blocks,
-        _ => &[],
-    };
-    let shape = super::block_validators::check_call(table, name, blocks, rich_text, localized);
-    check_expression_parts(
-        check, validation, name, localized, &pg_type, rich_text, shape,
-    )
 }
 
 /// A column's named `CONSTRAINT ... CHECK (...)` clause, or empty.
@@ -2289,22 +2287,15 @@ fn scalar_col(
             format!(" DEFAULT {expr}")
         })
         .unwrap_or_default();
-    let check = check_expression_parts(
-        f.check.as_deref(),
-        f.validation.as_ref(),
-        name,
-        f.localized,
-        pg_type,
-        rich_text,
-        super::block_validators::check_call(table, name, &f.blocks, rich_text, f.localized),
-    )
-    .map(|expr| {
-        format!(
-            " CONSTRAINT {} CHECK ({expr})",
-            quote_ident(&names.bounds(table, name))
-        )
-    })
-    .unwrap_or_default();
+    let shape = super::block_validators::scalar_check_call(table, name, f, rich_text);
+    let check = check_expression_parts(&check_inputs_of!(f, pg_type, rich_text), name, shape)
+        .map(|expr| {
+            format!(
+                " CONSTRAINT {} CHECK ({expr})",
+                quote_ident(&names.bounds(table, name))
+            )
+        })
+        .unwrap_or_default();
     let generation = generation_clause(f);
     format!(
         "{} {effective_type}{generation}{pk}{req}{uniq}{default}{check}",
