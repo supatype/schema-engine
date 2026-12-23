@@ -643,6 +643,18 @@ fn deserialize_field(value: &Value) -> Result<FieldAst> {
     Ok(field)
 }
 
+/// The blocks a rich text field allows. Any other kind carries none, whatever the JSON says.
+fn rich_text_blocks_from_v2(kind: &str, value: &Value) -> Result<Vec<BlockDefinitionAst>> {
+    if kind != "richText" {
+        return Ok(Vec::new());
+    }
+    Ok(value
+        .get("blocks")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?
+        .unwrap_or_default())
+}
+
 fn scalar_from_v2(
     annotations: &FieldAnnotations,
     required: bool,
@@ -702,6 +714,7 @@ fn scalar_from_v2(
         identity,
         auto_increment,
         generated,
+        blocks: rich_text_blocks_from_v2(kind, value)?,
         annotations: annotations.clone(),
     })
 }

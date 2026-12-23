@@ -373,6 +373,10 @@ pub struct ScalarFieldAst {
     /// (`Generated<>` / `{ generated }`). Never written by a caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<GeneratedColumnAst>,
+    /// The blocks a rich text field allows inside its document, the same definitions a `Blocks` field
+    /// carries. Empty for every other kind and for a rich text field that allows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<BlockDefinitionAst>,
     #[serde(default)]
     pub annotations: FieldAnnotations,
 }

@@ -37,7 +37,7 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
         validate_inherits(&ast, model)?;
         validate_vector_indexes(model)?;
         validate_auth_user_links(model)?;
-        validate_block_previews(model)?;
+        super::blocks::validate_blocks(model)?;
         super::column_names::refuse_clashes(model)?;
     }
 
@@ -64,19 +64,12 @@ pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
 /// A block's `preview` names fields of that block: `title` and `subtitle` read text-like ones (a
 /// string, text, slug, enum or number, localized or not) and `media` reads an image. A name Studio
 /// cannot resolve would leave the card blank, so it is refused here with the block and the key.
-fn validate_block_previews(model: &super::ast::ModelAst) -> Result<()> {
-    for (field_name, field) in &model.fields {
-        let FieldAst::Blocks(blocks) = field else {
-            continue;
-        };
-        for block in &blocks.blocks {
-            validate_block_preview(&model.name, field_name, block)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_block_preview(model: &str, field: &str, block: &BlockDefinitionAst) -> Result<()> {
+/// `field` is the dotted path of the field that holds the block, at any depth.
+pub(super) fn validate_block_preview(
+    model: &str,
+    field: &str,
+    block: &BlockDefinitionAst,
+) -> Result<()> {
     let Some(preview) = &block.preview else {
         return Ok(());
     };

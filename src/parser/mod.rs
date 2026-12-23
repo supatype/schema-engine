@@ -1,6 +1,7 @@
 pub mod accessors;
 pub mod annotations;
 pub mod ast;
+pub mod blocks;
 pub mod channels;
 pub mod column_names;
 pub mod mcp_tools;
