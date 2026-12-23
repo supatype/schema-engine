@@ -67,7 +67,7 @@ const IMPORTS: [&str; 5] = [
 ];
 
 /// The helper types the generated file may declare, each with its documentation.
-const HELPERS: [(&str, &str); 4] = [
+const HELPERS: [(&str, &str); 5] = [
     (
         "Branded",
         "/**
@@ -96,6 +96,12 @@ type SeedJson =
         "SeedStorage",
         "/** What `storage.upload()` produces, and the bucket it went to. */
 type SeedStorage = { bucket: string; path: string }
+",
+    ),
+    (
+        "LocalizedValue",
+        "/** One value per locale, as a localized column or block field holds it. */
+type LocalizedValue<T> = { [locale: string]: T }
 ",
     ),
     (

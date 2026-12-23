@@ -2,17 +2,23 @@ use super::relationships::quote_key;
 use crate::parser::ast::{BlockDefinitionAst, FieldAst, ModelAst, RelationCardinality, SchemaAst};
 use anyhow::Result;
 
+/// The import a generated file needs when a rich text field allows blocks.
+const RICH_TEXT_BLOCKS_IMPORT: &str = "import type {\n  SerializedEditorState,\n  SerializedLexicalNode,\n  SerializedSupatypeBlockNode,\n} from \"@supatype/types/lexical\"\n\n";
+
+/// `RichText` as a type with a parameter: the bare name is any document, and `RichText<Union>` is a
+/// document whose block nodes carry one of the union's entries. A block node is a child of `root`,
+/// so that is the one place the union narrows; every other node keeps Lexical's loose shape.
+const RICH_TEXT_BLOCKS_ALIAS: &str = "export type RichText<B extends { type: string; data: Record<string, unknown> } = never> =\n  [B] extends [never]\n    ? SerializedEditorState\n    : {\n        root: SerializedLexicalNode & {\n          children: (SerializedLexicalNode | SerializedSupatypeBlockNode<B>)[]\n        }\n      }\n\n";
+
 /// True if `field`, or a field one of its blocks declares, satisfies `test`. A block's fields are
 /// typed in the generated file like columns, so they name the same aliases a column would.
 fn field_or_block_field(field: &FieldAst, test: &dyn Fn(&FieldAst) -> bool) -> bool {
     test(field)
-        || match field {
-            FieldAst::Blocks(b) => b
-                .blocks
+        || crate::parser::blocks::union_of(field).is_some_and(|blocks| {
+            blocks
                 .iter()
-                .any(|bl| bl.fields.values().any(|bf| field_or_block_field(bf, test))),
-            _ => false,
-        }
+                .any(|bl| bl.fields.values().any(|bf| field_or_block_field(bf, test)))
+        })
 }
 
 /// True if any field in the schema, or in a block it declares, satisfies `test`.
@@ -59,12 +65,18 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     let has_localized = schema_uses(ast, &crate::parser::accessors::is_localized);
 
     let has_richtext = schema_uses(ast, &|f| matches!(f, FieldAst::RichText(_)));
+    let has_richtext_blocks = schema_uses(
+        ast,
+        &|f| matches!(f, FieldAst::RichText(r) if !r.blocks.is_empty()),
+    );
 
     let has_button = schema_uses(ast, &|f| matches!(f, FieldAst::Button(_)));
 
     // RichText columns store a Lexical document; type them as SerializedEditorState
     // rather than generic Json so editors/clients get the real shape.
-    if has_richtext {
+    if has_richtext_blocks {
+        out.push_str(RICH_TEXT_BLOCKS_IMPORT);
+    } else if has_richtext {
         out.push_str("import type { SerializedEditorState } from \"@supatype/types/lexical\"\n\n");
     }
 
@@ -78,7 +90,9 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
          | Json[]\n\n",
     );
 
-    if has_richtext {
+    if has_richtext_blocks {
+        out.push_str(RICH_TEXT_BLOCKS_ALIAS);
+    } else if has_richtext {
         out.push_str("export type RichText = SerializedEditorState\n\n");
     }
 
@@ -340,6 +354,7 @@ fn block_variant(block: &BlockDefinitionAst, rich_text: Option<&str>) -> String 
         .map(|(name, bf)| {
             let (ts, nullable) = match (bf, rich_text) {
                 (FieldAst::RichText(f), Some(leaf)) => (leaf.to_string(), !f.required),
+                (FieldAst::Blocks(f), _) => (blocks_ts_type(&f.blocks, rich_text), !f.required),
                 _ => ts_type_of(bf),
             };
             let ts = if crate::parser::accessors::is_localized(bf) {
@@ -367,8 +382,14 @@ pub(crate) fn blocks_ts_type(blocks: &[BlockDefinitionAst], rich_text: Option<&s
     if blocks.is_empty() {
         return "{ type: string; data: { [key: string]: unknown } }[]".into();
     }
+    format!("({})[]", blocks_union_ts(blocks, rich_text))
+}
+
+/// The entries a union allows, as one TypeScript union: the argument of `RichText<...>` for a rich
+/// text field that allows blocks, and the element type of a `Blocks` column.
+fn blocks_union_ts(blocks: &[BlockDefinitionAst], rich_text: Option<&str>) -> String {
     let variants: Vec<String> = blocks.iter().map(|b| block_variant(b, rich_text)).collect();
-    format!("({})[]", variants.join(" | "))
+    variants.join(" | ")
 }
 
 /// The TypeScript type of an array column's elements, from its Postgres element type.
@@ -402,7 +423,11 @@ pub(crate) fn ts_type_of(field: &FieldAst) -> (String, bool) {
         | FieldAst::Macaddr(f)
         | FieldAst::Bytes(f)
         | FieldAst::Xml(f) => ("string".into(), !f.required),
-        FieldAst::RichText(f) => ("RichText".into(), !f.required),
+        FieldAst::RichText(f) if f.blocks.is_empty() => ("RichText".into(), !f.required),
+        FieldAst::RichText(f) => (
+            format!("RichText<{}>", blocks_union_ts(&f.blocks, None)),
+            !f.required,
+        ),
         FieldAst::Integer(f) | FieldAst::Float(f) | FieldAst::SmallInt(f) | FieldAst::Serial(f) => {
             ("number".into(), !f.required)
         }
