@@ -114,3 +114,41 @@ fn the_studio_config_lists_a_documents_blocks_and_nested_fields() {
         "action"
     );
 }
+
+fn block_field<'a>(blocks_field: &'a Value, block: usize, name: &str) -> &'a Value {
+    blocks_field["options"]["blockTypes"][block]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == name)
+        .unwrap_or_else(|| panic!("no block field {name}"))
+}
+
+/// A localised `Blocks` stores one array per locale, so what its blocks hold is a plain value. A
+/// project from before 0.7.0 still declares a localised field there (tolerated), and Studio must
+/// not be told to render it as a second locale map.
+#[test]
+fn a_field_directly_inside_a_localised_blocks_is_not_localised() {
+    let hero = block("hero", &[("heading", text(true)), ("tag", text(false))]);
+    let schema = parser::parse(&page_schema(&[("sections", blocks(&[hero], true))])).unwrap();
+    let config = admin::generate(&schema).unwrap();
+    let fields = fields_of(&config);
+    let sections = field(&fields, "sections");
+    assert_eq!(sections["localized"], true);
+    let heading = block_field(sections, 0, "heading");
+    assert_eq!(heading["localized"], false, "{heading}");
+    assert!(heading.get("defaultLocale").is_none(), "{heading}");
+}
+
+/// In a rich text document for every language, a localised block field is stored `{ en, de }`, so
+/// it stays localised for Studio; a nested field is localised on its own account only.
+#[test]
+fn a_localised_block_field_in_a_shared_rich_text_document_stays_localised() {
+    let hero = block("hero", &[("heading", text(true))]);
+    let schema = parser::parse(&page_schema(&[("body", rich_text(&[hero], false))])).unwrap();
+    let config = admin::generate(&schema).unwrap();
+    let fields = fields_of(&config);
+    let heading = block_field(field(&fields, "body"), 0, "heading");
+    assert_eq!(heading["localized"], true, "{heading}");
+    assert_eq!(heading["defaultLocale"], "en");
+}

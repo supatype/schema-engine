@@ -1,4 +1,6 @@
-use crate::parser::accessors::{field_annotations, junction_side_columns, JunctionSide};
+use crate::parser::accessors::{
+    field_annotations, is_localized, junction_side_columns, JunctionSide,
+};
 use crate::parser::ast::{
     scalar_of, BlockDefinitionAst, DefaultValueAst, FieldAst, JunctionTableAst, ModelAst,
     RelationCardinality, RelationFieldAst, ScalarFieldAst, SchemaAst,
@@ -574,7 +576,7 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                 fields.push(entry);
             }
             FieldAst::Blocks(b) => {
-                let block_defs = block_types(&b.blocks, default_locale);
+                let block_defs = block_types(&b.blocks, default_locale, b.localized);
                 let mut entry = json!({
                     "name": name,
                     "label": to_label(name),
@@ -595,7 +597,7 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                 fields.push(entry);
             }
             other => {
-                let localized = field_is_localized(other);
+                let localized = is_localized(other);
                 let show_in_list = field_show_in_list(other);
                 let filterable = field_filterable(other);
                 let sortable = field_sortable(other);
@@ -652,9 +654,9 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
                     }
                     FieldAst::Money(_) => Some(json!({ "currency": true, "step": "0.01" })),
                     FieldAst::Vector(v) => Some(json!({ "dimensions": v.dimensions })),
-                    FieldAst::RichText(r) if !r.blocks.is_empty() => {
-                        Some(json!({ "blockTypes": block_types(&r.blocks, default_locale) }))
-                    }
+                    FieldAst::RichText(r) if !r.blocks.is_empty() => Some(
+                        json!({ "blockTypes": block_types(&r.blocks, default_locale, r.localized) }),
+                    ),
                     _ => None,
                 };
                 if let Some(opts) = options {
@@ -680,15 +682,20 @@ fn build_fields_config(model: &ModelAst, default_locale: &str, ast: &SchemaAst) 
 /// The block types of one union, in the shape Studio reads from `options.blockTypes`: each block's
 /// name, label, icon and fields, and its `preview` hint when it has one. A field of a block that
 /// holds blocks of its own (a `Blocks` field, or rich text that allows blocks) carries its own
-/// `options.blockTypes`, so the shape is the same at every depth.
-fn block_types(blocks: &[BlockDefinitionAst], default_locale: &str) -> Vec<Value> {
+/// `options.blockTypes`, so the shape is the same at every depth. `per_locale` is whether the union
+/// is itself stored once per locale (a localized `Blocks` or a localized rich text document).
+fn block_types(
+    blocks: &[BlockDefinitionAst],
+    default_locale: &str,
+    per_locale: bool,
+) -> Vec<Value> {
     blocks
         .iter()
         .map(|bd| {
             let fields: Vec<Value> = bd
                 .fields
                 .iter()
-                .map(|(name, field)| block_field(name, field, default_locale))
+                .map(|(name, field)| block_field(name, field, default_locale, per_locale))
                 .collect();
             let mut block = json!({
                 "name": bd.name,
@@ -705,8 +712,12 @@ fn block_types(blocks: &[BlockDefinitionAst], default_locale: &str) -> Vec<Value
 }
 
 /// One field of a block: its widget, whether it is localized, and the options its kind needs.
-fn block_field(name: &str, field: &FieldAst, default_locale: &str) -> Value {
-    let localized = field_is_localized(field);
+/// Inside a union stored once per locale (`per_locale`) the value is a plain one, held per locale
+/// by the container, so the field is never `localized` there: that is a locale inside a locale,
+/// which the parser refuses, except one level directly inside a localized `Blocks` that projects
+/// from before 0.7.0 still declare (D14), where the stored value is just as plain.
+fn block_field(name: &str, field: &FieldAst, default_locale: &str, per_locale: bool) -> Value {
+    let localized = !per_locale && is_localized(field);
     let mut entry = json!({
         "name": name,
         "label": to_label(name),
@@ -720,7 +731,9 @@ fn block_field(name: &str, field: &FieldAst, default_locale: &str) -> Value {
         FieldAst::Money(_) => Some(json!({ "currency": true, "step": "0.01" })),
         FieldAst::Vector(v) => Some(json!({ "dimensions": v.dimensions })),
         other => crate::parser::blocks::union_of(other)
-            .map(|blocks| json!({ "blockTypes": block_types(blocks, default_locale) })),
+            .map(|blocks| {
+                json!({ "blockTypes": block_types(blocks, default_locale, per_locale || is_localized(other)) })
+            }),
     };
     if let Some(options) = options {
         entry["options"] = options;
@@ -1040,36 +1053,6 @@ fn field_required_flag(field: &FieldAst) -> bool {
         FieldAst::Geo(f) => f.required,
         FieldAst::Vector(f) => f.required,
         FieldAst::Blocks(f) => f.required,
-        _ => false,
-    }
-}
-
-fn field_is_localized(field: &FieldAst) -> bool {
-    match field {
-        FieldAst::Text(f)
-        | FieldAst::Color(f)
-        | FieldAst::RichText(f)
-        | FieldAst::Email(f)
-        | FieldAst::Url(f)
-        | FieldAst::Xml(f)
-        | FieldAst::Bytes(f)
-        | FieldAst::Integer(f)
-        | FieldAst::Float(f)
-        | FieldAst::BigInt(f)
-        | FieldAst::SmallInt(f)
-        | FieldAst::Boolean(f)
-        | FieldAst::Datetime(f)
-        | FieldAst::Date(f)
-        | FieldAst::Timestamp(f)
-        | FieldAst::Uuid(f) => f.localized,
-        FieldAst::Slug(f) => f.localized,
-        FieldAst::Enum(f) => f.localized,
-        FieldAst::Json(f) => f.localized,
-        FieldAst::Button(f) => f.localized,
-        FieldAst::Decimal(f) => f.localized,
-        FieldAst::Money(f) => f.localized,
-        FieldAst::Image(f) | FieldAst::File(f) => f.localized,
-        FieldAst::Blocks(f) => f.localized,
         _ => false,
     }
 }
