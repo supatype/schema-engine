@@ -643,6 +643,132 @@ async fn a_reader_that_comes_back_before_its_lease_expires_takes_it_over() {
     .await;
 }
 
+/// How the client keeps its lease while it consumes: `topics.hold`, which moves the expiry of the
+/// lease it names and nothing else.
+async fn renew(
+    pool: &PgPool,
+    caller: &Caller,
+    topic: &str,
+    group: &str,
+    lease: &str,
+) -> Result<(), sqlx::Error> {
+    let sql = format!("SELECT topics.hold('{topic}', '{group}', '{lease}'::uuid)");
+    call(pool, caller, &sql).await.map(|_| ())
+}
+
+/// A consumer renews on a timer while it reads, so a renewal can be in flight when a read or a
+/// commit starts with the lease the consumer holds. The renewal must not take that lease away.
+#[tokio::test]
+async fn a_renewal_keeps_the_lease_a_read_and_a_commit_carry() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![order_events(1, None)])).await;
+        let worker = user(ALICE, "worker");
+        publish(pool, &service(), "order_events", &event(ORDER_1, "paid", 1))
+            .await
+            .expect("publish");
+        wait_stamped(pool, "order_events_q", 1).await;
+        let lease = claim(pool, &worker, "order_events", "fulfilment")
+            .await
+            .expect("claim");
+
+        // Idle past a renewal, then read and commit with the lease the consumer still holds.
+        renew(pool, &worker, "order_events", "fulfilment", &lease)
+            .await
+            .expect("the holder renews");
+        let reads = read(pool, &worker, "order_events", "fulfilment", &lease, 10)
+            .await
+            .expect("read after a renewal");
+        assert_eq!(reads.len(), 1);
+        commit(
+            pool,
+            &worker,
+            "order_events",
+            "fulfilment",
+            &lease,
+            json!({ "0": reads[0].offset + 1 }),
+        )
+        .await
+        .expect("commit after a renewal");
+
+        // A renewal not yet committed when the read starts: the read waits on the lease row and
+        // must find it still the consumer's once the renewal commits.
+        let mut conn = pool.acquire().await.expect("connection");
+        let mut tx = conn.begin().await.expect("begin");
+        sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
+            .bind(worker.claims.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("claims");
+        sqlx::raw_sql("SET LOCAL ROLE authenticated")
+            .execute(&mut *tx)
+            .await
+            .expect("role");
+        sqlx::raw_sql(&format!(
+            "SELECT topics.hold('order_events', 'fulfilment', '{lease}'::uuid)"
+        ))
+        .execute(&mut *tx)
+        .await
+        .expect("the renewal, uncommitted");
+        let (racing, ()) = tokio::join!(
+            read(pool, &worker, "order_events", "fulfilment", &lease, 10),
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                tx.commit().await.expect("the renewal commits");
+            }
+        );
+        racing.expect("a read racing a renewal keeps its lease");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_holder_renews_and_only_while_the_lease_is_live() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![order_events(1, None)])).await;
+        let (holder, other) = (user(ALICE, "worker"), user(BOB, "worker"));
+        let lease = claim(pool, &holder, "order_events", "fulfilment")
+            .await
+            .expect("claim");
+
+        // Another reader can neither renew the live lease nor claim the group.
+        let renewed = renew(pool, &other, "order_events", "fulfilment", &lease)
+            .await
+            .expect_err("not theirs");
+        assert_eq!(sqlstate(&renewed), "PT409", "{renewed}");
+        let busy = claim(pool, &other, "order_events", "fulfilment")
+            .await
+            .expect_err("busy");
+        assert_eq!(sqlstate(&busy), "PT409", "{busy}");
+        assert!(busy.to_string().contains("group busy"), "{busy}");
+
+        // A reader without the group's rule may not renew at all.
+        let refused = renew(pool, &anon(), "order_events", "fulfilment", &lease)
+            .await
+            .expect_err("anon");
+        assert_eq!(sqlstate(&refused), "42501", "{refused}");
+
+        // Expired, the lease is not renewed: it is anyone's to claim.
+        sqlx::query("UPDATE topics.leases SET expires_at = now() - interval '1 second' WHERE true")
+            .execute(pool)
+            .await
+            .unwrap();
+        let late = renew(pool, &holder, "order_events", "fulfilment", &lease)
+            .await
+            .expect_err("expired");
+        assert_eq!(sqlstate(&late), "PT409", "{late}");
+        assert!(late.to_string().contains("is not held"), "{late}");
+        let taken = claim(pool, &other, "order_events", "fulfilment")
+            .await
+            .expect("an expired lease is taken over");
+        renew(pool, &other, "order_events", "fulfilment", &taken)
+            .await
+            .expect("the new holder renews");
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Push, diff and consent
 // ---------------------------------------------------------------------------------------------
