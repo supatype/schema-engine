@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/supatype/schema-engine/compare/v0.17.1...v0.18.0) (2026-12-25)
+
+
+### Features
+
+* blocks inside rich text, nested blocks, and a CHECK on their shape ([#199](https://github.com/supatype/schema-engine/issues/199)) ([5637c62](https://github.com/supatype/schema-engine/commit/5637c62b4a7e96cb480906076472fbfa507eb166))
+
 ## [0.17.1](https://github.com/supatype/schema-engine/compare/v0.17.0...v0.17.1) (2026-12-23)
 
 
