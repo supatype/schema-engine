@@ -97,6 +97,17 @@ fn write_rule_trigger_label(kind: &str) -> String {
     format!("write_{n}_{kind}")
 }
 
+/// The first 8 hex characters of the SHA-256 of `text`: what a generated name carries so that two
+/// that would otherwise match still differ, and the same text always gets the same one.
+pub fn short_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Postgres's `makeObjectName`: `name1_name2_label`, fitted to the identifier limit the way
 /// Postgres fits the names it chooses itself.
 ///
@@ -591,8 +602,8 @@ mod engine {
 
     pub(super) use crate::differ::column_diff::field_is_primary_key;
 
-    pub(super) fn has_bounds(field: &FieldAst, column: &str) -> bool {
-        crate::generator::sql::migration::field_check_expression(field, column).is_some()
+    pub(super) fn has_bounds(field: &FieldAst) -> bool {
+        crate::generator::sql::migration::field_has_check(field)
     }
 
     /// The `CHECK` expression a model rule renders to, which a ledger row's statement records.
@@ -622,7 +633,7 @@ mod engine {
         false
     }
 
-    pub(super) fn has_bounds(_: &FieldAst, _: &str) -> bool {
+    pub(super) fn has_bounds(_: &FieldAst) -> bool {
         false
     }
 
@@ -924,7 +935,7 @@ impl ObjectNames {
                         ch.constraint(table, "check", Some(&column), "check")
                     });
                 }
-                if engine::has_bounds(field, &column) {
+                if engine::has_bounds(field) {
                     self.pick(table, "bounds", &column, || {
                         ch.constraint(table, "check", Some(&column), "bounds")
                     });

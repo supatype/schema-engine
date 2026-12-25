@@ -8,9 +8,10 @@ use crate::desired::ObjectKey;
 use crate::introspector::fingerprint::ObjectKind;
 use crate::sql_quote::quote_qualified;
 
-/// Before anything is applied, refuses when rows already break a key or check this push adds
+/// Once the migration's statements have run (the block moves included, so rows they rewrite are
+/// counted as rewritten) and before commit, refuses when rows break a key or check this push adds
 /// `NOT VALID` (one of `validations` that an action of `actions` places): it would be validated
-/// only after commit, and fail there with the rest applied. A count the database cannot make (a
+/// only after commit, and fail there with the rest applied. The refusal rolls the push back. A count the database cannot make (a
 /// column this push adds, a key this cannot read) is left to the validation.
 pub async fn refuse_broken_rows(
     tx: &mut PgConnection,

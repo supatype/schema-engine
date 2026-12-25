@@ -2,17 +2,23 @@ use super::relationships::quote_key;
 use crate::parser::ast::{BlockDefinitionAst, FieldAst, ModelAst, RelationCardinality, SchemaAst};
 use anyhow::Result;
 
+/// The import a generated file needs when a rich text field allows blocks.
+const RICH_TEXT_BLOCKS_IMPORT: &str = "import type {\n  SerializedEditorState,\n  SerializedLexicalNode,\n  SerializedSupatypeBlockNode,\n} from \"@supatype/types/lexical\"\n\n";
+
+/// `RichText` as a type with a parameter: the bare name is any document, and `RichText<Union>` is a
+/// document whose block nodes carry one of the union's entries. A block node is a child of `root`,
+/// so that is the one place the union narrows; every other node keeps Lexical's loose shape.
+const RICH_TEXT_BLOCKS_ALIAS: &str = "export type RichText<B extends { type: string; data: Record<string, unknown> } = never> =\n  [B] extends [never]\n    ? SerializedEditorState\n    : {\n        root: SerializedLexicalNode & {\n          children: (SerializedLexicalNode | SerializedSupatypeBlockNode<B>)[]\n        }\n      }\n\n";
+
 /// True if `field`, or a field one of its blocks declares, satisfies `test`. A block's fields are
 /// typed in the generated file like columns, so they name the same aliases a column would.
 fn field_or_block_field(field: &FieldAst, test: &dyn Fn(&FieldAst) -> bool) -> bool {
     test(field)
-        || match field {
-            FieldAst::Blocks(b) => b
-                .blocks
+        || crate::parser::blocks::union_of(field).is_some_and(|blocks| {
+            blocks
                 .iter()
-                .any(|bl| bl.fields.values().any(|bf| field_or_block_field(bf, test))),
-            _ => false,
-        }
+                .any(|bl| bl.fields.values().any(|bf| field_or_block_field(bf, test)))
+        })
 }
 
 /// True if any field in the schema, or in a block it declares, satisfies `test`.
@@ -45,6 +51,32 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
     Ok(out)
 }
 
+/// The named types a column's type can mention. `database.ts` exports them; the seed file declares
+/// its own copy of each it uses, from the same text, so the two cannot drift and the seed file
+/// stands alone. Each is the declarations of one name, each without its leading `type `, so
+/// [`declarations`] can write them with or without `export`.
+pub(crate) const JSON_TYPE: &[&str] = &[
+    "Json =\n  | string\n  | number\n  | boolean\n  | null\n  | { [key: string]: Json | undefined }\n  | Json[]\n",
+];
+pub(crate) const BUTTON_TYPES: &[&str] = &[
+    "ButtonTarget = \"_self\" | \"_blank\"\n",
+    "Button = {\n  label: string\n  href: string\n  ariaLabel?: string\n  target?: ButtonTarget\n}\n",
+];
+pub(crate) const STORAGE_REFERENCE_TYPE: &[&str] =
+    &["StorageReference = {\n  bucket: string\n  path: string\n}\n"];
+
+/// What `database.ts` puts before each shared declaration; the seed file puts nothing.
+const EXPORT: &str = "export ";
+
+/// `shared` as source text: each declaration as `{prefix}type ...`, a blank line apart.
+pub(crate) fn declarations(shared: &[&str], prefix: &str) -> String {
+    shared
+        .iter()
+        .map(|declaration| format!("{prefix}type {declaration}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The type aliases a generated file needs before it can name a column's type.
 ///
 /// Emitted only where the schema uses them, and shared with the client augmentation so the
@@ -59,39 +91,33 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     let has_localized = schema_uses(ast, &crate::parser::accessors::is_localized);
 
     let has_richtext = schema_uses(ast, &|f| matches!(f, FieldAst::RichText(_)));
+    let has_richtext_blocks = schema_uses(
+        ast,
+        &|f| matches!(f, FieldAst::RichText(r) if !r.blocks.is_empty()),
+    );
 
     let has_button = schema_uses(ast, &|f| matches!(f, FieldAst::Button(_)));
 
     // RichText columns store a Lexical document; type them as SerializedEditorState
     // rather than generic Json so editors/clients get the real shape.
-    if has_richtext {
+    if has_richtext_blocks {
+        out.push_str(RICH_TEXT_BLOCKS_IMPORT);
+    } else if has_richtext {
         out.push_str("import type { SerializedEditorState } from \"@supatype/types/lexical\"\n\n");
     }
 
-    out.push_str(
-        "export type Json =\n  \
-         | string\n  \
-         | number\n  \
-         | boolean\n  \
-         | null\n  \
-         | { [key: string]: Json | undefined }\n  \
-         | Json[]\n\n",
-    );
+    out.push_str(&declarations(JSON_TYPE, EXPORT));
+    out.push('\n');
 
-    if has_richtext {
+    if has_richtext_blocks {
+        out.push_str(RICH_TEXT_BLOCKS_ALIAS);
+    } else if has_richtext {
         out.push_str("export type RichText = SerializedEditorState\n\n");
     }
 
     if has_button {
-        out.push_str(
-            "export type ButtonTarget = \"_self\" | \"_blank\"\n\n\
-             export type Button = {\n  \
-             label: string\n  \
-             href: string\n  \
-             ariaLabel?: string\n  \
-             target?: ButtonTarget\n\
-             }\n\n",
-        );
+        out.push_str(&declarations(BUTTON_TYPES, EXPORT));
+        out.push('\n');
     }
 
     if has_localized {
@@ -99,12 +125,8 @@ pub(crate) fn emit_shared_types(ast: &SchemaAst, out: &mut String) {
     }
 
     if has_storage {
-        out.push_str(
-            "export type StorageReference = {\n  \
-             bucket: string\n  \
-             path: string\n\
-             }\n\n",
-        );
+        out.push_str(&declarations(STORAGE_REFERENCE_TYPE, EXPORT));
+        out.push('\n');
     }
 }
 
@@ -340,6 +362,7 @@ fn block_variant(block: &BlockDefinitionAst, rich_text: Option<&str>) -> String 
         .map(|(name, bf)| {
             let (ts, nullable) = match (bf, rich_text) {
                 (FieldAst::RichText(f), Some(leaf)) => (leaf.to_string(), !f.required),
+                (FieldAst::Blocks(f), _) => (blocks_ts_type(&f.blocks, rich_text), !f.required),
                 _ => ts_type_of(bf),
             };
             let ts = if crate::parser::accessors::is_localized(bf) {
@@ -367,8 +390,14 @@ pub(crate) fn blocks_ts_type(blocks: &[BlockDefinitionAst], rich_text: Option<&s
     if blocks.is_empty() {
         return "{ type: string; data: { [key: string]: unknown } }[]".into();
     }
+    format!("({})[]", blocks_union_ts(blocks, rich_text))
+}
+
+/// The entries a union allows, as one TypeScript union: the argument of `RichText<...>` for a rich
+/// text field that allows blocks, and the element type of a `Blocks` column.
+fn blocks_union_ts(blocks: &[BlockDefinitionAst], rich_text: Option<&str>) -> String {
     let variants: Vec<String> = blocks.iter().map(|b| block_variant(b, rich_text)).collect();
-    format!("({})[]", variants.join(" | "))
+    variants.join(" | ")
 }
 
 /// The TypeScript type of an array column's elements, from its Postgres element type.
@@ -402,7 +431,11 @@ pub(crate) fn ts_type_of(field: &FieldAst) -> (String, bool) {
         | FieldAst::Macaddr(f)
         | FieldAst::Bytes(f)
         | FieldAst::Xml(f) => ("string".into(), !f.required),
-        FieldAst::RichText(f) => ("RichText".into(), !f.required),
+        FieldAst::RichText(f) if f.blocks.is_empty() => ("RichText".into(), !f.required),
+        FieldAst::RichText(f) => (
+            format!("RichText<{}>", blocks_union_ts(&f.blocks, None)),
+            !f.required,
+        ),
         FieldAst::Integer(f) | FieldAst::Float(f) | FieldAst::SmallInt(f) | FieldAst::Serial(f) => {
             ("number".into(), !f.required)
         }
@@ -453,5 +486,21 @@ pub(crate) fn ts_type_of(field: &FieldAst) -> (String, bool) {
             ("never".into(), false)
         }
         FieldAst::Relation(_) => ("never".into(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every declaration takes the prefix, however it is laid out, and the file written without one
+    /// is the one written with one minus the prefix.
+    #[test]
+    fn every_shared_declaration_takes_the_prefix() {
+        let exported = declarations(BUTTON_TYPES, EXPORT);
+        assert_eq!(exported.matches("export type ").count(), 2, "{exported}");
+        assert_eq!(exported.replace(EXPORT, ""), declarations(BUTTON_TYPES, ""));
+        let tight = declarations(&["A = 1", "B = 2"], "export ");
+        assert_eq!(tight, "export type A = 1\nexport type B = 2");
     }
 }

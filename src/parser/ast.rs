@@ -44,6 +44,12 @@ pub struct SchemaAst {
     /// indexes, which keep them (F2d). Filled by a push from the database, never parsed or
     /// serialized; empty everywhere else, where names are chosen from the schema alone.
     pub recorded_names: crate::managed::RecordedNames,
+    /// Studio settings from the project config that the schema cannot express: which roles may
+    /// open Studio, where each model renders, and the like. The CLI sends them beside the schema
+    /// so a push records them in the stored admin config, which is the copy the API server serves
+    /// to Studio. Read on the way in and never serialized, so they stay out of the stored schema
+    /// snapshot. Empty when the project sent none.
+    pub studio: serde_json::Map<String, serde_json::Value>,
 }
 
 impl SchemaAst {
@@ -367,6 +373,10 @@ pub struct ScalarFieldAst {
     /// (`Generated<>` / `{ generated }`). Never written by a caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<GeneratedColumnAst>,
+    /// The blocks a rich text field allows inside its document, the same definitions a `Blocks` field
+    /// carries. Empty for every other kind and for a rich text field that allows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<BlockDefinitionAst>,
     #[serde(default)]
     pub annotations: FieldAnnotations,
 }
@@ -605,6 +615,24 @@ pub struct BlockDefinitionAst {
     /// Fields within this block, keyed by field name.
     #[serde(default)]
     pub fields: IndexMap<String, FieldAst>,
+    /// Which of this block's fields Studio shows on the block's collapsed card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<BlockPreviewAst>,
+}
+
+/// The fields a block's card shows in Studio. Each names a field of the same block.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockPreviewAst {
+    /// Text-like field shown as the card's heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Text-like field shown under the heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Image field shown as the card's thumbnail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

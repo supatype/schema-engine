@@ -37,7 +37,8 @@ use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
 use crate::generator::sql::online::{AfterCommit, OnlineTables};
 use crate::generator::sql::{
-    constraint_helpers, field_views, grants, increment, membership, rls, storage, versions,
+    block_validators, constraint_helpers, field_views, grants, increment, membership, rls, storage,
+    versions,
 };
 use crate::generator::typescript::admin;
 use crate::introspector::fingerprint::{
@@ -1385,6 +1386,7 @@ fn created_by_parent(
         schema,
     ));
     rendered.push(constraint_helpers::generate());
+    rendered.push(block_validators::generate(ast));
 
     let mut keys = BTreeSet::new();
     for sql in rendered {
@@ -2210,8 +2212,9 @@ async fn record_objects(
 }
 
 /// Re-reads what the reconcile was decided from, refuses if it moved, and runs the migration's
-/// statements: first making sure a key to `auth.users` has an `auth.users` to point at, and that no
-/// row already breaks a key or check it adds `NOT VALID`, which is then validated after commit.
+/// statements: first making sure a key to `auth.users` has an `auth.users` to point at, then, once
+/// the statements have run (block moves included), that no row breaks a key or check they add
+/// `NOT VALID`, which is validated after commit.
 async fn apply_statements(
     tx: &mut PgConnection,
     plan: &Plan<'_>,
@@ -2225,14 +2228,6 @@ async fn apply_statements(
     plan.inputs.assert_current(&now)?;
     reassert_auth_helpers(tx).await?;
     crate::online::refuse_missing_auth_users(tx, &plan.reconcile.actions).await?;
-    crate::online::refuse_broken_rows(
-        tx,
-        &plan.reconcile.actions,
-        &rendered.migration.after_commit.validations,
-    )
-    .await
-    .context("Failed to apply migration")?;
-
     if let Err(e) = (&mut *tx)
         .execute(sqlx::raw_sql(&rendered.apply_body))
         .await
@@ -2252,6 +2247,15 @@ async fn apply_statements(
         }
         return Err(anyhow::anyhow!(msg).context("Failed to apply migration"));
     }
+    // After the block moves in the script above, so rows they rewrite are counted as rewritten, and
+    // before commit, so a refusal rolls the whole push back.
+    crate::online::refuse_broken_rows(
+        tx,
+        &plan.reconcile.actions,
+        &rendered.migration.after_commit.validations,
+    )
+    .await
+    .context("Failed to apply migration")?;
     // Before the push reads back what it made, so the ledger records the owner it will keep.
     crate::database_owner::hand_to_owner(tx, &plan.schema).await?;
     crate::remote_calls::reassert(tx, !plan.ast.mcp_tools.is_empty()).await?;

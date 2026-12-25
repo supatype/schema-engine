@@ -52,6 +52,7 @@ pub fn give_every_model_a_key(mut ast: SchemaAst) -> SchemaAst {
                     identity: None,
                     auto_increment: false,
                     generated: None,
+                    blocks: vec![],
                     annotations: FieldAnnotations {
                         db: super::annotations::DbFieldAnnotations {
                             pg_type: "UUID".to_string(),

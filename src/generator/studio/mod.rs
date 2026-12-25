@@ -1,4 +1,5 @@
-use crate::parser::ast::{FieldAst, RelationCardinality, SchemaAst};
+use crate::generator::typescript::admin::block_head;
+use crate::parser::ast::{BlockDefinitionAst, FieldAst, RelationCardinality, SchemaAst};
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -195,17 +196,7 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
             "unique": a.unique,
         }),
         FieldAst::Blocks(b) => {
-            let block_defs: Vec<Value> = b
-                .blocks
-                .iter()
-                .map(|bd| {
-                    json!({
-                        "name": bd.name,
-                        "label": bd.label,
-                        "icon": bd.icon,
-                    })
-                })
-                .collect();
+            let block_defs = block_defs(&b.blocks);
             json!({
                 "name": name,
                 "kind": "blocks",
@@ -238,7 +229,7 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
             let index = scalar_index(other);
             let localized = scalar_localized(other);
             let default = scalar_default(other);
-            json!({
+            let mut entry = json!({
                 "name": name,
                 "kind": kind,
                 "pgType": pg_type,
@@ -248,9 +239,39 @@ fn field_to_json(name: &str, field: &FieldAst) -> Value {
                 "index": index,
                 "localized": localized,
                 "default": default,
-            })
+            });
+            if let FieldAst::RichText(r) = other {
+                if !r.blocks.is_empty() {
+                    entry["blocks"] = json!(block_defs(&r.blocks));
+                }
+            }
+            entry
         }
     }
+}
+
+/// The block definitions of one union, as a `Blocks` field lists them: name, label, icon and the
+/// `preview` hint when there is one. A block that holds blocks of its own (a nested `Blocks` field,
+/// or rich text that allows blocks) also lists those fields under `fields`, each in this same
+/// shape, so the union can be followed to any depth. A block with no such field lists none, so
+/// output for a schema without nesting is unchanged.
+fn block_defs(blocks: &[BlockDefinitionAst]) -> Vec<Value> {
+    blocks
+        .iter()
+        .map(|bd| {
+            let mut block = block_head(bd);
+            let nested: Vec<Value> = bd
+                .fields
+                .iter()
+                .filter(|(_, field)| crate::parser::blocks::union_of(field).is_some())
+                .map(|(name, field)| field_to_json(name, field))
+                .collect();
+            if !nested.is_empty() {
+                block["fields"] = json!(nested);
+            }
+            block
+        })
+        .collect()
 }
 
 fn scalar_kind(field: &FieldAst) -> &'static str {

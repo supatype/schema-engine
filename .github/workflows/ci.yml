@@ -96,6 +96,12 @@ jobs:
             --test admin_composite_relation_tests \
             --test admin_default_sort_tests \
             --test admin_geopoint_widget_tests \
+            --test block_preview_tests \
+            --test block_validation_tests \
+            --test block_validator_sql_tests \
+            --test admin_nested_block_types_tests \
+            --test generated_types_rich_text_blocks_tests \
+            --test seed_named_types_tests \
             --test generated_types_contract_tests \
             --test generated_types_relationships_tests \
             --test generated_types_blocks_tests \
@@ -114,7 +120,8 @@ jobs:
             --test table_name_collision_tests \
             --test sql_quote_lint \
             --test relation_columns_tests \
-            --test relation_columns_lint
+            --test relation_columns_lint \
+            --test studio_settings_tests
 
   sdk-exec:
     name: SDK Exec Tests (${{ matrix.os }})
@@ -358,7 +365,8 @@ jobs:
             --test sequence_grant_tests \
             --test registered_claim_rule_tests \
             --test claim_column_compare_db_tests \
-            --test database_owner_tests
+            --test database_owner_tests \
+            --test block_shape_enforcement_tests
       # The shared functions carry composite-aware bodies only when a schema has a versioned model
       # keyed on several fields. The suites written for one-field keys run again with one beside
       # theirs, and have to mean the same thing.

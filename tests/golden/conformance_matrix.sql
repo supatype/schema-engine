@@ -342,6 +342,34 @@ RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
   SELECT bool_and(value::timestamptz >= n::timestamptz) FROM jsonb_each_text(v)
 $fn$;
 
+-- Blocks validators (idempotent)
+CREATE SCHEMA IF NOT EXISTS _supatype;
+
+CREATE OR REPLACE FUNCTION "_supatype"."blocks_every_blocks_plain_valid_30d1db20"(value jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS $blocks$
+  SELECT $1 IS NULL OR jsonb_typeof($1) = 'null' OR COALESCE((CASE WHEN jsonb_typeof($1) = 'array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements($1) AS e1(x) WHERE NOT COALESCE((jsonb_typeof(e1.x) = 'object' AND jsonb_typeof(e1.x -> 'type') = 'string' AND jsonb_typeof(e1.x -> 'data') = 'object' AND (e1.x ->> 'type') IN ('hero') AND (TRUE)), FALSE)) ELSE FALSE END), FALSE);
+$blocks$;
+
+CREATE OR REPLACE FUNCTION "_supatype"."blocks_every_localised_blocks_loc_valid_a53e83e3"(value jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS $blocks$
+  SELECT $1 IS NULL OR jsonb_typeof($1) = 'null' OR COALESCE((CASE WHEN jsonb_typeof($1) = 'object' THEN NOT EXISTS (SELECT 1 FROM jsonb_each($1) AS l1(k, v2) WHERE jsonb_typeof(l1.v2) <> 'null' AND NOT COALESCE((CASE WHEN jsonb_typeof(l1.v2) = 'array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements(l1.v2) AS e3(x) WHERE NOT COALESCE((jsonb_typeof(e3.x) = 'object' AND jsonb_typeof(e3.x -> 'type') = 'string' AND jsonb_typeof(e3.x -> 'data') = 'object' AND (e3.x ->> 'type') IN ('hero') AND (TRUE)), FALSE)) ELSE FALSE END), FALSE)) ELSE FALSE END), FALSE);
+$blocks$;
+
+CREATE OR REPLACE FUNCTION "_supatype"."blocks_every_required_blocks_req_valid_30d1db20"(value jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS $blocks$
+  SELECT $1 IS NULL OR jsonb_typeof($1) = 'null' OR COALESCE((CASE WHEN jsonb_typeof($1) = 'array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements($1) AS e1(x) WHERE NOT COALESCE((jsonb_typeof(e1.x) = 'object' AND jsonb_typeof(e1.x -> 'type') = 'string' AND jsonb_typeof(e1.x -> 'data') = 'object' AND (e1.x ->> 'type') IN ('hero') AND (TRUE)), FALSE)) ELSE FALSE END), FALSE);
+$blocks$;
+
+CREATE OR REPLACE FUNCTION "_supatype"."blocks_every_defaulted_blocks_def_valid_30d1db20"(value jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS $blocks$
+  SELECT $1 IS NULL OR jsonb_typeof($1) = 'null' OR COALESCE((CASE WHEN jsonb_typeof($1) = 'array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements($1) AS e1(x) WHERE NOT COALESCE((jsonb_typeof(e1.x) = 'object' AND jsonb_typeof(e1.x -> 'type') = 'string' AND jsonb_typeof(e1.x -> 'data') = 'object' AND (e1.x ->> 'type') IN ('hero') AND (TRUE)), FALSE)) ELSE FALSE END), FALSE);
+$blocks$;
+
+CREATE OR REPLACE FUNCTION "_supatype"."blocks_every_read_only_blocks_ro_valid_30d1db20"(value jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS $blocks$
+  SELECT $1 IS NULL OR jsonb_typeof($1) = 'null' OR COALESCE((CASE WHEN jsonb_typeof($1) = 'array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements($1) AS e1(x) WHERE NOT COALESCE((jsonb_typeof(e1.x) = 'object' AND jsonb_typeof(e1.x -> 'type') = 'string' AND jsonb_typeof(e1.x -> 'data') = 'object' AND (e1.x ->> 'type') IN ('hero') AND (TRUE)), FALSE)) ELSE FALSE END), FALSE);
+$blocks$;
+
 -- Drop draft views before column changes; recreated at the end of this migration.
 DO $$
 BEGIN
@@ -389,7 +417,7 @@ CREATE TABLE IF NOT EXISTS "public"."every" (
     "decimal_plain" NUMERIC(18, 4),
     "image_plain" JSONB,
     "file_plain" JSONB,
-    "blocks_plain" JSONB,
+    "blocks_plain" JSONB CONSTRAINT "every_blocks_plain_bounds" CHECK ("_supatype"."blocks_every_blocks_plain_valid_30d1db20"("blocks_plain")),
     "serial_plain" SERIAL,
     "bigSerial_plain" BIGSERIAL,
     "array_plain" TEXT[],
@@ -433,7 +461,7 @@ CREATE TABLE IF NOT EXISTS "public"."every_localised" (
     "decimal_loc" NUMERIC(18, 4),
     "image_loc" JSONB,
     "file_loc" JSONB,
-    "blocks_loc" JSONB
+    "blocks_loc" JSONB CONSTRAINT "every_localised_blocks_loc_bounds" CHECK ("_supatype"."blocks_every_localised_blocks_loc_valid_a53e83e3"("blocks_loc"))
 );
 
 CREATE INDEX IF NOT EXISTS "every_localised_blocks_loc_gin_idx" ON "public"."every_localised" USING gin ("blocks_loc");
@@ -472,7 +500,7 @@ CREATE TABLE IF NOT EXISTS "public"."every_required" (
     "decimal_req" NUMERIC(18, 4) NOT NULL,
     "image_req" JSONB NOT NULL,
     "file_req" JSONB NOT NULL,
-    "blocks_req" JSONB NOT NULL,
+    "blocks_req" JSONB NOT NULL CONSTRAINT "every_required_blocks_req_bounds" CHECK ("_supatype"."blocks_every_required_blocks_req_valid_30d1db20"("blocks_req")),
     "serial_req" SERIAL,
     "bigSerial_req" BIGSERIAL,
     "array_req" TEXT[] NOT NULL,
@@ -516,7 +544,7 @@ CREATE TABLE IF NOT EXISTS "public"."every_defaulted" (
     "decimal_def" NUMERIC(18, 4) DEFAULT 1,
     "image_def" JSONB,
     "file_def" JSONB,
-    "blocks_def" JSONB,
+    "blocks_def" JSONB CONSTRAINT "every_defaulted_blocks_def_bounds" CHECK ("_supatype"."blocks_every_defaulted_blocks_def_valid_30d1db20"("blocks_def")),
     "serial_def" SERIAL,
     "bigSerial_def" BIGSERIAL,
     "array_def" TEXT[] DEFAULT 'x',
@@ -560,7 +588,7 @@ CREATE TABLE IF NOT EXISTS "public"."every_read_only" (
     "decimal_ro" NUMERIC(18, 4),
     "image_ro" JSONB,
     "file_ro" JSONB,
-    "blocks_ro" JSONB,
+    "blocks_ro" JSONB CONSTRAINT "every_read_only_blocks_ro_bounds" CHECK ("_supatype"."blocks_every_read_only_blocks_ro_valid_30d1db20"("blocks_ro")),
     "serial_ro" SERIAL,
     "bigSerial_ro" BIGSERIAL,
     "array_ro" TEXT[],
