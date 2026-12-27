@@ -30,6 +30,8 @@ pub struct SchemaAst {
     /// Topics the schema declares, compiled to `pg_topics` queue tables and `topics.*` functions.
     /// Empty when the project declares none, which emits nothing.
     pub topics: Vec<TopicAst>,
+    /// Queues the schema declares, compiled to `pg_topics` share groups and `queues.*` functions.
+    pub queues: Vec<QueueAst>,
     /// The project's realtime settings. `None` means `open`.
     pub realtime: Option<RealtimeAst>,
     /// SQL tools (`McpTool` with `sql`): each becomes a function Supatype owns in `supatype_mcp`.
@@ -1432,6 +1434,85 @@ pub struct TopicAccessAst {
     pub publish: Option<AccessRule>,
     #[serde(default)]
     pub subscribe: Option<AccessRule>,
+}
+
+/// One declared queue: messages that are each worked once, by whoever is free.
+///
+/// Compiled to a `pg_topics` topic read by one share group, and the `queues.*` functions that
+/// guard it (see `generator::sql::queues`). Its message has the shape vocabulary of a topic's
+/// event, and its rules are a topic's. The engine validates it again (`parser::queues`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueAst {
+    /// The name as declared (`send-welcome`). Its snake case form (`send_welcome`) is the name
+    /// callers pass to every `queues.*` function.
+    pub name: String,
+    /// The message's top-level fields, in declaration order.
+    pub message: Vec<TopicFieldAst>,
+    /// How long a received message is hidden from other consumers.
+    #[serde(default = "default_queue_visibility")]
+    pub visibility: String,
+    /// Deliveries after which a message is dead-lettered.
+    #[serde(default = "default_queue_attempts")]
+    pub attempts: u32,
+    /// The wait before a failed message returns, doubled for each attempt.
+    #[serde(default = "default_queue_backoff")]
+    pub backoff: String,
+    /// The log's retention, the longest an unfinished message is held, and how long a dead letter
+    /// is kept.
+    #[serde(default = "default_topic_retention")]
+    pub retention: String,
+    /// 1 to 1024. Fixed while the queue holds a message.
+    #[serde(default = "default_topic_bands")]
+    pub partitions: u32,
+    #[serde(default)]
+    pub access: QueueAccessAst,
+    /// The declared consumer, which the server's dispatcher runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler: Option<QueueHandlerAst>,
+}
+
+fn default_queue_visibility() -> String {
+    "30 seconds".to_string()
+}
+
+fn default_queue_attempts() -> u32 {
+    5
+}
+
+fn default_queue_backoff() -> String {
+    "10 seconds".to_string()
+}
+
+/// Who may send to and receive from a queue. A `None` is denied to every caller but the service
+/// role.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueAccessAst {
+    #[serde(default)]
+    pub send: Option<AccessRule>,
+    #[serde(default)]
+    pub receive: Option<AccessRule>,
+}
+
+/// The edge function that works a queue, with its defaults filled in as it is stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueHandlerAst {
+    pub function: String,
+    #[serde(default = "default_handler_batch")]
+    pub batch: u32,
+    /// Milliseconds per batch.
+    #[serde(default = "default_handler_timeout")]
+    pub timeout: u32,
+}
+
+fn default_handler_batch() -> u32 {
+    10
+}
+
+fn default_handler_timeout() -> u32 {
+    30_000
 }
 
 /// A SQL tool the app MCP serves, as the CLI sends it in `mcp_tools`: a name, typed arguments and

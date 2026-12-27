@@ -65,6 +65,9 @@ pub const FEATURES: &[&str] = &[
     // `{"status":"refused","reason":"consent_changed"}` line and HTTP 409, naming `unconsented` and
     // `missing`. `diff` carries the `consent` list only from an engine that lists this.
     "consent_keys",
+    // `queues` in the AST: each becomes a `pg_topics` share group and the `queues.*` functions.
+    // An engine without it ignores the key and creates nothing, so a CLI refuses to send queues.
+    "queues",
 ];
 
 /// The capabilities document. `version` is the build's own (`build.rs`): the crate version for a
@@ -80,7 +83,7 @@ mod tests {
         assert_eq!(
             super::capabilities().to_string(),
             format!(
-                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest","consent_keys"]}}"#,
+                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest","consent_keys","queues"]}}"#,
                 env!("ENGINE_VERSION")
             )
         );

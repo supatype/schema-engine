@@ -12,11 +12,13 @@
 //! drift check says so first, as it does for the channel functions.
 
 use super::{Operation, Risk};
+use crate::generator::sql::messaging::SqlFunction;
 use crate::generator::sql::topics;
 use crate::introspector::topics::LiveTopic;
 use crate::parser::ast::{SchemaAst, TopicAst};
 use crate::parser::topics::{retention_seconds, snake_name};
 use crate::state::database_state::DatabaseState;
+use std::collections::BTreeMap;
 
 /// Adds the topic operations a push needs to `ops` and what it says about them to `warnings`.
 pub fn diff(
@@ -50,7 +52,7 @@ pub fn diff(
         }
     }
     if let Some(previous) = previous {
-        warnings.extend(drift_warnings(previous, db));
+        warnings.extend(topic_drift(previous, db));
     }
 }
 
@@ -107,23 +109,25 @@ fn removed_warning(live: &LiveTopic) -> String {
     )
 }
 
-/// A function whose live body is not what `previous` rendered: edited by hand, or written by an
-/// engine that rendered it differently. Either way the push replaces it, and says so. A function
-/// the database does not have is not drift.
-fn drift_warnings(previous: &SchemaAst, db: &DatabaseState) -> Vec<String> {
-    topics::functions(previous)
+fn topic_drift(previous: &SchemaAst, db: &DatabaseState) -> Vec<String> {
+    drift_warnings(topics::functions(previous), &db.topic_functions)
+}
+
+/// A function whose live body is not what the previous schema rendered: edited by hand, or written
+/// by an engine that rendered it differently. Either way the push replaces it, and says so. A
+/// function the database does not have is not drift.
+pub(super) fn drift_warnings(
+    functions: Vec<SqlFunction>,
+    live: &BTreeMap<String, String>,
+) -> Vec<String> {
+    functions
         .into_iter()
-        .filter(|f| {
-            db.topic_functions
-                .get(&f.name)
-                .is_some_and(|live| *live != f.body)
-        })
+        .filter(|f| live.get(&f.name).is_some_and(|body| *body != f.body))
         .map(|f| {
             format!(
                 "{}.{} was changed outside Supatype (by hand, or by an older engine). This push \
                  replaces it with what the schema declares.",
-                topics::SCHEMA,
-                f.name
+                f.schema, f.name
             )
         })
         .collect()

@@ -9,6 +9,7 @@ pub mod field_access_diff;
 pub mod integrity;
 pub mod link_loss;
 pub mod ordering;
+pub mod queue_diff;
 pub mod renames;
 pub mod rewrites;
 pub mod rls_diff;
@@ -300,6 +301,19 @@ pub enum Operation {
         topic: String,
         risk: Risk,
     },
+    /// A queue whose partitions change. The push drops its topic and makes it again, and refuses
+    /// while it holds any message, so nothing is lost.
+    RebuildQueue {
+        /// The queue's snake case name, as `queues.*` calls it.
+        queue: String,
+        partitions: u32,
+        risk: Risk,
+    },
+    /// A queue the schema no longer declares. Destructive: its messages and dead letters are lost.
+    DropQueue {
+        queue: String,
+        risk: Risk,
+    },
 }
 
 /// What depends on a column, captured before the column is dropped and recreated. `kind` is
@@ -376,6 +390,7 @@ pub fn diff_with_previous(
     table_diff::diff(ast, db, previous, &mut ops, &mut warnings)?;
     link_loss::warn(ast, db, &ops, &mut warnings);
     topic_diff::diff(ast, db, previous, &mut ops, &mut warnings);
+    queue_diff::diff(ast, db, previous, &mut ops, &mut warnings);
     rls_diff::diff(ast, db, &mut warnings)?;
     let channel_diff::Outcome {
         channels,
@@ -537,6 +552,8 @@ pub fn risk_of(op: &Operation) -> &Risk {
         | Operation::EnableExtension { risk, .. }
         | Operation::RelocateExtension { risk, .. }
         | Operation::RecreateTopic { risk, .. }
-        | Operation::DropTopic { risk, .. } => risk,
+        | Operation::DropTopic { risk, .. }
+        | Operation::RebuildQueue { risk, .. }
+        | Operation::DropQueue { risk, .. } => risk,
     }
 }

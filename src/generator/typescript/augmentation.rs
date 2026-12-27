@@ -35,6 +35,7 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
     }
     out.push_str("  }\n");
     super::topics::emit(ast, &mut out);
+    super::queues::emit(ast, &mut out);
     out.push_str("}\n\n");
 
     // Without this the file is a script, not a module, and `declare module` in a script is

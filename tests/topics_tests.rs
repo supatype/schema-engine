@@ -1,32 +1,27 @@
 //! Topics, engine half: what a push makes of a `Topic` declaration, run against `pg_topics`.
 //!
-//! The image has to carry the extension (`supatype/postgres:topics-dev`, or any later one with
-//! `pg_topics` in `shared_preload_libraries` and `pg_topics.databases` naming `postgres`), so each
-//! test starts a container of its own and works in that database: the stamper only numbers the
-//! events of a database it was told about, and a restart test needs a server it may stop.
+//! The database and the callers are `common::pg_topics`, which queues share.
 
 mod common;
+#[path = "common/pg_topics.rs"]
+mod pg_topics;
 
+use pg_topics::{
+    anon, call, push, role, service, sqlstate, user, with_topics_db, Caller, ALICE, BOB,
+};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgPool, Row};
 use std::time::{Duration, Instant};
 use supatype_engine::differ::consent::Consent;
 use supatype_engine::parser::{self, ast::SchemaAst};
 use supatype_engine::push::ApplyOptions;
-use testcontainers::{ContainerAsync, GenericImage};
 
-const ALICE: &str = "11111111-1111-1111-1111-111111111111";
-const BOB: &str = "22222222-2222-2222-2222-222222222222";
 const ORDER_1: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const ORDER_2: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
 // ---------------------------------------------------------------------------------------------
 // Declarations
 // ---------------------------------------------------------------------------------------------
-
-fn role(name: &str) -> Value {
-    json!({ "type": "role", "roles": [name] })
-}
 
 /// The design note's example: a keyed topic whose publishers are `api` and whose readers are
 /// `worker`, with two declared groups.
@@ -50,130 +45,6 @@ fn order_events(bands: u32, key: Option<&str>) -> Value {
 fn document(topics: Vec<Value>) -> SchemaAst {
     parser::parse(&json!({ "astVersion": 2, "models": [], "topics": topics }).to_string())
         .expect("the declaration parses")
-}
-
-// ---------------------------------------------------------------------------------------------
-// A database with pg_topics
-// ---------------------------------------------------------------------------------------------
-
-struct Env {
-    container: std::sync::Arc<ContainerAsync<GenericImage>>,
-    pool: PgPool,
-}
-
-async fn connect(container: &ContainerAsync<GenericImage>) -> PgPool {
-    use testcontainers::core::IntoContainerPort;
-    let port = container
-        .get_host_port_ipv4(5432.tcp())
-        .await
-        .expect("the mapped port");
-    let url = common::admin_connection_url("127.0.0.1", port);
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        match PgPool::connect(&url).await {
-            Ok(pool) if sqlx::query("SELECT 1").execute(&pool).await.is_ok() => return pool,
-            _ if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
-            other => panic!("the database never came back: {:?}", other.err()),
-        }
-    }
-}
-
-impl Env {
-    /// Stops the server and starts it again, as a crash and a restart would, and reconnects.
-    async fn restart(&mut self) {
-        self.pool.close().await;
-        self.container.stop().await.expect("stop the container");
-        self.container.start().await.expect("start the container");
-        self.pool = connect(&self.container).await;
-    }
-}
-
-async fn with_topics_db<F, Fut>(f: F)
-where
-    F: FnOnce(Env) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    let (container, _url) = match common::start_supatype_postgres().await {
-        Ok(started) => started,
-        Err(e) if !common::force_integration_tests() => {
-            eprintln!("SKIP topics: Docker unavailable ({e})");
-            return;
-        }
-        Err(e) => panic!("no database: Docker is unavailable ({e})"),
-    };
-    let container = std::sync::Arc::new(container);
-    let pool = connect(&container).await;
-    f(Env {
-        container: container.clone(),
-        pool,
-    })
-    .await;
-    drop(container);
-}
-
-async fn push(pool: &PgPool, ast: &SchemaAst) {
-    common::push(pool, ast).await.expect("the push applies");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Callers
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone)]
-struct Caller {
-    db_role: &'static str,
-    claims: Value,
-}
-
-fn service() -> Caller {
-    Caller {
-        db_role: "service_role",
-        claims: json!({ "role": "service_role" }),
-    }
-}
-
-/// A signed-in user whose application role is `app_role`.
-fn user(sub: &str, app_role: &str) -> Caller {
-    Caller {
-        db_role: "authenticated",
-        claims: json!({ "sub": sub, "role": "authenticated", "app_metadata": { "role": app_role } }),
-    }
-}
-
-fn anon() -> Caller {
-    Caller {
-        db_role: "anon",
-        claims: json!({ "role": "anon" }),
-    }
-}
-
-/// `sql` as `caller`, in a transaction of its own that commits when the statement succeeds, which
-/// is the shape of a request: the role and the claims are set the way PostgREST sets them.
-async fn call(
-    pool: &PgPool,
-    caller: &Caller,
-    sql: &str,
-) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
-    let mut conn = pool.acquire().await.expect("connection");
-    let mut tx = conn.begin().await?;
-    sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
-        .bind(caller.claims.to_string())
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {}", caller.db_role))
-        .execute(&mut *tx)
-        .await?;
-    let rows = sqlx::raw_sql(sql).fetch_all(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(rows)
-}
-
-fn sqlstate(error: &sqlx::Error) -> String {
-    error
-        .as_database_error()
-        .and_then(|e| e.code())
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| format!("not a database error: {error}"))
 }
 
 fn event(order: &str, status: &str, total: u32) -> String {

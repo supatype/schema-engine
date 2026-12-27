@@ -895,6 +895,9 @@ fn destructive_op_summary(op: &supatype_engine::differ::Operation) -> String {
     match op {
         Operation::DropTable { table, .. } => format!("Drop table '{}'", table),
         Operation::DropTopic { topic, .. } => format!("Drop topic '{topic}' (its log is lost)"),
+        Operation::DropQueue { queue, .. } => {
+            format!("Drop queue '{queue}' (its messages and dead letters are lost)")
+        }
         Operation::RecreateTopic { topic, .. } => {
             format!("Recreate topic '{topic}' (its log is lost)")
         }

@@ -13,8 +13,12 @@ pub fn topological_sort(ops: Vec<Operation>) -> Result<Vec<Operation>> {
         Operation::EnableExtension { .. } => 0,
         // First, so every statement after it finds the extension where it now lives.
         Operation::RelocateExtension { .. } => 0,
-        // After the tables, with the drops: a topic is dropped before the push makes it again.
-        Operation::RecreateTopic { .. } | Operation::DropTopic { .. } => 17,
+        // After the tables, with the drops: a topic or queue is dropped before the push makes it
+        // again.
+        Operation::RecreateTopic { .. }
+        | Operation::DropTopic { .. }
+        | Operation::RebuildQueue { .. }
+        | Operation::DropQueue { .. } => 17,
         Operation::RenameTable { .. } => 4,
         Operation::CreateTable { .. } => 4,
         Operation::CreateJunctionTable { .. } => 5,

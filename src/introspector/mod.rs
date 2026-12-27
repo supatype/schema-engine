@@ -6,6 +6,7 @@ pub mod extensions;
 pub mod fingerprint;
 pub mod indexes;
 pub mod postgres;
+pub mod queues;
 pub mod realtime;
 pub mod rls;
 pub mod tables;

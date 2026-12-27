@@ -72,6 +72,8 @@ pub async fn start_supatype_postgres() -> Result<
         .with_env_var("POSTGRES_USER", PG_USER)
         .with_env_var("POSTGRES_PASSWORD", PG_PASSWORD)
         .with_env_var("POSTGRES_DB", PG_DB)
+        // initdb of this image takes over a minute on a loaded machine; the default is 60 s.
+        .with_startup_timeout(std::time::Duration::from_secs(300))
         .start()
         .await?;
     let port = container.get_host_port_ipv4(5432).await?;
