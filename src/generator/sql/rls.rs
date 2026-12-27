@@ -1,5 +1,6 @@
 use crate::generator::sql::auth_functions::{API_ROLES, AUTH_SCHEMA, CLAIMS_SCHEMA};
 use crate::generator::sql::field_rules::reads_table;
+use crate::generator::sql::grants::declared_columns;
 use crate::generator::sql::versions::HELPER_SCHEMA;
 use crate::parser::accessors::{
     db_table_name, is_user_identity_model, owner_field_on_model, platform_access,
@@ -445,20 +446,63 @@ pub fn access_rule_to_expr(
     rule: &AccessRule,
     schema: &str,
 ) -> String {
-    rule_expr(ast, model, rule, schema, true)
+    rule_expr(&RuleRow::of(ast, model, schema), rule)
 }
 
-/// [`access_rule_to_expr`], with `owns_columns` saying whether `model` is the table the rule's
-/// bare columns belong to. A claim is read as a column's type only when it is: against a model
-/// that merely stands in for a table with none, a column of the same name may have another type.
-fn rule_expr(
-    ast: &SchemaAst,
-    model: &ModelAst,
-    rule: &AccessRule,
-    schema: &str,
+/// The row a rule is asked about, and what the SQL around the rule calls it.
+#[derive(Clone, Copy)]
+struct RuleRow<'a> {
+    ast: &'a SchemaAst,
+    model: &'a ModelAst,
+    schema: &'a str,
+    /// Whether `model` is the table the rule's bare columns belong to. A claim is read as a
+    /// column's type only when it is: against a model that merely stands in for a table with none,
+    /// a column of the same name may have another type.
     owns_columns: bool,
-) -> String {
-    let side = |operand: &Operand, other: &Operand| match owns_columns {
+    /// What `model`'s row is called: its table, or one of [`SOURCE_ALIASES`] in the filter of a
+    /// subquery that had to call its table that.
+    name: &'a str,
+    /// What the table the bare columns belong to is called. `name`, but in the filter of a source
+    /// that is no model, where the columns are the source's and a membership still names `model`.
+    columns: &'a str,
+}
+
+impl<'a> RuleRow<'a> {
+    /// A row of `model`'s own table, under its own name.
+    fn of(ast: &'a SchemaAst, model: &'a ModelAst, schema: &'a str) -> Self {
+        let name = db_table_name(model);
+        RuleRow {
+            ast,
+            model,
+            schema,
+            owns_columns: true,
+            name,
+            columns: name,
+        }
+    }
+
+    /// `table` as a subquery comparing it with a column of `outer` reads it: the `FROM` item, and
+    /// the name its columns are qualified with. That is the table's own name, as it always was,
+    /// unless `outer` is that name too: the outer column would then resolve to the subquery's
+    /// table, and the test compare a row of it with itself.
+    fn source<'t>(&self, table: &'t str, outer: &str) -> (String, &'t str) {
+        let from = quote_qualified(self.schema, table);
+        if table != outer {
+            return (from, table);
+        }
+        let alias = SOURCE_ALIASES[usize::from(outer == SOURCE_ALIASES[0])];
+        (format!("{from} AS {}", quote_ident(alias)), alias)
+    }
+}
+
+/// What a subquery calls its table when the row it is asked about goes by the table's own name. The
+/// second is for a table that is itself called the first.
+const SOURCE_ALIASES: [&str; 2] = ["rule_source", "rule_source_2"];
+
+/// [`access_rule_to_expr`] about `row`, whatever the SQL around it calls that row.
+fn rule_expr(row: &RuleRow, rule: &AccessRule) -> String {
+    let RuleRow { ast, model, .. } = *row;
+    let side = |operand: &Operand, other: &Operand| match row.owns_columns {
         true => compared_in_model(ast, model, operand, other),
         false => compared_operand_expr(operand, other),
     };
@@ -473,15 +517,12 @@ fn rule_expr(
         AccessRule::Public => "TRUE".to_string(),
         AccessRule::Private => "FALSE".to_string(),
         AccessRule::Authenticated => format!("{AUTH_UID} IS NOT NULL"),
-        AccessRule::Owner { field } => owner_access_expr(ast, model, field, schema),
+        AccessRule::Owner { field } => owner_access_expr(row, field),
         AccessRule::Role { roles } => role_matches(AUTH_ROLE, roles),
-        AccessRule::Any { rules } => join_rules(ast, model, rules, "OR", schema, owns_columns),
-        AccessRule::All { rules } => join_rules(ast, model, rules, "AND", schema, owns_columns),
+        AccessRule::Any { rules } => join_rules(row, rules, "OR"),
+        AccessRule::All { rules } => join_rules(row, rules, "AND"),
         AccessRule::Not { rule } => {
-            format!(
-                "NOT ({})",
-                rule_expr(ast, model, rule, schema, owns_columns)
-            )
+            format!("NOT ({})", rule_expr(row, rule))
         }
         AccessRule::Compare { left, op, right } => {
             format!("{} {} {}", side(left, right), op.sql(), side(right, left))
@@ -490,15 +531,15 @@ fn rule_expr(
             let test = if *is_null { "IS NULL" } else { "IS NOT NULL" };
             format!("{} {test}", operand_to_expr(operand))
         }
-        AccessRule::In { column, source } => membership_to_expr(ast, model, column, source, schema),
-        AccessRule::Exists { source } => set_exists_expr(ast, model, source, schema),
+        AccessRule::In { column, source } => membership_to_expr(row, column, source),
+        AccessRule::Exists { source } => set_exists_expr(row, source),
         AccessRule::MemberOf {
             column,
             min_role,
             table,
         } => super::membership::policy_expr(
             ast,
-            model,
+            row.name,
             column,
             min_role.as_deref(),
             table.as_deref(),
@@ -507,12 +548,7 @@ fn rule_expr(
 }
 
 /// "The source set is non-empty", with no column involved.
-fn set_exists_expr(
-    ast: &SchemaAst,
-    model: &ModelAst,
-    source: &MembershipSource,
-    schema: &str,
-) -> String {
+fn set_exists_expr(row: &RuleRow, source: &MembershipSource) -> String {
     match source {
         MembershipSource::Claim { path } => format!(
             "EXISTS (SELECT 1 FROM jsonb_array_elements_text(\
@@ -527,9 +563,13 @@ fn set_exists_expr(
         }
 
         MembershipSource::Rows { table, filter, .. } => {
-            let mut sql = format!("EXISTS (SELECT 1 FROM {}", quote_qualified(schema, table));
+            // Nothing in it names the row, so the table keeps its name even when it is the row's.
+            let mut sql = format!(
+                "EXISTS (SELECT 1 FROM {}",
+                quote_qualified(row.schema, table)
+            );
             if let Some(rule) = filter {
-                let filter = rows_filter_sql(ast, model, table, rule, schema);
+                let filter = source_filter_expr(row, table, table, rule);
                 sql.push_str(&format!(" WHERE ({filter})"));
             }
             sql.push(')');
@@ -544,18 +584,11 @@ fn set_exists_expr(
 /// planner can stop at the first match per row instead of materialising the whole
 /// set, which is the difference between a policy that works on a large join table
 /// and one that does not.
-fn membership_to_expr(
-    ast: &SchemaAst,
-    model: &ModelAst,
-    column: &str,
-    source: &MembershipSource,
-    schema: &str,
-) -> String {
-    let own_table = db_table_name(model);
+fn membership_to_expr(row: &RuleRow, column: &str, source: &MembershipSource) -> String {
     // Qualified so the correlated reference is unambiguous: the subquery's own
     // table may well have a column of the same name, and an unqualified reference
     // would silently bind to the *inner* one, making the test always true.
-    let own_col = format!("{}.{}", quote_ident(own_table), quote_ident(column));
+    let own_col = format!("{}.{}", quote_ident(row.name), quote_ident(column));
 
     match source {
         MembershipSource::Claim { path } => format!(
@@ -589,15 +622,16 @@ fn membership_to_expr(
             // model's own name, and a self-referential membership
             // (`In<"parent_id", Rows<"posts", "id", …>>`) would otherwise resolve
             // `FROM "posts"` to that single row instead of the table, quietly
-            // answering about one row when it should have searched all of them.
+            // answering about one row when it should have searched all of them. It is also given
+            // another name there (`RuleRow::source`), or `own_col` would be a column of it.
+            let (from, name) = row.source(table, row.name);
             let mut sql = format!(
-                "EXISTS (SELECT 1 FROM {} WHERE {}.{} = {own_col}",
-                quote_qualified(schema, table),
-                quote_ident(table),
+                "EXISTS (SELECT 1 FROM {from} WHERE {}.{} = {own_col}",
+                quote_ident(name),
                 quote_ident(source_column)
             );
             if let Some(rule) = filter {
-                let filter = rows_filter_sql(ast, model, table, rule, schema);
+                let filter = source_filter_expr(row, table, name, rule);
                 sql.push_str(&format!(" AND ({filter})"));
             }
             sql.push(')');
@@ -618,15 +652,26 @@ pub(crate) fn rows_filter_sql(
     rule: &AccessRule,
     schema: &str,
 ) -> String {
-    let inner_model = ast.models.iter().find(|m| db_table_name(m) == table);
-    let inner_expr = rule_expr(
-        ast,
-        inner_model.unwrap_or(model),
-        rule,
-        schema,
-        inner_model.is_some(),
-    );
-    qualify_bare_columns(&inner_expr, table)
+    source_filter_expr(&RuleRow::of(ast, model, schema), table, table, rule)
+}
+
+/// [`rows_filter_sql`] inside a rule about `row`, for a source `table` the subquery calls `name`.
+fn source_filter_expr(row: &RuleRow, table: &str, name: &str, rule: &AccessRule) -> String {
+    let source = match row.ast.models.iter().find(|m| db_table_name(m) == table) {
+        Some(model) => RuleRow {
+            model,
+            owns_columns: true,
+            name,
+            columns: name,
+            ..*row
+        },
+        None => RuleRow {
+            owns_columns: false,
+            columns: name,
+            ..*row
+        },
+    };
+    qualify_bare_columns(&rule_expr(&source, rule), name)
 }
 
 /// Qualifies unqualified quoted columns in a subquery predicate with its table.
@@ -650,13 +695,13 @@ fn qualify_bare_columns(expr: &str, table: &str) -> String {
         let is_identifier = token.starts_with('"') && token.len() > 1 && token.ends_with('"');
         // Already qualified (`"t"."c"`) if a dot follows, or if a dot preceded.
         let qualified = out.ends_with('.') || tail.starts_with('.');
-        // A quoted identifier straight after FROM or JOIN is a *table*, not a
-        // column. Qualifying it produced `"categories"."posts"`, which Postgres
-        // read as a schema-qualified relation that does not exist, so every
+        // A quoted identifier straight after FROM or JOIN is a *table*, and one after AS a
+        // name being given, not a column. Qualifying one produced `"categories"."posts"`,
+        // which Postgres read as a schema-qualified relation that does not exist, so every
         // membership rule broke the moment its expression was reused here.
         let in_table_position = matches!(
             last_word(&out).to_ascii_uppercase().as_str(),
-            "FROM" | "JOIN" | "INTO" | "UPDATE"
+            "FROM" | "JOIN" | "INTO" | "UPDATE" | "AS"
         );
 
         if is_identifier && !qualified && !in_table_position {
@@ -775,18 +820,11 @@ pub fn membership_index_create_sql(schema: &str, table: &str, columns: &[String]
 /// Without the parentheses `Any<[a, All<[b, c]>]>` would render as `a OR b AND c`,
 /// which Postgres reads as `a OR (b AND c)`: correct by luck here, and wrong the
 /// moment the nesting is the other way round. Precedence is never left to chance.
-fn join_rules(
-    ast: &SchemaAst,
-    model: &ModelAst,
-    rules: &[AccessRule],
-    joiner: &str,
-    schema: &str,
-    owns_columns: bool,
-) -> String {
+fn join_rules(row: &RuleRow, rules: &[AccessRule], joiner: &str) -> String {
     let parts: Vec<String> = rules
         .iter()
         .map(|r| {
-            let expr = rule_expr(ast, model, r, schema, owns_columns);
+            let expr = rule_expr(row, r);
             if matches!(r, AccessRule::Any { .. } | AccessRule::All { .. }) {
                 format!("({expr})")
             } else {
@@ -1071,25 +1109,35 @@ fn interval(text: &str) -> String {
 /// so no policy is recreated for it. The related table is schema-qualified, as a `Rows` source is:
 /// a tier 2 set helper reads it with an empty `search_path`, and a caller's path could otherwise
 /// resolve the name to another schema's table.
-fn owner_access_expr(
-    ast: &SchemaAst,
-    model: &ModelAst,
-    kernel_field: &str,
-    schema: &str,
-) -> String {
-    let column = resolve_owner_column(model, kernel_field);
-    match owner_join(ast, model, kernel_field) {
+///
+/// The row's key is qualified where the related table has a column of its name, the same table
+/// always included: bare, it would be that table's column and the row would not be asked about at
+/// all. Anywhere else it stays bare, so no other project's policies change their text.
+fn owner_access_expr(row: &RuleRow, kernel_field: &str) -> String {
+    let column = resolve_owner_column(row.model, kernel_field);
+    match owner_join(row.ast, row.model, kernel_field) {
         Some(join) => {
-            let table = quote_ident(&join.table);
+            let (from, name) = row.source(&join.table, row.columns);
+            let table = quote_ident(name);
+            let mut fk = quote_ident(&column);
+            if table_declares(row.ast, &join.table, &column) {
+                fk = format!("{}.{fk}", quote_ident(row.columns));
+            }
             format!(
-                "EXISTS (SELECT 1 FROM {source} WHERE {table}.\"id\" = {fk_q} AND {AUTH_UID} = {table}.{owner_q})",
-                source = quote_qualified(schema, &join.table),
-                fk_q = quote_ident(&column),
+                "EXISTS (SELECT 1 FROM {from} WHERE {table}.\"id\" = {fk} AND {AUTH_UID} = {table}.{owner_q})",
                 owner_q = quote_ident(&join.owner_column)
             )
         }
         None => format!("{AUTH_UID} = {}", quote_ident(&column)),
     }
+}
+
+/// Whether the model stored as `table` declares `column`.
+fn table_declares(ast: &SchemaAst, table: &str, column: &str) -> bool {
+    ast.models
+        .iter()
+        .filter(|m| db_table_name(m) == table)
+        .any(|m| declared_columns(m).iter().any(|c| c == column))
 }
 
 /// The related model an `Owner` rule on a relation field is owned through: its table and the

@@ -481,7 +481,7 @@ fn model_grant(ast: &SchemaAst, model: &ModelAst, role: &'static str) -> TableGr
 }
 
 /// Every column `model` declares, by a field or an option, once each, in declaration order.
-fn declared_columns(model: &ModelAst) -> Vec<String> {
+pub(crate) fn declared_columns(model: &ModelAst) -> Vec<String> {
     let mut columns: Vec<String> = Vec::new();
     let fields = model
         .fields
