@@ -21,13 +21,20 @@ pub struct Env {
     pub pool: PgPool,
 }
 
-async fn connect(container: &ContainerAsync<GenericImage>) -> PgPool {
+async fn connect(container: &ContainerAsync<GenericImage>, login: Option<(&str, &str)>) -> PgPool {
     use testcontainers::core::IntoContainerPort;
     let port = container
         .get_host_port_ipv4(5432.tcp())
         .await
         .expect("the mapped port");
-    let url = common::admin_connection_url("127.0.0.1", port);
+    let admin = common::admin_connection_url("127.0.0.1", port);
+    let url = match login {
+        Some((user, password)) => {
+            let (_, address) = admin.split_once('@').expect("a host in the URL");
+            format!("postgres://{user}:{password}@{address}")
+        }
+        None => admin,
+    };
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         match PgPool::connect(&url).await {
@@ -39,13 +46,19 @@ async fn connect(container: &ContainerAsync<GenericImage>) -> PgPool {
 }
 
 impl Env {
+    /// A pool of its own for `user`.
+    #[allow(dead_code)] // Only the queues suite logs in as other than the superuser.
+    pub async fn login(&self, user: &str, password: &str) -> PgPool {
+        connect(&self.container, Some((user, password))).await
+    }
+
     /// Stops the server and starts it again, as a crash and a restart would, and reconnects.
     #[allow(dead_code)] // Only the topics suite restarts a server.
     pub async fn restart(&mut self) {
         self.pool.close().await;
         self.container.stop().await.expect("stop the container");
         self.container.start().await.expect("start the container");
-        self.pool = connect(&self.container).await;
+        self.pool = connect(&self.container, None).await;
     }
 }
 
@@ -63,7 +76,7 @@ where
         Err(e) => panic!("no database: Docker is unavailable ({e})"),
     };
     let container = std::sync::Arc::new(container);
-    let pool = connect(&container).await;
+    let pool = connect(&container, None).await;
     f(Env {
         container: container.clone(),
         pool,

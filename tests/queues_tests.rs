@@ -8,9 +8,11 @@ mod common;
 mod pg_topics;
 
 use pg_topics::{
-    act_as, anon, call, push, role, service, sqlstate, user, with_topics_db, Caller, ALICE, BOB,
+    act_as, anon, call, push, role, service, sqlstate, user, with_topics_db, Caller, Env, ALICE,
+    BOB,
 };
 use serde_json::{json, Value};
+use sqlx::postgres::PgListener;
 use sqlx::{Connection, PgPool, Row};
 use std::time::{Duration, Instant};
 use supatype_engine::differ::consent::Consent;
@@ -790,6 +792,236 @@ async fn a_queue_function_edited_by_hand_is_reported_and_replaced() {
             .await
             .expect_err("replaced");
         assert_eq!(sqlstate(&refused), "42501");
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// As Cloud provisions a project
+// ---------------------------------------------------------------------------------------------
+
+/// The logins of a Cloud project: the engine and the server share one, PostgREST has another,
+/// and Studio's SQL has a third. None is a superuser.
+struct Cloud {
+    engine: PgPool,
+    api: PgPool,
+    editor: PgPool,
+}
+
+async fn provision_as_cloud(env: &Env) -> Cloud {
+    sqlx::raw_sql(include_str!("fixtures/cloud_project.sql"))
+        .execute(&env.pool)
+        .await
+        .expect("provision");
+    Cloud {
+        engine: env.login("postgres_role", "cloud").await,
+        api: env.login("authenticator", "cloud").await,
+        editor: env.login("supatype_sql_editor", "cloud").await,
+    }
+}
+
+async fn expect_code(pool: &PgPool, caller: &Caller, sql: &str, code: &str) {
+    let refused = call(pool, caller, sql).await.expect_err(sql);
+    assert_eq!(sqlstate(&refused), code, "{sql}: {refused}");
+}
+
+async fn cloud_refusals(api: &PgPool) {
+    let sends = format!("SELECT queues.send('send_welcome', '{}')", welcome("en"));
+    expect_code(api, &anon(), &sends, "42501").await;
+    expect_code(api, &worker(), &sends, "42501").await;
+    let receives = "SELECT * FROM queues.receive('send_welcome', 'm')";
+    expect_code(api, &anon(), receives, "42501").await;
+    expect_code(api, &worker(), "SELECT * FROM queues.stats()", "42501").await;
+}
+
+/// Three immediate sends by an `api` user and a delayed one that falls due.
+async fn cloud_sends(api: &PgPool) {
+    for locale in ["en", "de", "en"] {
+        send(api, &user(BOB, "api"), &welcome(locale))
+            .await
+            .unwrap();
+    }
+    send_later(api, "1 second").await;
+    wait_counts(api, (4, 0, 0, 0)).await;
+}
+
+fn ack(message: &Message, kind: &str) -> Value {
+    json!({ "id": message.id, "kind": kind })
+}
+
+/// Every settle kind and a release; returns the id of the message left dead.
+async fn cloud_settles(api: &PgPool) -> String {
+    let got = receive_some(api, &worker(), "m").await;
+    assert_eq!(got.len(), 4);
+    let mut retry = ack(&got[2], "retry");
+    retry["after"] = json!("0 seconds");
+    let acks = json!([
+        ack(&got[0], "ack"),
+        ack(&got[1], "renew"),
+        retry,
+        ack(&got[3], "dead")
+    ]);
+    assert!(settle(api, &worker(), "m", acks).await.unwrap().is_empty());
+    assert_eq!(release(api, &worker(), "m").await, 1, "the renewed one");
+    wait_counts(api, (2, 0, 0, 1)).await;
+    let again = receive_some(api, &worker(), "m").await;
+    let acks = Value::Array(again.iter().map(|m| ack(m, "ack")).collect());
+    assert!(settle(api, &worker(), "m", acks).await.unwrap().is_empty());
+    wait_counts(api, (0, 0, 0, 1)).await;
+    got[3].id.clone()
+}
+
+/// Requeues the dead letter and kills it again; returns its new id.
+async fn cloud_requeue(api: &PgPool, id: &str) -> String {
+    let sql = format!("SELECT queues.requeue('send_welcome', '{id}')");
+    call(api, &service(), &sql).await.expect("requeue");
+    wait_counts(api, (1, 0, 0, 0)).await;
+    let got = receive_some(api, &worker(), "m").await;
+    let dead = json!([ack(&got[0], "dead")]);
+    assert!(settle(api, &worker(), "m", dead).await.unwrap().is_empty());
+    wait_counts(api, (0, 0, 0, 1)).await;
+    got[0].id.clone()
+}
+
+/// The server's dispatcher: its own login, the config read bare, then the service role for the
+/// length of one transaction (supatype-server internal/schedules/queue_pg.go).
+async fn cloud_server(login: &PgPool) {
+    let handlers = "select queue, extract(epoch from visibility)::float8, handler \
+        from queues.config where jsonb_typeof(handler) = 'object' order by queue";
+    assert_eq!(
+        sqlx::query(handlers).fetch_all(login).await.unwrap().len(),
+        1
+    );
+    let mut tx = login.begin().await.unwrap();
+    sqlx::query(
+        "select set_config('role', 'service_role', true), \
+         set_config('request.jwt.claims', '{\"role\":\"service_role\"}', true)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("take the service role");
+    for sql in [
+        "select id, attempt, message, sent_at from queues.receive('send_welcome', 'server', 10)",
+        "select id, error from queues.settle('send_welcome', 'server', '[]'::jsonb)",
+        "select queues.release('send_welcome', 'server')",
+    ] {
+        sqlx::raw_sql(sql).fetch_all(&mut *tx).await.expect(sql);
+    }
+    tx.commit().await.unwrap();
+}
+
+/// Studio's reads by name (`fixtures/queues_studio_reads.sql`) with the rows each returns.
+async fn studio_reads(editor: &PgPool) -> Vec<(String, usize)> {
+    let mut rows = Vec::new();
+    for read in include_str!("fixtures/queues_studio_reads.sql")
+        .split("-- read: ")
+        .skip(1)
+    {
+        let (name, sql) = read.split_once('\n').expect("a name, then SQL");
+        let got = sqlx::raw_sql(sql).fetch_all(editor).await.expect(name);
+        rows.push((name.trim().to_string(), got.len()));
+    }
+    rows
+}
+
+/// With one message waiting, one delayed and one dead, then clears all three.
+async fn cloud_studio(admin: &PgPool, cloud: &Cloud, dead: &str) {
+    send(&cloud.api, &service(), &welcome("en")).await.unwrap();
+    send_later(&cloud.api, "1 hour").await;
+    wait_counts(&cloud.api, (1, 0, 1, 1)).await;
+    // Provisioning came before the push made the schema, so nothing granted the editor yet.
+    let early = sqlx::query("SELECT * FROM queues.config")
+        .fetch_all(&cloud.editor)
+        .await
+        .expect_err("no grant yet");
+    assert_eq!(sqlstate(&early), "42501", "{early}");
+    sqlx::raw_sql(include_str!("fixtures/cloud_editor_rows.sql"))
+        .execute(admin)
+        .await
+        .expect("the editor's rows");
+    let expected = [("config", 1), ("messages", 2), ("dead", 1)];
+    let expected = expected
+        .into_iter()
+        .chain([("dead_count", 1), ("dead_ids", 1)]);
+    let expected: Vec<_> = expected.map(|(n, c)| (n.to_string(), c)).collect();
+    assert_eq!(studio_reads(&cloud.editor).await, expected);
+    cloud_clear(admin, &cloud.api, dead).await;
+}
+
+async fn cloud_clear(admin: &PgPool, api: &PgPool, dead: &str) {
+    let sql = format!("SELECT queues.delete_dead('send_welcome', ARRAY['{dead}'])");
+    let deleted = call(api, &service(), &sql).await.expect("delete_dead");
+    assert_eq!(deleted[0].get::<i32, _>(0), 1);
+    let got = receive_some(api, &worker(), "m").await;
+    let acks = json!([ack(&got[0], "ack")]);
+    assert!(settle(api, &worker(), "m", acks).await.unwrap().is_empty());
+    sqlx::raw_sql("DELETE FROM topic.scheduled WHERE true")
+        .execute(admin)
+        .await
+        .unwrap();
+    wait_counts(api, (0, 0, 0, 0)).await;
+}
+
+/// A setting in place, the partitions refusal, the rebuild and the drop.
+async fn cloud_reshapes(admin: &PgPool, cloud: &Cloud) {
+    let changed = with(&[("attempts", json!(7)), ("visibility", json!("45 seconds"))]);
+    push(&cloud.engine, &document(vec![changed])).await;
+    assert!(settings(admin).await.starts_with("00:00:45|7|"));
+    send(&cloud.api, &service(), &welcome("en")).await.unwrap();
+    refused_rebuild(&cloud.engine, "waiting").await;
+    let got = receive_some(&cloud.api, &worker(), "m").await;
+    let acks = json!([ack(&got[0], "ack")]);
+    settle(&cloud.api, &worker(), "m", acks).await.unwrap();
+    let wider = document(vec![with(&[("partitions", json!(8))])]);
+    push(&cloud.engine, &wider).await;
+    assert_eq!(bound_bands(admin).await, 8);
+    send(&cloud.api, &service(), &welcome("de")).await.unwrap();
+    assert_eq!(receive_some(&cloud.api, &worker(), "m").await.len(), 1);
+    common::push_with(&cloud.engine, &document(vec![]), all_consent())
+        .await
+        .expect("drop the queue");
+    assert_eq!(partitions(&cloud.engine).await, None);
+    assert_eq!(number(admin, "SELECT count(*) FROM queues.config").await, 0);
+}
+
+async fn expect_stamped(listener: &mut PgListener) {
+    let got = tokio::time::timeout(Duration::from_secs(60), listener.recv())
+        .await
+        .expect("a notification")
+        .expect("the listener");
+    assert_eq!(got.payload(), "queues.send_welcome_q");
+}
+
+#[tokio::test]
+async fn a_project_provisioned_as_cloud_does_it_works_for_every_caller() {
+    with_topics_db(|env| async move {
+        let cloud = provision_as_cloud(&env).await;
+        let ast = document(vec![send_welcome()]);
+        push(&cloud.engine, &ast).await;
+        // The point of the test: nothing here is a superuser's.
+        let unprivileged = "SELECT NOT r.rolsuper AND NOT EXISTS (SELECT 1 FROM pg_proc p \
+            WHERE p.pronamespace = 'queues'::regnamespace AND p.proowner <> r.oid) \
+            FROM pg_roles r WHERE r.rolname = current_user";
+        assert!(truth(&cloud.engine, unprivileged).await);
+        let plan = supatype_engine::push::prepare(&cloud.engine, &ast, "public")
+            .await
+            .expect("plan");
+        assert!(
+            plan.diff.operations.is_empty(),
+            "{:?}",
+            plan.diff.operations
+        );
+        let mut stamped = PgListener::connect_with(&cloud.engine).await.unwrap();
+        stamped.listen("pg_topics_stamped").await.expect("LISTEN");
+        cloud_refusals(&cloud.api).await;
+        cloud_sends(&cloud.api).await;
+        expect_stamped(&mut stamped).await;
+        drop(stamped);
+        let dead = cloud_settles(&cloud.api).await;
+        let dead = cloud_requeue(&cloud.api, &dead).await;
+        cloud_server(&cloud.engine).await;
+        cloud_studio(&env.pool, &cloud, &dead).await;
+        cloud_reshapes(&env.pool, &cloud).await;
     })
     .await;
 }
