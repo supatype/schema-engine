@@ -53,7 +53,7 @@ use crate::function_path::PINNED_PATH;
 use std::collections::BTreeMap;
 
 use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
-use crate::generator::sql::field_rules::{FieldRules, RuleSet};
+use crate::generator::sql::field_rules::{FieldRules, RuleSet, RunsAs};
 use crate::generator::sql::graphql_names::model_relation_names;
 use crate::generator::sql::rls::{studio_writer_sql, AUTH_ROLE};
 use crate::parser::accessors::{
@@ -79,9 +79,7 @@ pub const API_OWNER: &str = "supatype_api_owner";
 /// the name, one role per database (TI2). `NOLOGIN NOBYPASSRLS`: nobody connects as it, and every
 /// policy applies to it.
 pub fn api_owner_for(database: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let hash = hex::encode(Sha256::digest(database.as_bytes()));
-    format!("{API_OWNER}_{}", &hash[..10])
+    format!("{API_OWNER}_{}", crate::managed::hash_start(database, 10))
 }
 
 /// Whether `role` is a view owner: a database's own, or the shared one an older engine made.
@@ -249,14 +247,15 @@ struct ColumnRules {
 }
 
 impl ColumnRules {
-    /// `model`'s rules, with the set helpers they call added to `sets`.
+    /// `model`'s rules, with the set helpers they call, owned by `owner`, added to `sets`.
     fn of(
         ast: &SchemaAst,
         model: &ModelAst,
         schema: &str,
+        owner: &str,
         sets: &mut BTreeMap<String, RuleSet>,
     ) -> Self {
-        let mut rules = FieldRules::new(ast, model, schema);
+        let mut rules = FieldRules::new(ast, model, schema, RunsAs::ViewOwner(owner.to_string()));
         let mut out = ColumnRules::default();
         for (column, field) in &platform_access(model).fields {
             let read = field.read.as_ref().map(|rule| rules.expr(rule));
@@ -508,13 +507,13 @@ pub fn render_field_views(ast: &SchemaAst, plan: &[FieldViewTable], schema: &str
     for model in &ast.models {
         rules.insert(
             db_table_name(model),
-            ColumnRules::of(ast, model, schema, &mut sets),
+            ColumnRules::of(ast, model, schema, owner, &mut sets),
         );
     }
 
     let mut out = preamble(schema, owner);
     // The set helpers first: the views and their triggers call them.
-    out.extend(sets.values().map(|set| set.create_sql(owner)));
+    out.extend(sets.values().map(RuleSet::create_sql));
     for entry in plan {
         let Some(model) = ast.models.iter().find(|m| db_table_name(m) == entry.table) else {
             if let Some(junction) = ast.junction_tables.iter().find(|j| j.name == entry.table) {

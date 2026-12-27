@@ -169,7 +169,7 @@ pub fn column_type(ast: &SchemaAst, model: &ModelAst, column: &str) -> Option<Ke
 /// A relation to a composite key has a link column for each key column, so the column asked about
 /// is paired with its own key column ([`relation_columns`]), not with the first one. Any other
 /// relation points at the one column it references, `id` unless it says otherwise.
-fn referenced_column(field_name: &str, rel: &RelationFieldAst, column: &str) -> String {
+pub(crate) fn referenced_column(field_name: &str, rel: &RelationFieldAst, column: &str) -> String {
     if rel.is_composite() {
         if let Some((_, key)) = relation_columns(field_name, rel)
             .into_iter()
@@ -182,7 +182,10 @@ fn referenced_column(field_name: &str, rel: &RelationFieldAst, column: &str) -> 
 }
 
 /// The field of `model` that occupies the column called `column`, with its name.
-fn field_for_column<'a>(model: &'a ModelAst, column: &str) -> Option<(&'a str, &'a FieldAst)> {
+pub(crate) fn field_for_column<'a>(
+    model: &'a ModelAst,
+    column: &str,
+) -> Option<(&'a str, &'a FieldAst)> {
     model.fields.iter().find_map(|(name, field)| {
         column_names_for(name, field)
             .iter()

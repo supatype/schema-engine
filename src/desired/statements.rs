@@ -895,6 +895,10 @@ fn attribute_do_block(schema: &str, h: &str) -> Attribution {
     if tagged(crate::generator::sql::graphql_names::TAG) {
         return Attribution::Ignored("graphql relation names");
     }
+    // The companions' owner, which no ledger row records for a function.
+    if tagged(crate::generator::sql::mask_inline::COMPANION_OWNER_TAG) {
+        return Attribution::Ignored("mask companion owners");
+    }
     // The outbox's row level security policies: engine-owned objects in `_supatype`, made or
     // altered on every push and kept beside the realtime functions, which carry no ledger row.
     if tagged(crate::generator::sql::realtime::POLICY_TAG) {

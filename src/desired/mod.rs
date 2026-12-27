@@ -45,9 +45,11 @@ use crate::generator::sql::triggers::{self, PLATFORM_SCHEMA};
 use crate::generator::sql::{
     block_validators, constraint_helpers,
     constraints::constraint_to_expr,
+    field_rules::RULE_SET_PREFIX,
     field_views::{render_field_views, FieldViewTable},
     grants::{revoke_all_sql, table_grants},
     junction_access::{junction_access, policy_suffixes, JunctionAccess},
+    mask_inline::MASK_INLINE_PREFIX,
     migration::{
         field_check_expression, implicit_model_indexes, normalize_fk_action, option_columns,
         render_operation_named,
@@ -311,12 +313,12 @@ pub fn never_removed(kind: ObjectKind) -> bool {
 /// drafts layer's (E19); and the functions access is decided by: the `can_*` predicates, which the
 /// field masking labels, the tier 2 views and every caller asking "may I" run, and the claim
 /// readers in the engine's helper schema that every generated rule reads the caller through
-/// (F15 (f)), and the tier 2 set helpers (`rule_set_*`) a field rule reads another table
-/// through, and the `auth` helpers `MemberOf` reads a members table through. A hand edit to
-/// `can_read_note__secret` is as much a change to who may read a column
-/// as an edit to its label. Any other function's callers are security relevant too when they
-/// change (`ledger::reconcile`, F14), though its body is not. A table's replica identity is not:
-/// it decides what the WAL carries, not who may read it.
+/// (F15 (f)); the set helpers (`rule_set_*`) a field rule reads another table through and the
+/// companions (`mask_inline_*`) tier 1 answers a read rule by; and the `auth` helpers `MemberOf`
+/// reads a members table through. A hand edit to `can_read_note__secret` is as much a change to who
+/// may read a column as an edit to its label. Any other function's callers are security relevant
+/// too when they change (`ledger::reconcile`, F14), though its body is not. A table's replica
+/// identity is not: it decides what the WAL carries, not who may read it.
 pub fn security_relevant(key: &ObjectKey) -> bool {
     match key.kind {
         ObjectKind::Policy
@@ -333,7 +335,8 @@ pub fn security_relevant(key: &ObjectKey) -> bool {
                         || key.name.starts_with(GROUPS_FUNCTION_PREFIX)
                         || key.name.starts_with(CHECK_FUNCTION_PREFIX)))
                 || (key.schema == crate::generator::sql::field_rules::RULE_SCHEMA
-                    && key.name.starts_with("rule_set_"))
+                    && (key.name.starts_with(RULE_SET_PREFIX)
+                        || key.name.starts_with(MASK_INLINE_PREFIX)))
         }
         _ => false,
     }
@@ -374,6 +377,7 @@ pub fn desired_objects_for(
     };
     if matches!(fields, FieldEnforcement::Labels) {
         b.field_labels();
+        b.mask_companions();
     }
     b.table_grants(matches!(fields, FieldEnforcement::Views(_)));
     b.engine_schemas(matches!(fields, FieldEnforcement::Views(_)));
@@ -971,6 +975,14 @@ impl<'a> Builder<'a> {
     /// on.
     fn affordance_functions(&mut self) {
         let sql = crate::generator::sql::rls::generate_can_functions(self.ast, self.schema);
+        self.attributed_script(&sql);
+    }
+
+    /// Tier 1's companions of the field read functions and the set helpers they call
+    /// (`generator::sql::mask_inline`). Owned so one goes with the rule it answered for, and all of
+    /// them when the database takes tier 2.
+    fn mask_companions(&mut self) {
+        let sql = crate::generator::sql::mask_inline::generate(self.ast, self.schema);
         self.attributed_script(&sql);
     }
 

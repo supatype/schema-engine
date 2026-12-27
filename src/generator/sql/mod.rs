@@ -19,6 +19,7 @@ pub mod increment;
 pub mod junction_access;
 pub mod key_guard;
 pub mod localized;
+pub mod mask_inline;
 pub mod mcp_tools;
 pub mod membership;
 pub mod messaging;

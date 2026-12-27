@@ -291,6 +291,20 @@ fn render_can_function_lines(ast: &SchemaAst, schema: &str) -> Vec<String> {
     ]
 }
 
+/// Tier 1's companions of the field read functions, after the functions, whose owner they take, and
+/// the tables, which their set helpers read (a `LANGUAGE sql` body is checked when it is created).
+fn render_mask_inline_lines(ast: &SchemaAst, schema: &str) -> Vec<String> {
+    let sql = crate::generator::sql::mask_inline::generate(ast, schema);
+    if sql.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        "-- Field-level access: the read rules supatype_mask places in a query".into(),
+        sql.trim().into(),
+        String::new(),
+    ]
+}
+
 /// Private realtime channels: the access, mode, send-check and dependency functions, the outbox and
 /// `realtime_send`. Always emitted, with no channels declared too, so the realtime server never has
 /// to ask whether they exist: a schema with no channels answers no rows and `open`.
@@ -404,6 +418,7 @@ fn render_reasserted_lines(
     // trigger needs.
     if diff.field_masking != crate::differ::FieldMaskingTier::Views {
         lines.extend(render_mask_probe_lines(ast, schema));
+        lines.extend(render_mask_inline_lines(ast, schema));
         return lines;
     }
     // Under tier 2 the API reads the `api` views, so that is where the privileges belong. A view is

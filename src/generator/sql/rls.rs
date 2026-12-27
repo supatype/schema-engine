@@ -681,7 +681,7 @@ fn source_filter_expr(row: &RuleRow, table: &str, name: &str, rule: &AccessRule)
 /// the subquery would resolve against whichever table happens to have that column
 /// and if both do, silently against the wrong one. Only already-unqualified
 /// references are touched, so an explicit `"other"."col"` is left alone.
-fn qualify_bare_columns(expr: &str, table: &str) -> String {
+pub(crate) fn qualify_bare_columns(expr: &str, table: &str) -> String {
     let qualifier = quote_ident(table);
     let mut out = String::with_capacity(expr.len());
     let mut rest = expr;
@@ -1313,15 +1313,17 @@ impl FieldCans<'_> {
         let expr = |rule: &AccessRule| access_rule_to_expr(self.ast, self.model, rule, self.schema);
         let reads =
             |rule: Option<&AccessRule>| rule.is_some_and(|r| reads_table(self.ast, self.model, r));
-        let read_expr = rules.read.as_ref().map(expr);
         let read_reads = reads(rules.read.as_ref());
         // No `read` rule means the column is as readable as the table, so the
         // affordance is unconditionally true rather than absent -- a UI should never
         // have to distinguish "allowed" from "no function".
-        let read_body = read_expr.as_deref().map_or("TRUE".to_string(), |read| {
-            format!("COALESCE(({read}), false)")
-        });
-        let mut out = render_field_can_function(&self.can("read", column, read_reads), &read_body);
+        let read_source = rules.read.as_ref().map_or_else(
+            || field_can_source(&quote_ident(self.table), "TRUE"),
+            |rule| field_read_source(self.ast, self.model, rule, self.schema),
+        );
+        let mut out =
+            render_field_can_function(&self.can("read", column, read_reads), &read_source);
+        let read_expr = rules.read.as_ref().map(expr);
         let write_expr = rules.write.as_ref().map(expr);
         if let Some(test) = stored_write_test(write_expr, read_expr.as_deref()) {
             let body = match &self.creates {
@@ -1331,7 +1333,7 @@ impl FieldCans<'_> {
             let in_rule = read_reads || reads(rules.write.as_ref());
             out.push_str(&render_field_can_function(
                 &self.can("write", column, in_rule),
-                &body,
+                &field_can_source(&quote_ident(self.table), &body),
             ));
         }
         out
@@ -1345,6 +1347,34 @@ impl FieldCans<'_> {
             in_rule,
         }
     }
+}
+
+/// What a field's read function tests: its read rule, answering false where the rule is NULL.
+pub(crate) fn read_test(read: &str) -> String {
+    format!("COALESCE(({read}), false)")
+}
+
+/// The body of the read function of a column of `model` ruled by `rule`, byte for byte as the
+/// catalog holds it (`prosrc`), which is what its companion is named by ([`super::mask_inline`]).
+pub(crate) fn field_read_source(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    rule: &AccessRule,
+    schema: &str,
+) -> String {
+    let test = read_test(&access_rule_to_expr(ast, model, rule, schema));
+    field_can_source(&quote_ident(db_table_name(model)), &test)
+}
+
+/// The text between the dollar quotes of a field's `can_*` function: `expr` over the row, read
+/// under `alias`.
+fn field_can_source(alias: &str, expr: &str) -> String {
+    format!(
+        "
+             SELECT {expr}
+               FROM (SELECT ($1).*) AS {alias};
+           "
+    )
 }
 
 /// What a field's write function tests on a stored row: its write rule conjoined with its read
@@ -1366,23 +1396,17 @@ fn stored_write_test(write: Option<String>, read: Option<&str>) -> Option<String
 /// `SET` [`IN_RULE_SETTING`] keeps the Studio policies out of a rule that reads another table
 /// (`field_rules::reads_table`), the only kind they could widen; a rule on roles, claims or the
 /// row's own columns goes without it. It costs no inlining: the body reads `FROM` a derived table,
-/// which Postgres never inlines, so the masking rewrite calls it once per row either way.
-fn render_field_can_function(can: &FieldCan<'_>, expr: &str) -> String {
+/// which Postgres never inlines, so a call runs once per row either way. For a read rule on another
+/// table the extension places the function's companion in the query instead
+/// ([`super::mask_inline`]).
+fn render_field_can_function(can: &FieldCan<'_>, source: &str) -> String {
     let (function, row, alias) = can_function_names(can.schema, can.table, &can.name);
     let set = if can.in_rule {
         format!(" SET {IN_RULE_SETTING} = 'on'")
     } else {
         String::new()
     };
-    let body = dollar_quote(
-        &format!(
-            "
-             SELECT {expr}
-               FROM (SELECT ($1).*) AS {alias};
-           "
-        ),
-        "can",
-    );
+    let body = dollar_quote(source, "can");
     format!(
         "CREATE OR REPLACE FUNCTION {function}({alias} {row})
            RETURNS boolean LANGUAGE sql STABLE{set} AS {body};
