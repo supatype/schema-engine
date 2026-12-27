@@ -284,6 +284,7 @@ jobs:
             --test junction_access_tests \
             --test push_hooks_marker_tests \
             --test policy_loop_tests \
+            --test self_table_rules_tests \
             --test member_of_tests \
             --test tenanted_tests \
             --test ownership_evidence_tests \

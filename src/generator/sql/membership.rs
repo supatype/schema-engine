@@ -19,7 +19,7 @@
 
 use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
 use crate::generator::sql::rls::grants_on;
-use crate::parser::ast::{ModelAst, SchemaAst};
+use crate::parser::ast::SchemaAst;
 use crate::parser::membership::{self, check_function_name, groups_function_name, Members};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
 
@@ -135,13 +135,13 @@ fn check_function_sql(schema: &str, members: &Members<'_>, key: &str) -> String 
     )
 }
 
-/// The policy expression for `MemberOf<column, min_role, table>` on `model`.
+/// The policy expression for `MemberOf<column, min_role, table>` on the row called `row`.
 ///
 /// `FALSE` when the members model cannot be found, which validation refuses first: an AST that
 /// reaches here without it is hand-written, and a rule that cannot be read denies.
 pub fn policy_expr(
     ast: &SchemaAst,
-    model: &ModelAst,
+    row: &str,
     column: &str,
     min_role: Option<&str>,
     table: Option<&str>,
@@ -149,13 +149,9 @@ pub fn policy_expr(
     let Ok(members) = membership::resolve(ast, table) else {
         return "FALSE".to_string();
     };
-    // Qualified with the model's own table, as `Rows` membership is: the column then cannot bind
+    // Qualified with the row's own name, as `Rows` membership is: the column then cannot bind
     // to a same-named one inside a subquery the expression is later placed in.
-    let own = format!(
-        "{}.{}",
-        quote_ident(crate::parser::accessors::db_table_name(model)),
-        quote_ident(column)
-    );
+    let own = format!("{}.{}", quote_ident(row), quote_ident(column));
     let function = quote_qualified(CLAIMS_SCHEMA, &groups_function_name(members.table()));
     let argument = min_role.map(quote_literal).unwrap_or_default();
     format!("{own} = ANY (ARRAY(SELECT {function}({argument})))")
