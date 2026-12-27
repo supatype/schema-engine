@@ -910,18 +910,57 @@ async fn cloud_server(login: &PgPool) {
     tx.commit().await.unwrap();
 }
 
-/// Studio's reads by name (`fixtures/queues_studio_reads.sql`) with the rows each returns.
-async fn studio_reads(editor: &PgPool) -> Vec<(String, usize)> {
-    let mut rows = Vec::new();
-    for read in include_str!("fixtures/queues_studio_reads.sql")
+/// Studio's reads, as `(name, sql)` (`fixtures/queues_studio_reads.sql`).
+fn studio_statements() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("fixtures/queues_studio_reads.sql")
         .split("-- read: ")
         .skip(1)
-    {
-        let (name, sql) = read.split_once('\n').expect("a name, then SQL");
+        .map(|read| {
+            let (name, sql) = read.split_once('\n').expect("a name, then SQL");
+            (name.trim(), sql)
+        })
+}
+
+/// Each of Studio's reads with the rows it returns.
+async fn studio_reads(editor: &PgPool) -> Vec<(String, usize)> {
+    let mut rows = Vec::new();
+    for (name, sql) in studio_statements() {
         let got = sqlx::raw_sql(sql).fetch_all(editor).await.expect(name);
-        rows.push((name.trim().to_string(), got.len()));
+        rows.push((name.to_string(), got.len()));
     }
     rows
+}
+
+/// What Studio's config read says of whether `conn`'s role can tell which messages are finished.
+async fn studio_readable(conn: &mut sqlx::PgConnection) -> bool {
+    let (_, sql) = studio_statements()
+        .find(|(name, _)| *name == "config")
+        .expect("the config read");
+    let row = sqlx::raw_sql(sql).fetch_one(conn).await.expect("config");
+    row.get("readable")
+}
+
+/// A role that reads the queue's table, but that row security applies to and that is no member of
+/// its owner, is told it cannot.
+async fn onlooker_is_not_told_it_can_read(admin: &PgPool) {
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE ROLE onlooker NOLOGIN NOBYPASSRLS; \
+         GRANT USAGE ON SCHEMA queues TO onlooker; \
+         GRANT SELECT ON queues.config, queues.send_welcome_q TO onlooker; \
+         SET LOCAL ROLE onlooker",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the onlooker");
+    let selects = "SELECT has_table_privilege('queues.send_welcome_q', 'SELECT')";
+    let selects: bool = sqlx::query_scalar(selects)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(selects, "only row security stands in the way");
+    assert!(!studio_readable(&mut tx).await);
+    tx.rollback().await.unwrap();
 }
 
 /// With one message waiting, one delayed and one dead, then clears all three.
@@ -945,6 +984,9 @@ async fn cloud_studio(admin: &PgPool, cloud: &Cloud, dead: &str) {
         .chain([("dead_count", 1), ("dead_ids", 1)]);
     let expected: Vec<_> = expected.map(|(n, c)| (n.to_string(), c)).collect();
     assert_eq!(studio_reads(&cloud.editor).await, expected);
+    let mut editor = cloud.editor.acquire().await.unwrap();
+    assert!(studio_readable(&mut editor).await, "the SQL editor");
+    onlooker_is_not_told_it_can_read(admin).await;
     cloud_clear(admin, &cloud.api, dead).await;
 }
 

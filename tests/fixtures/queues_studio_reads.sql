@@ -4,7 +4,11 @@
 SELECT c.queue, c.partitions, c.attempts, c.handler,
   extract(epoch FROM c.visibility) AS visibility_seconds,
   extract(epoch FROM c.retention) AS retention_seconds,
-  coalesce(pg_has_role(current_user, k.relowner, 'USAGE'), false) AS readable
+  coalesce(has_table_privilege(k.oid, 'SELECT')
+    AND (SELECT bool_and(has_table_privilege(to_regclass(t), 'SELECT'))
+      FROM unnest(ARRAY['topic.share_positions', 'topic.share_records', 'topic.share_dead', 'topic.scheduled']) t)
+    AND (pg_has_role(current_user, k.relowner, 'USAGE')
+      OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)), false) AS readable
 FROM queues.config c
 LEFT JOIN pg_class k ON k.oid = to_regclass(format('%I.%I', 'queues', c.queue || '_q'))
 WHERE to_regclass('topic.share_records') IS NOT NULL
