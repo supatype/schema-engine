@@ -27,10 +27,7 @@ use std::collections::BTreeMap;
 use crate::generator::sql::field_rules::{
     reads_table, stored_type, FieldRules, RuleSet, RunsAs, RULE_SCHEMA,
 };
-use crate::generator::sql::grants::declared_columns;
-use crate::generator::sql::rls::{
-    field_read_source, grants_on, owner_column, owner_join, qualify_bare_columns, read_test,
-};
+use crate::generator::sql::rls::{field_read_source, grants_on, qualify_bare_columns, read_test};
 use crate::managed::{hash_start, ObjectNames};
 use crate::parser::accessors::{db_table_name, platform_access};
 use crate::parser::ast::{AccessRule, MembershipSource, ModelAst, Operand, SchemaAst};
@@ -163,49 +160,33 @@ fn owners_sql(companions: &BTreeMap<String, Companion<'_>>, schema: &str) -> Str
 /// Whether `rule`, read by `model`'s rows, is given a companion: it reads another table, and the
 /// expression over the set helpers is certain to answer as the read function does.
 pub fn has_companion(ast: &SchemaAst, model: &ModelAst, rule: &AccessRule) -> bool {
-    reads_table(ast, model, rule) && reads_the_same(ast, model, rule)
+    reads_table(ast, model, rule) && reads_the_same(ast, rule)
 }
 
-/// Whether every part of `rule` answers the same as a companion's expression as in the function.
-///
-/// The one difference is a name both the row and the table a rule reads have. The function tests
-/// the two inside one subquery, where such a name is the read table's and never the row's: a table
-/// that is its own source, or an owner link named like a column of the related table. The set
-/// helper compares the row's value, so the two would disagree. Operands no model rule may hold are
-/// refused rather than trusted.
-fn reads_the_same(ast: &SchemaAst, model: &ModelAst, rule: &AccessRule) -> bool {
+/// Whether every part of `rule` answers the same as a companion's expression as in the function:
+/// each set it reads can be read by a helper of its own. Operands no model rule may hold are refused
+/// rather than trusted.
+fn reads_the_same(ast: &SchemaAst, rule: &AccessRule) -> bool {
     match rule {
         AccessRule::Any { rules } | AccessRule::All { rules } => {
-            rules.iter().all(|r| reads_the_same(ast, model, r))
+            rules.iter().all(|r| reads_the_same(ast, r))
         }
-        AccessRule::Not { rule } => reads_the_same(ast, model, rule),
-        AccessRule::In {
-            source: source @ MembershipSource::Rows { table, .. },
-            ..
-        } => table != db_table_name(model) && source_stands_alone(ast, source),
-        AccessRule::Exists { source } => source_stands_alone(ast, source),
-        AccessRule::Owner { field } => owner_join(ast, model, field)
-            .is_none_or(|join| !has_column(ast, &join.table, &owner_column(model, field))),
+        AccessRule::Not { rule } => reads_the_same(ast, rule),
+        AccessRule::In { source, .. } | AccessRule::Exists { source } => {
+            source_stands_alone(ast, source)
+        }
         AccessRule::Compare { left, right, .. } => {
             is_model_operand(left) && is_model_operand(right)
         }
         AccessRule::NullCheck { operand, .. } => is_model_operand(operand),
         AccessRule::Matches { .. } | AccessRule::Event { .. } | AccessRule::Payload { .. } => false,
-        AccessRule::In { .. }
+        AccessRule::Owner { .. }
         | AccessRule::MemberOf { .. }
         | AccessRule::Public
         | AccessRule::Private
         | AccessRule::Authenticated
         | AccessRule::Role { .. } => true,
     }
-}
-
-/// Whether the model stored as `table` declares `column`, of any type.
-fn has_column(ast: &SchemaAst, table: &str, column: &str) -> bool {
-    ast.models
-        .iter()
-        .filter(|m| db_table_name(m) == table)
-        .any(|m| declared_columns(m).iter().any(|c| c == column))
 }
 
 /// Whether `operand` is one a model's rule may hold: not a channel's or a bucket's, nor a measure

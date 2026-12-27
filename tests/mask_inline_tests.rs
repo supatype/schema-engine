@@ -12,7 +12,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use supatype_engine::differ::consent::Consent;
 use supatype_engine::introspector::fingerprint::ObjectKind;
 use supatype_engine::ledger::reconcile::Action;
@@ -136,17 +136,42 @@ fn staff_rules() -> Vec<(&'static str, Value)> {
         ("not_mine", not(my_teams())),
         ("not_owner", not(owner("team"))),
         ("member", json!({ "type": "memberOf", "column": "team_id" })),
+        ("managed", in_rows("manager_id", "mi_staff", "id", None)),
+        (
+            "managed_by_ann",
+            in_rows(
+                "manager_id",
+                "mi_staff",
+                "id",
+                Some(eq("name", literal(json!("Ann")))),
+            ),
+        ),
+        (
+            "managed_by_managed",
+            in_rows(
+                "manager_id",
+                "mi_staff",
+                "id",
+                Some(in_rows("manager_id", "mi_staff", "id", None)),
+            ),
+        ),
+        (
+            "not_managed",
+            not(in_rows("manager_id", "mi_staff", "id", None)),
+        ),
     ]
 }
 
-/// Teams and projects only their owner reads, and staff everyone reads with the masked columns
-/// `rules` gives.
+/// Teams only their owner reads, projects, and staff everyone reads with the masked columns `rules`
+/// gives. A team has a `team_id` too, naming another team, so that a rule through a staff row's own
+/// `team_id` shows whether it is the row's that is compared.
 fn fixture_with(rules: &[(&str, Value)]) -> Value {
     let team = model(
         "MiTeam",
         "mi_team",
         json!({ "id": uuid_key(), "name": column("text", "TEXT"),
-                "code": column("integer", "INTEGER"), "owner_id": user_id() }),
+                "code": column("integer", "INTEGER"), "owner_id": user_id(),
+                "team_id": column("uuid", "UUID") }),
         json!({ "read": owner("owner_id") }),
     );
     let project = model(
@@ -196,6 +221,7 @@ const SEED: &str = "
     INSERT INTO public.mi_team (id, name, code, owner_id) VALUES
       ('11111111-0000-0000-0000-000000000001', 'Red', 1, '{A}'),
       ('22222222-0000-0000-0000-000000000002', 'Blue', 2, '{B}');
+    UPDATE public.mi_team SET team_id = CASE name WHEN 'Red' THEN id END WHERE true;
     INSERT INTO public.mi_project (id, team_id) SELECT id, id FROM public.mi_team;
     INSERT INTO public.mi_member (id, user_id, team_id)
       SELECT gen_random_uuid(), '{A}', id FROM public.mi_team WHERE name = 'Blue';
@@ -361,12 +387,13 @@ fn no_companion_names_a_relation() {
 /// a rule that reads no other table: the extension then calls the read function.
 #[test]
 fn a_rule_with_any_doubt_gets_no_companion() {
-    let itself = in_rows("manager_id", "mi_staff", "id", None);
-    let nested = json!({ "type": "any", "rules": [admin(), not(itself.clone())] });
+    let handle = Some(eq("handle", literal(json!("red"))));
+    let unknown = in_rows("team_id", "mi_team", "id", handle);
+    let nested = json!({ "type": "any", "rules": [admin(), not(unknown.clone())] });
     let bare = json!({ "type": "nullCheck", "operand": { "kind": "column", "name": "team_id" },
                        "isNull": true });
     for (why, rule) in [
-        ("a table that is its own source", itself),
+        ("a filter on a column of no known type", unknown),
         ("the same inside other rules", nested),
         ("roles", admin()),
         ("the row's own columns", bare),
@@ -390,26 +417,6 @@ fn a_filter_on_an_extensions_type_gets_no_companion() {
                          "required": false,
                          "annotations": { "db": { "pgType": "CITEXT", "unique": false } } });
     assert_eq!(emitted_with(citext), "");
-}
-
-/// An owner link named like a column of the related table: the read function's subquery takes the
-/// name as the related table's, so a companion comparing the row's would disagree with it.
-#[test]
-fn an_owner_link_the_related_table_also_has_gets_no_companion() {
-    let mut doc = fixture_with(&[("c", owner("team"))]);
-    assert_ne!(emitted_for(&doc), "");
-    doc["models"][0]["fields"]["team_id"] = column("uuid", "UUID");
-    assert_eq!(emitted_for(&doc), "");
-}
-
-/// The same where the related table's column is itself a link, to a key no id is usually made of.
-#[test]
-fn an_owner_link_the_related_table_has_as_a_link_gets_no_companion() {
-    let mut doc = fixture_with(&[("c", owner("team"))]);
-    keyed_by(&mut doc, "id", ("date", "DATE"));
-    assert_ne!(emitted_for(&doc), "");
-    doc["models"][0]["fields"]["day"] = belongs_to("MiDay", "team_id");
-    assert_eq!(emitted_for(&doc), "");
 }
 
 /// A helper returning a link is named for the type of the key it holds, whatever that type is.
@@ -546,6 +553,10 @@ fn expected() -> Vec<(&'static str, [Vec<&'static str>; 3])> {
         ),
         ("not_owner", [vec!["Ben's", "Cat"], vec!["Ann", "Cat"], all]),
         ("member", [vec!["Ben's"], vec![], vec![]]),
+        ("managed", [(); 3].map(|()| vec!["Ben's", "Cat"])),
+        ("managed_by_ann", [(); 3].map(|()| vec!["Ben's"])),
+        ("managed_by_managed", [(); 3].map(|()| vec!["Cat"])),
+        ("not_managed", [(); 3].map(|()| vec!["Ann"])),
     ]
 }
 
@@ -591,27 +602,11 @@ async fn the_companions_answer_as_the_read_functions() {
                 assert_eq!(main, inlined, "{column} as {role}");
                 assert_eq!(
                     main.is_ok(),
-                    role == "service_role" || column == "member",
+                    role == "service_role" || column == "member" || column.contains("managed"),
                     "{column} as {role}: {main:?}"
                 );
             }
         }
-    })
-    .await;
-}
-
-/// A table that is its own source has no companion, and the read function goes on answering for it.
-#[tokio::test]
-async fn a_self_referential_rule_is_left_to_its_read_function() {
-    common::with_integration_pool(|pool| async move {
-        let ast = with_rules(&[("mine", in_rows("manager_id", "mi_staff", "id", None))]);
-        pushed(&pool, Tier::Extension, &ast).await;
-        settled(&pool, &ast, &[]).await;
-        let caller = ("authenticated", &claims(Some(A), None));
-        let shown = admitted(&pool, caller, "public.can_read_mi_staff__mine")
-            .await
-            .expect("the read function answers");
-        assert!(shown.contains(&"Cat".to_string()), "{shown:?}");
     })
     .await;
 }
@@ -654,6 +649,159 @@ async fn a_masked_read_shows_what_the_rules_say() {
                 .execute(&mut *conn)
                 .await
                 .expect("reset");
+        }
+    })
+    .await;
+}
+
+/// Twenty thousand staff over two hundred teams, beside the few of [`SEED`]: every fourth team is
+/// Alice's and the next Bob's, some staff are in no team, and some have a manager who is gone.
+const CROWD: &str = "
+    INSERT INTO public.mi_team (id, name, code, owner_id, team_id)
+      SELECT md5('team' || n)::uuid, 'Team ' || n, n,
+             CASE n % 4 WHEN 0 THEN '{A}' WHEN 1 THEN '{B}' ELSE md5('owner' || n) END::uuid,
+             CASE n % 3 WHEN 0 THEN md5('team' || n)::uuid END
+        FROM generate_series(1, 198) n;
+    INSERT INTO public.mi_project (id, team_id)
+      SELECT id, id FROM public.mi_team WHERE name LIKE 'Team %';
+    INSERT INTO public.mi_member (id, user_id, team_id)
+      SELECT gen_random_uuid(), '{A}', id FROM public.mi_team WHERE code % 5 = 0;
+    INSERT INTO public.mi_staff (id, name, team_id, project_id, manager_id)
+      SELECT md5('staff' || n)::uuid, 'Staff ' || n,
+             CASE WHEN n % 220 BETWEEN 1 AND 198 THEN md5('team' || n % 220)::uuid END,
+             md5('team' || n % 230)::uuid,
+             CASE n % 3 WHEN 0 THEN NULL WHEN 1 THEN md5('staff' || n / 2)::uuid
+                        ELSE md5('gone')::uuid END
+        FROM generate_series(1, 19997) n;";
+
+/// The rules [`a_large_read_goes_through_the_companions`] reads, one of each way to ask another table:
+/// calling a function twenty thousand times is slow, which is why there are companions.
+const ASKED_OF_THE_CROWD: [&str; 6] = [
+    "in_rows",
+    "exists_rows",
+    "owner_through",
+    "mixed",
+    "member",
+    "managed_by_managed",
+];
+
+/// Whether this image's extension places companions in the query. Asked of a table, a predicate and
+/// a companion made here by hand, so a companion of the engine's that is not taken can never pass
+/// for an extension that takes none.
+async fn extension_inlines(pool: &PgPool) -> bool {
+    let probe = "
+        CREATE TABLE public.probe (a integer);
+        INSERT INTO public.probe VALUES (1);
+        ANALYZE public.probe;
+        CREATE FUNCTION public.probe_read(probe public.probe) RETURNS boolean
+          LANGUAGE sql STABLE COST 1000000 AS 'SELECT (SELECT true) FROM (SELECT 1) AS one';
+        SECURITY LABEL FOR supatype ON COLUMN public.probe.a IS 'MASK READ public.probe_read';
+        DO $$ BEGIN EXECUTE format(
+          'CREATE FUNCTION _supatype.%I(probe public.probe) RETURNS boolean LANGUAGE sql STABLE
+             AS ''SELECT true''',
+          (SELECT 'mask_inline_' || left(encode(sha256(convert_to(prosrc, 'UTF8')), 'hex'), 32)
+             FROM pg_proc WHERE proname = 'probe_read'));
+        END $$;
+        GRANT SELECT ON public.probe TO authenticated;
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA _supatype TO authenticated;
+        GRANT EXECUTE ON FUNCTION public.probe_read(public.probe) TO authenticated;";
+    common::exec(pool, probe).await.expect("make the probe");
+    let mut conn = as_caller(pool, &claims(None, None)).await;
+    !plan(&mut conn, "SELECT a FROM public.probe")
+        .await
+        .contains("probe_read")
+}
+
+/// A transaction of the `authenticated` role's, with these claims.
+async fn as_caller(pool: &PgPool, claims: &Value) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
+        .bind(claims.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("set the claims");
+    sqlx::raw_sql("SET LOCAL ROLE authenticated")
+        .execute(&mut *tx)
+        .await
+        .expect("assume the role");
+    tx
+}
+
+async fn plan(conn: &mut PgConnection, query: &str) -> String {
+    let lines: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN (VERBOSE, COSTS OFF) {query}"))
+        .fetch_all(conn)
+        .await
+        .unwrap_or_else(|e| panic!("explain {query}: {e}"));
+    lines.join("\n")
+}
+
+/// Reads one masked column of the whole table as a caller, and says whose it was shown.
+async fn shown_of_all(pool: &PgPool, column: &str, claims: &Value, inlines: bool) -> Vec<String> {
+    let mut conn = as_caller(pool, claims).await;
+    let all = format!("SELECT name, {column} AS v FROM public.mi_staff");
+    let reader = format!("can_read_mi_staff__{column}");
+    if inlines {
+        let whole = plan(&mut conn, &all).await;
+        assert!(!whole.contains(&reader), "{column} is called:\n{whole}");
+        let once = match column {
+            "exists_rows" | "member" => "InitPlan",
+            _ => "hashed SubPlan",
+        };
+        assert!(whole.contains(once), "{column}:\n{whole}");
+    }
+    let one = plan(&mut conn, &format!("{all} WHERE id = '{A}'")).await;
+    assert!(one.contains(&reader), "{column} by key:\n{one}");
+    assert!(!one.contains("rule_set_"), "{column} by key:\n{one}");
+    sqlx::query_scalar(&format!(
+        "SELECT q.name FROM ({all}) q WHERE q.v IS NOT NULL ORDER BY q.name"
+    ))
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_else(|e| panic!("read {column}: {e}"))
+}
+
+/// [`SEED`] and [`CROWD`], every masked column filled, and analyzed, without which the extension takes
+/// a table for one too large to read whole.
+async fn crowded(pool: &PgPool) {
+    pushed(pool, Tier::Extension, &with_rules(&staff_rules())).await;
+    let crowd = CROWD.replace("{A}", A).replace("{B}", B);
+    let fill: Vec<String> = staff_rules()
+        .iter()
+        .map(|r| format!("{} = 7", r.0))
+        .collect();
+    let fill = format!("UPDATE public.mi_staff SET {} WHERE true", fill.join(", "));
+    for sql in [crowd.as_str(), &fill, "ANALYZE"] {
+        common::exec(pool, sql).await.expect("fill the tables");
+    }
+}
+
+/// Over a large analyzed table the extension reads each rule through its companion, shows an app
+/// user and a Studio user exactly the rows the read function admits, and goes on calling the
+/// function for a read by primary key. The rows are compared on every image; how they were planned
+/// only on one whose extension takes companions at all.
+#[tokio::test]
+async fn a_large_read_goes_through_the_companions() {
+    common::with_integration_pool(|pool| async move {
+        crowded(&pool).await;
+        let inlines = extension_inlines(&pool).await;
+        if !inlines {
+            eprintln!("SKIP the plans: this image's supatype_mask takes no companions");
+        }
+        for column in ASKED_OF_THE_CROWD {
+            for studio in [None, Some("read")] {
+                let claims = claims(Some(A), studio);
+                let shown = shown_of_all(&pool, column, &claims, inlines).await;
+                let reader = format!("public.can_read_mi_staff__{column}");
+                let admitted = admitted(&pool, ("authenticated", &claims), &reader).await;
+                let admitted = admitted.unwrap_or_else(|e| panic!("{reader}: {e}"));
+                let (many, of) = (shown.len(), admitted.len());
+                assert!(
+                    shown == admitted,
+                    "{column} {studio:?}: {many} shown, {of} admitted"
+                );
+                let some = column == "exists_rows" || (1..20_000).contains(&many);
+                assert!(some, "{column} tells rows apart: {many}");
+            }
         }
     })
     .await;
