@@ -156,7 +156,12 @@ fn a_param_inside_a_rows_filter_reads_the_derived_column() {
 #[test]
 fn every_emitted_function_is_invoker_or_pins_its_search_path() {
     for f in realtime::functions(&example(), "public") {
-        assert!(f.attributes.contains("SET search_path = ''"), "{}", f.name);
+        assert!(
+            f.attributes
+                .contains("SET search_path = pg_catalog, pg_temp"),
+            "{}",
+            f.name
+        );
         assert!(
             !f.attributes.contains("SECURITY DEFINER"),
             "{} must not be definer: it would judge the owner, not the caller",
@@ -692,7 +697,9 @@ async fn the_access_function_is_invoker_pinned_and_not_open_to_public() {
             assert!(!row.get::<bool, _>(1), "{name} is security definer");
             let config: String = row.get(2);
             assert!(
-                config.replace('\\', "").contains("search_path=\"\""),
+                config
+                    .replace('\\', "")
+                    .contains("search_path=pg_catalog, pg_temp"),
                 "{name}: {config}"
             );
             assert!(!row.get::<bool, _>(3), "{name} is executable by PUBLIC");

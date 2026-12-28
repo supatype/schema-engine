@@ -7,7 +7,7 @@
 //! CREATE OR REPLACE FUNCTION supatype_mcp.entity_impact(entity_id uuid)
 //!   RETURNS SETOF jsonb
 //!   LANGUAGE sql STABLE SECURITY INVOKER PARALLEL SAFE
-//!   SET search_path = ''
+//!   SET search_path = pg_catalog, pg_temp
 //! BEGIN ATOMIC
 //!   SELECT to_jsonb(r) FROM ( <the query> ) r;
 //! END;
@@ -19,6 +19,7 @@
 //! of a column it reads is refused instead of silently breaking the tool. The schema is not one
 //! PostgREST serves, so only the gateway's route reaches the functions.
 
+use crate::function_path::PINNED_PATH;
 use anyhow::Result;
 
 use crate::desired::identity::function_key;
@@ -71,7 +72,7 @@ pub fn header_sql(tool: &McpToolAst) -> String {
         "CREATE OR REPLACE FUNCTION {}({})\n  \
          RETURNS SETOF jsonb\n  \
          LANGUAGE sql STABLE SECURITY INVOKER PARALLEL SAFE\n  \
-         SET search_path = ''",
+         SET search_path = {PINNED_PATH}",
         quote_qualified(SCHEMA, &tool.name),
         declared_args(tool)
     )
@@ -150,7 +151,7 @@ mod tests {
             "CREATE OR REPLACE FUNCTION \"supatype_mcp\".\"entity_impact\"(\"entity_id\" uuid)",
             "RETURNS SETOF jsonb",
             "LANGUAGE sql STABLE SECURITY INVOKER PARALLEL SAFE",
-            "SET search_path = ''",
+            "SET search_path = pg_catalog, pg_temp",
             "BEGIN ATOMIC\n  SELECT to_jsonb(r) FROM (\nselect t.id from public.task t where t.entity_id = entity_impact.entity_id\n  ) r;\nEND;",
             "REVOKE ALL ON FUNCTION \"supatype_mcp\".\"entity_impact\"(uuid) FROM PUBLIC;",
             "GRANT EXECUTE ON FUNCTION \"supatype_mcp\".\"entity_impact\"(uuid) TO authenticated;",

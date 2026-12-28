@@ -70,7 +70,7 @@ jobs:
     # that touches Postgres, which is most of this engine.
     services:
       postgres:
-        image: supatype/postgres:17-latest
+        image: supatype/postgres:17-20.7.0
         env:
           POSTGRES_USER: supatype_admin
           POSTGRES_PASSWORD: postgres
@@ -88,6 +88,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
+      # The suites that start their own containers.
+      INTEGRATION_POSTGRES_IMAGE: supatype/postgres:18-20.7.0
     steps:
       - uses: actions/checkout@v4
         with:

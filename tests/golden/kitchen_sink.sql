@@ -429,7 +429,7 @@ REVOKE ALL ON "_supatype"."realtime_outbox" FROM PUBLIC, anon;
 GRANT INSERT, SELECT, DELETE ON "_supatype"."realtime_outbox" TO authenticated;
 GRANT ALL ON "_supatype"."realtime_outbox" TO service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_access"(topic text)
-  RETURNS TABLE (channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 #variable_conflict use_column
 BEGIN
   IF pg_catalog.char_length($1) > 255 THEN
@@ -442,29 +442,29 @@ $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_access"(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_access"(text) TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_mode"()
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $rt$ SELECT 'open'::text $rt$;
+  RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$ SELECT 'open'::text $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_mode"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_mode"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_send_checks"()
-  RETURNS TABLE (channel text, checks jsonb) LANGUAGE sql STABLE SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, checks jsonb) LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT NULL::text, NULL::jsonb
   WHERE FALSE
 $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_send_checks"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_send_checks"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_dependencies"()
-  RETURNS TABLE (channel text, table_schema text, table_name text) LANGUAGE sql STABLE SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, table_schema text, table_name text) LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT NULL::text, NULL::text, NULL::text
   WHERE FALSE
 $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_dependencies"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_dependencies"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_content_ok"(channel text, event text, payload jsonb)
-  RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $rt$ SELECT TRUE $rt$;
+  RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$ SELECT TRUE $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_content_ok"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_content_ok"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_send_refusal"(topic text, event text, payload jsonb)
-  RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT CASE
       WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL
       WHEN a.channel IS NULL THEN
@@ -483,7 +483,7 @@ CREATE OR REPLACE FUNCTION "_supatype"."realtime_send_refusal"(topic text, event
 REVOKE ALL ON FUNCTION "_supatype"."realtime_send_refusal"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_send_refusal"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_send"(topic text, event text, payload jsonb DEFAULT '{}'::jsonb)
-  RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 DECLARE
   refusal text := "_supatype".realtime_send_refusal(topic, event, payload);
 BEGIN
@@ -497,7 +497,7 @@ $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_send"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_send"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_outbox_delete_row"()
-  RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 BEGIN
   DELETE FROM "_supatype"."realtime_outbox" WHERE id = NEW.id;
   RETURN NULL;
@@ -608,7 +608,7 @@ VALUES ('kitchen_sink', 'public', 'KitchenSink', 'id', 'uuid', '{"bigintField":"
 -- statement that raises writes nothing, so an overflow in any column leaves every column as it was.
 CREATE OR REPLACE FUNCTION supatype.increment(
   model_table text, record_id text, deltas jsonb, "returning" boolean DEFAULT false)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.counted_models;
     col text;
@@ -771,7 +771,7 @@ BEGIN
     )
   );
 END;
-$$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
+$$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_kitchen_sink()
 RETURNS TRIGGER AS $$
@@ -803,7 +803,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE TRIGGER "kitchen_sink_rich_text_trigger"
 BEFORE INSERT OR UPDATE ON "public"."kitchen_sink"

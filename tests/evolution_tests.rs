@@ -2075,6 +2075,7 @@ fn test_rls_any_rule_generates_or_expression() {
         sso: None,
         channels: vec![],
         topics: vec![],
+        queues: vec![],
         realtime: None,
         publishing: None,
         warnings: vec![],

@@ -102,7 +102,10 @@ fn the_key_guard_is_one_update_of_trigger_for_every_writer() {
         .find(|f| f.name == "key_guard_country")
         .expect("a key guard function");
     let create = function.create_sql();
-    assert!(create.contains("SET search_path = ''"), "{create}");
+    assert!(
+        create.contains("SET search_path = pg_catalog, pg_temp"),
+        "{create}"
+    );
     assert!(
         !create.contains("SECURITY DEFINER"),
         "it reads nothing: {create}"

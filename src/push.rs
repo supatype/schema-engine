@@ -1659,6 +1659,8 @@ struct Refresh<'p> {
     /// The `topics` functions, the same way. Empty when no topic is declared: a push that drops one
     /// is not up to date, and renders them through the migration.
     topics_sql: String,
+    /// The `queues` functions, settings and config, the same way.
+    queues_sql: String,
     admin_cfg: serde_json::Value,
     schema_snap: serde_json::Value,
     audit: &'p crate::state::audit::PushAudit,
@@ -1697,6 +1699,11 @@ impl<'p> Refresh<'p> {
             } else {
                 crate::generator::sql::topics::generate(&plan.ast)
             },
+            queues_sql: if plan.ast.queues.is_empty() {
+                String::new()
+            } else {
+                crate::generator::sql::queues::generate(&plan.ast)
+            },
             // AST-only changes (widgets, labels) still need admin_config and the snapshot so
             // Studio and tooling see the latest schema without a DDL migration.
             admin_cfg: admin::generate(&plan.ast)?,
@@ -1726,6 +1733,7 @@ impl<'p> Refresh<'p> {
                 "Failed to apply the realtime channel functions",
             ),
             (&self.topics_sql, "Failed to apply the topic functions"),
+            (&self.queues_sql, "Failed to apply the queue functions"),
         ];
         for (sql, failure) in scripts {
             if !sql.trim().is_empty() {

@@ -13,8 +13,14 @@
 //! function is offending when `PUBLIC` can execute it (a NULL `proacl` is the default grant, so
 //! `PUBLIC` can) or `anon` or `authenticated` holds `EXECUTE` on it directly, and it is not on the
 //! allowlist. An allowlist entry no push produced fails too, so the list cannot rot.
+//!
+//! The same pushes are walked for a second thing: every function a push leaves, in any schema,
+//! searches temporary objects last (`supatype_engine::function_path`), and none that runs as its
+//! owner goes without a path. The topics and queues suites walk theirs, as those need pg_topics.
 
 mod common;
+#[path = "common/function_paths.rs"]
+mod function_paths;
 
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +65,14 @@ const API_ROLE_DEFINERS: &[(&str, &str)] = &[
     (
         "_supatype.versioned_model(text)",
         "The draft RPCs (create_draft, publish, ...) run as the caller and resolve the model's registry row through it. Returns the registry row, which holds no data. Not granted to anon.",
+    ),
+    (
+        "_supatype.versioned_composite_model(text)",
+        "`versioned_model` for a model keyed on several fields: the draft RPCs run as the caller and resolve the registry row through it, which holds no data. Not granted to anon.",
+    ),
+    (
+        "_supatype.is_composite_model(text)",
+        "The RPCs shared by both kinds of model run as the caller and ask which kind a table is. One boolean about the registry. Not granted to anon.",
     ),
     (
         "_supatype.studio_creates(*",
@@ -192,6 +206,24 @@ fn scenario(feature: &'static str, pushes: Vec<SchemaAst>) -> Scenario {
     }
 }
 
+/// The versioned blog with each version named, so versions are taken per record at commit.
+fn aggregate_versions() -> SchemaAst {
+    let mut doc: Value = serde_json::from_str(include_str!("fixtures/versioned_blog.json"))
+        .expect("fixture is JSON");
+    let versions = &mut doc["models"][0]["options"]["versions"];
+    versions["labels"] = json!("semver");
+    versions["drafts"] = json!(false);
+    fixture(&doc.to_string())
+}
+
+/// One MCP tool over one table.
+fn mcp_tool() -> SchemaAst {
+    let tasks = model("Task", "tasks", json!({ "id": uuid_field(true) }));
+    let tool = json!({ "name": "ids", "args": [], "sql": "select t.id from public.tasks t" });
+    let doc = json!({ "astVersion": 2, "models": [tasks], "mcp_tools": [tool] });
+    fixture(&doc.to_string())
+}
+
 fn scenarios() -> Vec<Scenario> {
     let versioned = || fixture(include_str!("fixtures/versioned_blog.json"));
     vec![
@@ -223,6 +255,16 @@ fn scenarios() -> Vec<Scenario> {
         ),
         scenario("private realtime channels", vec![realtime_channels()]),
         scenario("membership rules", vec![membership_models()]),
+        scenario("aggregate versions", vec![aggregate_versions()]),
+        scenario(
+            "composite versions",
+            vec![fixture(include_str!("fixtures/versioned_composite.json"))],
+        ),
+        scenario(
+            "block and rich text validators",
+            vec![fixture(include_str!("fixtures/flat_blocks.json"))],
+        ),
+        scenario("MCP tools", vec![mcp_tool()]),
     ]
 }
 
@@ -267,6 +309,7 @@ struct Findings {
     ran: usize,
     definers: Vec<String>,
     offending: Vec<String>,
+    unpinned: Vec<String>,
 }
 
 /// Pushes the scenario and records every definer function it left and the offending ones.
@@ -300,6 +343,12 @@ async fn audit(pool: &PgPool, scenario: &Scenario, findings: &mut Findings) {
         .await
         .expect("read the grants");
     findings.ran += 1;
+    findings.unpinned.extend(
+        function_paths::unpinned_functions(pool)
+            .await
+            .into_iter()
+            .map(|f| format!("{}: {f}", scenario.feature)),
+    );
     findings.definers.extend(definers);
     findings.offending.extend(
         grants
@@ -328,6 +377,7 @@ async fn no_definer_function_in_the_engine_schema_is_executable_by_everyone() {
             all.ran += found.ran;
             all.definers.extend(found.definers);
             all.offending.extend(found.offending);
+            all.unpinned.extend(found.unpinned);
         })
         .await;
     }
@@ -345,6 +395,12 @@ async fn no_definer_function_in_the_engine_schema_is_executable_by_everyone() {
  PUBLIC and GRANT EXECUTE to the roles that need it, or add the function to \
  PUBLIC_DEFINERS with the reason:\n  {}",
         found.offending.join("\n  ")
+    );
+    assert!(
+        found.unpinned.is_empty(),
+        "functions not searching temporary objects last. Take their path from \
+         supatype_engine::function_path:\n  {}",
+        found.unpinned.join("\n  ")
     );
     for (entry, why) in PUBLIC_DEFINERS.iter().chain(API_ROLE_DEFINERS) {
         assert!(

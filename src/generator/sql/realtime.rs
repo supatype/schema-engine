@@ -16,11 +16,12 @@
 //! - `realtime_channel_dependencies()`: the tables each channel's rules read.
 //! - `realtime_outbox` and `realtime_send(topic, event, payload)`: broadcast from SQL.
 //!
-//! **Every function pins `search_path` to empty** and every name in a body is schema-qualified (or
-//! lives in `pg_catalog`, which is always searched). A body that resolved a name through the
+//! **Every function pins `search_path`** ([`crate::function_path`], temporary objects last) and
+//! every name of ours in a body is schema-qualified. A body that resolved a name through the
 //! caller's `search_path` would let a caller who can create objects in a schema they control
 //! substitute their own function or table for one the rule reads.
 
+use crate::function_path::pinned_path;
 use crate::generator::sql::auth_functions::API_ROLES;
 use crate::generator::sql::rls::access_rule_to_expr;
 use crate::generator::sql::versions::HELPER_SCHEMA;
@@ -507,7 +508,7 @@ fn access_function(ast: &SchemaAst, schema: &str) -> RealtimeFunction {
         // row level security, as in a table policy. DEFINER would answer as the owner, who reads
         // every row, and grant what the caller cannot see. plpgsql rather than sql so each branch
         // can turn a privilege error into a denial.
-        attributes: "LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = ''",
+        attributes: concat!("LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = ", pinned_path!()),
         body: access_body(ast, schema),
         callers: api_callers(),
     }
@@ -523,7 +524,7 @@ fn mode_function(realtime: Option<&RealtimeAst>) -> RealtimeFunction {
         name: "realtime_channel_mode",
         args: "",
         returns: "text",
-        attributes: "LANGUAGE sql STABLE SET search_path = ''",
+        attributes: concat!("LANGUAGE sql STABLE SET search_path = ", pinned_path!()),
         body: format!(" SELECT {}::text ", quote_literal(mode)),
         callers: api_callers(),
     }
@@ -561,7 +562,7 @@ fn send_checks_function(ast: &SchemaAst) -> RealtimeFunction {
         name: "realtime_channel_send_checks",
         args: "",
         returns: "TABLE (channel text, checks jsonb)",
-        attributes: "LANGUAGE sql STABLE SET search_path = ''",
+        attributes: concat!("LANGUAGE sql STABLE SET search_path = ", pinned_path!()),
         body: rows_or_empty(&rows, "channel, checks", "NULL::text, NULL::jsonb"),
         callers: api_callers(),
     }
@@ -591,7 +592,7 @@ fn dependencies_function(ast: &SchemaAst, schema: &str) -> RealtimeFunction {
         name: "realtime_channel_dependencies",
         args: "",
         returns: "TABLE (channel text, table_schema text, table_name text)",
-        attributes: "LANGUAGE sql STABLE SET search_path = ''",
+        attributes: concat!("LANGUAGE sql STABLE SET search_path = ", pinned_path!()),
         body: rows_or_empty(
             &rows,
             "channel, table_schema, table_name",
@@ -683,7 +684,7 @@ fn content_function(ast: &SchemaAst) -> RealtimeFunction {
         name: "realtime_channel_content_ok",
         args: "channel text, event text, payload jsonb",
         returns: "boolean",
-        attributes: "LANGUAGE sql STABLE SET search_path = ''",
+        attributes: concat!("LANGUAGE sql STABLE SET search_path = ", pinned_path!()),
         body,
         callers: vec!["authenticated", "service_role"],
     }
@@ -722,7 +723,10 @@ fn refusal_function() -> RealtimeFunction {
         args: "topic text, event text, payload jsonb",
         returns: "text",
         // INVOKER, as the access function it calls: the caller is judged, not the owner.
-        attributes: "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        attributes: concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
         callers: vec!["authenticated", "service_role"],
     }
@@ -762,7 +766,10 @@ fn send_function() -> RealtimeFunction {
         name: "realtime_send",
         args: "topic text, event text, payload jsonb DEFAULT '{}'::jsonb",
         returns: "void",
-        attributes: "LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = ''",
+        attributes: concat!(
+            "LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
         callers: vec!["authenticated", "service_role"],
     }
@@ -786,7 +793,10 @@ fn outbox_trigger_function() -> RealtimeFunction {
         name: OUTBOX_TRIGGER,
         args: "",
         returns: "trigger",
-        attributes: "LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = ''",
+        attributes: concat!(
+            "LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
         callers: vec!["authenticated", "service_role"],
     }

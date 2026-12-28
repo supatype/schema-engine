@@ -32,10 +32,43 @@ pub fn generate(ast: &SchemaAst, schema: &str) -> Result<Value> {
         // The functions that guard each topic: callable at `/rpc/*` with `Content-Profile: topics`.
         schemas.push(crate::parser::topics::SCHEMA);
     }
+    if !ast.queues.is_empty() {
+        schemas.push(crate::parser::queues::SCHEMA);
+    }
 
     Ok(json!({
         "db-schemas": schemas,
         "db-extra-search-path": EXTRA_SEARCH_PATH,
         "tables": tables,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exposed(document: Value) -> Value {
+        let ast = crate::parser::parse(&document.to_string()).unwrap();
+        generate(&ast, "public").unwrap()["db-schemas"].clone()
+    }
+
+    #[test]
+    fn queues_and_topics_are_exposed_when_declared() {
+        let shape = json!([{ "name": "id", "type": { "kind": "uuid" } }]);
+        assert_eq!(
+            exposed(json!({ "astVersion": 2, "models": [] })),
+            json!(["public"])
+        );
+        assert_eq!(
+            exposed(json!({ "astVersion": 2, "models": [],
+                "queues": [{ "name": "jobs", "message": shape }] })),
+            json!(["public", "queues"])
+        );
+        assert_eq!(
+            exposed(json!({ "astVersion": 2, "models": [],
+                "topics": [{ "name": "log", "event": shape }],
+                "queues": [{ "name": "log", "message": shape }] })),
+            json!(["public", "topics", "queues"])
+        );
+    }
 }

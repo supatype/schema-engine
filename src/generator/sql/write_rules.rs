@@ -13,6 +13,7 @@
 //! `TABLE` and `COLUMN` set, so a driver reads them from the error without parsing the message.
 
 use super::triggers::{ModelTrigger, TriggerFunction};
+use crate::function_path::PINNED_PATH;
 use crate::managed::ObjectNames;
 use crate::parser::accessors::{column_names_for, relation_columns};
 use crate::parser::annotations::{FieldAnnotations, FieldStamp};
@@ -360,7 +361,7 @@ fn function(name: String, body: String) -> TriggerFunction {
         returns: "trigger",
         volatility: 'v',
         body,
-        search_path: Some("''"),
+        search_path: Some(PINNED_PATH),
         security_definer: false,
     }
 }

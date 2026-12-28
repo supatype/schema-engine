@@ -1,3 +1,4 @@
+use crate::function_path::PINNED_PATH;
 use crate::generator::sql::auth_functions::{API_ROLES, AUTH_SCHEMA, CLAIMS_SCHEMA};
 use crate::generator::sql::field_rules::reads_table;
 use crate::generator::sql::grants::declared_columns;
@@ -387,7 +388,7 @@ pub fn studio_creates_sql(schema: &str, model: &ModelAst) -> Option<String> {
     Some(format!(
         "CREATE OR REPLACE FUNCTION {function}(candidate {row})\n  \
          RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER\n  \
-         SET search_path = '' SET {IN_RULE_SETTING} = 'off' AS {body};\n{}\n",
+         SET search_path = {PINNED_PATH} SET {IN_RULE_SETTING} = 'off' AS {body};\n{}\n",
         grants_on(&format!("{function}({row})"))
     ))
 }
@@ -1107,7 +1108,7 @@ fn interval(text: &str) -> String {
 /// when the same expression is reused inside a `can_*` function, where a bare column has no `FROM`
 /// clause to resolve against. Quoting changes no meaning and the differ's normaliser strips quotes,
 /// so no policy is recreated for it. The related table is schema-qualified, as a `Rows` source is:
-/// a tier 2 set helper reads it with an empty `search_path`, and a caller's path could otherwise
+/// a tier 2 set helper reads it under a pinned `search_path`, and a caller's path could otherwise
 /// resolve the name to another schema's table.
 ///
 /// The row's key is qualified where the related table has a column of its name, the same table

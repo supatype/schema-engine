@@ -131,7 +131,9 @@ fn tables_of(op: &Operation) -> Vec<&str> {
         Operation::EnableExtension { .. }
         | Operation::RelocateExtension { .. }
         | Operation::RecreateTopic { .. }
-        | Operation::DropTopic { .. } => Vec::new(),
+        | Operation::DropTopic { .. }
+        | Operation::RebuildQueue { .. }
+        | Operation::DropQueue { .. } => Vec::new(),
     }
 }
 

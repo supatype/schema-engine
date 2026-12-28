@@ -68,6 +68,13 @@ pub struct DatabaseState {
     /// snapshot.
     #[serde(skip)]
     pub topic_functions: BTreeMap<String, String>,
+    /// The queues of Supatype's in the `queues` schema (the differ's). Never part of a snapshot.
+    #[serde(skip)]
+    pub queues: Vec<crate::introspector::queues::LiveQueue>,
+    /// The body of each function in the `queues` schema, by name (the drift check). Never part of a
+    /// snapshot.
+    #[serde(skip)]
+    pub queue_functions: BTreeMap<String, String>,
 }
 
 impl DatabaseState {

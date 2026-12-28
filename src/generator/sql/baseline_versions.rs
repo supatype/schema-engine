@@ -23,6 +23,7 @@
 //! * `published_at` null: a draft.
 //! * No `published_at` column: live now, since nothing in the row withholds it.
 
+use crate::function_path::PINNED_PATH;
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::{ModelAst, SchemaAst};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
@@ -251,7 +252,7 @@ impl BaselineModel {
     fn trigger_function_sql(&self, schema: &str, name: &str) -> String {
         format!(
             "CREATE OR REPLACE FUNCTION {helper}.{name_q}() RETURNS trigger\n  \
-             LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS {body};\n\n",
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS {body};\n\n",
             helper = HELPER_SCHEMA,
             name_q = quote_ident(name),
             body = dollar_quote(&self.trigger_function_body(schema), "fn"),

@@ -1,63 +1,30 @@
-//! Topic declarations: the checks the engine makes again after the CLI, and the names a topic
-//! goes by.
-//!
-//! What passes these is compiled into SQL: a name becomes a table and function names, a literal
-//! becomes a string in a validator, and a rule becomes the body of `topics.allowed`. So a slip is
-//! refused here, at parse time, with a message about the topic, rather than failing inside
-//! Postgres with one about a column.
+//! Topic declarations: the checks the engine makes again after the CLI, over what
+//! `parser::messaging` shares with queues.
 
-use super::ast::{AccessRule, SchemaAst, TopicAst, TopicEventType, TopicFieldAst};
+use super::ast::{SchemaAst, TopicAst, TopicEventType};
+use super::messaging::{self, Declared, Kind, MAX_BANDS};
 use anyhow::{bail, Result};
-use std::collections::BTreeSet;
 
-/// `create_topic` allows 47 characters in the queue table's name, and the table ends in `_q`.
-const MAX_SNAKE_CHARS: usize = 45;
-const MAX_BANDS: u32 = 1024;
-/// A validator is one SQL expression nested once per level, so depth is bounded.
+pub use super::messaging::{
+    camel_name, duration_seconds as retention_seconds, parse_duration as parse_retention,
+    snake_name, MAX_DEPTH,
+};
+
 /// The schema every topic function lives in.
 pub const SCHEMA: &str = "topics";
 
-pub const MAX_DEPTH: usize = 5;
+const KIND: Kind = Kind {
+    title: "Topic",
+    carries: "event",
+};
 const MAX_GROUPS: usize = 64;
 const MAX_GROUP_CHARS: usize = 100;
-const RETENTION_UNITS: [&str; 5] = ["second", "minute", "hour", "day", "week"];
-
-/// The name a topic is called in SQL and in every `topics.*` call: `order-events` is
-/// `order_events`.
-pub fn snake_name(name: &str) -> String {
-    name.replace('-', "_")
-}
-
-/// The name a topic has on the client: `order-events` is `orderEvents`.
-pub fn camel_name(name: &str) -> String {
-    let mut out = String::new();
-    for (i, part) in name.split(['-', '_']).filter(|p| !p.is_empty()).enumerate() {
-        if i == 0 {
-            out.push_str(part);
-            continue;
-        }
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
-    out
-}
 
 /// Refuses a schema's topic declarations that cannot be compiled safely.
 pub fn validate(ast: &SchemaAst) -> Result<()> {
-    let mut snakes = BTreeSet::new();
-    let mut camels = BTreeSet::new();
+    messaging::validate_distinct(KIND, ast.topics.iter().map(|t| t.name.as_str()))?;
     for topic in &ast.topics {
-        validate_name(topic)?;
-        if !snakes.insert(snake_name(&topic.name)) || !camels.insert(camel_name(&topic.name)) {
-            bail!(
-                "Topic '{}' is declared twice, or collides with another topic once `-` and `_` \
-                 are treated alike",
-                topic.name
-            );
-        }
+        messaging::validate_name(declared(topic))?;
         validate_event(topic)?;
         validate_settings(topic)?;
         validate_access(topic)?;
@@ -65,27 +32,11 @@ pub fn validate(ast: &SchemaAst) -> Result<()> {
     Ok(())
 }
 
-fn validate_name(topic: &TopicAst) -> Result<()> {
-    let name = topic.name.as_str();
-    let plain = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        && !name.ends_with(['-', '_'])
-        && !name.contains("--")
-        && !name.contains("__")
-        && !name.contains("-_")
-        && !name.contains("_-");
-    if !plain {
-        bail!(
-            "Topic '{name}': a topic name is lowercase letters and digits, joined by single `-` \
-             or `_`, starting with a letter (`order-events`)"
-        );
+fn declared(topic: &TopicAst) -> Declared<'_> {
+    Declared {
+        kind: KIND,
+        name: &topic.name,
     }
-    if snake_name(name).len() > MAX_SNAKE_CHARS {
-        bail!("Topic '{name}': the name is longer than {MAX_SNAKE_CHARS} characters");
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -93,10 +44,7 @@ fn validate_name(topic: &TopicAst) -> Result<()> {
 // ---------------------------------------------------------------------------------------------
 
 fn validate_event(topic: &TopicAst) -> Result<()> {
-    if topic.event.is_empty() {
-        bail!("Topic '{}': the event declares no fields", topic.name);
-    }
-    validate_fields(&topic.name, &topic.event, 1)?;
+    messaging::validate_shape(declared(topic), &topic.event)?;
     if let Some(key) = &topic.key {
         validate_key(topic, key)?;
     }
@@ -120,71 +68,6 @@ fn validate_key(topic: &TopicAst, key: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_fields(topic: &str, fields: &[TopicFieldAst], depth: usize) -> Result<()> {
-    if depth > MAX_DEPTH {
-        bail!("Topic '{topic}': the event nests deeper than {MAX_DEPTH} levels");
-    }
-    let mut seen = BTreeSet::new();
-    for field in fields {
-        if !field_name_is_plain(&field.name) {
-            bail!(
-                "Topic '{topic}': \"{}\" is not a field name (letters, digits and `_`, not \
-                 starting with a digit)",
-                field.name
-            );
-        }
-        if !seen.insert(field.name.as_str()) {
-            bail!(
-                "Topic '{topic}': the event field '{}' is declared twice",
-                field.name
-            );
-        }
-        validate_type(topic, &field.name, &field.kind, depth)?;
-    }
-    Ok(())
-}
-
-fn validate_type(topic: &str, field: &str, kind: &TopicEventType, depth: usize) -> Result<()> {
-    match kind {
-        TopicEventType::Literals { values } => validate_literals(topic, field, values),
-        TopicEventType::Object { fields } => {
-            if fields.is_empty() {
-                bail!("Topic '{topic}': the event field '{field}' is an object with no fields");
-            }
-            validate_fields(topic, fields, depth + 1)
-        }
-        TopicEventType::Array { items } => {
-            if depth + 1 > MAX_DEPTH {
-                bail!("Topic '{topic}': the event nests deeper than {MAX_DEPTH} levels");
-            }
-            validate_type(topic, field, items, depth + 1)
-        }
-        _ => Ok(()),
-    }
-}
-
-fn validate_literals(topic: &str, field: &str, values: &[String]) -> Result<()> {
-    if values.is_empty() {
-        bail!("Topic '{topic}': the event field '{field}' is a union with no values");
-    }
-    let distinct: BTreeSet<&String> = values.iter().collect();
-    if distinct.len() != values.len() {
-        bail!("Topic '{topic}': the union of the event field '{field}' repeats a value");
-    }
-    if values.iter().any(|v| v.chars().any(char::is_control)) {
-        bail!("Topic '{topic}': a value in the union of the event field '{field}' holds a control character");
-    }
-    Ok(())
-}
-
-fn field_name_is_plain(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 // ---------------------------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------------------------
@@ -198,44 +81,13 @@ fn validate_settings(topic: &TopicAst) -> Result<()> {
         );
     }
     if parse_retention(&topic.retention).is_none() {
-        bail!(
-            "Topic '{}': retention \"{}\" is not a count and a unit, such as \"7 days\" (units: \
-             {})",
-            topic.name,
-            topic.retention,
-            RETENTION_UNITS.join(", ")
-        );
+        return Err(messaging::not_a_duration(
+            declared(topic),
+            "retention",
+            &topic.retention,
+        ));
     }
     Ok(())
-}
-
-/// A retention as the canonical interval text Postgres takes (`30 days`, `1 week`), or `None` when
-/// it is not a positive count and one of [`RETENTION_UNITS`].
-pub fn parse_retention(text: &str) -> Option<String> {
-    let (count, unit) = split_retention(text)?;
-    let plural = if count == 1 { "" } else { "s" };
-    Some(format!("{count} {unit}{plural}"))
-}
-
-/// The retention in seconds, which is how the database's interval is compared with it.
-pub fn retention_seconds(text: &str) -> Option<i64> {
-    let (count, unit) = split_retention(text)?;
-    let per_unit: i64 = match unit {
-        "second" => 1,
-        "minute" => 60,
-        "hour" => 3_600,
-        "day" => 86_400,
-        _ => 604_800,
-    };
-    Some(i64::from(count) * per_unit)
-}
-
-fn split_retention(text: &str) -> Option<(u32, &str)> {
-    let (count, unit) = text.trim().split_once(' ')?;
-    let unit = unit.trim();
-    let unit = unit.strip_suffix('s').unwrap_or(unit);
-    let count: u32 = count.parse().ok().filter(|n| *n > 0)?;
-    RETENTION_UNITS.contains(&unit).then_some((count, unit))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -248,7 +100,7 @@ fn validate_access(topic: &TopicAst) -> Result<()> {
         ("subscribe", &topic.access.subscribe),
     ] {
         if let Some(rule) = rule {
-            validate_rule(&topic.name, &format!("the {op} rule"), rule)?;
+            messaging::validate_rule(declared(topic), &format!("the {op} rule"), rule)?;
         }
     }
     if topic.groups.len() > MAX_GROUPS {
@@ -262,7 +114,11 @@ fn validate_access(topic: &TopicAst) -> Result<()> {
                 topic.name
             );
         }
-        validate_rule(&topic.name, &format!("the rule of group '{group}'"), rule)?;
+        messaging::validate_rule(
+            declared(topic),
+            &format!("the rule of group '{group}'"),
+            rule,
+        )?;
     }
     Ok(())
 }
@@ -273,42 +129,6 @@ fn group_name_is_plain(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-}
-
-/// Refuses what a topic rule cannot mean. A topic has no row, and the check runs inside a
-/// `SECURITY DEFINER` function, where a subquery on a table would skip row security, so only the
-/// rules that read the caller's token are accepted: `Public`, `Private`, `LoggedIn`, `Role` and
-/// `Any`, `All` and `Not` over those.
-fn validate_rule(topic: &str, what: &str, rule: &AccessRule) -> Result<()> {
-    match rule {
-        AccessRule::Public
-        | AccessRule::Private
-        | AccessRule::Authenticated
-        | AccessRule::Role { .. } => Ok(()),
-        AccessRule::Any { rules } | AccessRule::All { rules } => {
-            rules.iter().try_for_each(|r| validate_rule(topic, what, r))
-        }
-        AccessRule::Not { rule } => validate_rule(topic, what, rule),
-        other => bail!(
-            "Topic '{topic}': {what} uses {}, which needs a row or a table to read. A topic has \
-             no row, so only Public, Private, LoggedIn, Role and Any, All or Not over those are \
-             allowed",
-            rule_name(other)
-        ),
-    }
-}
-
-fn rule_name(rule: &AccessRule) -> &'static str {
-    match rule {
-        AccessRule::Owner { .. } => "`Owner`",
-        AccessRule::Matches { .. } => "`Matches`",
-        AccessRule::Compare { .. } | AccessRule::NullCheck { .. } => "a comparison",
-        AccessRule::In { .. } => "`In`",
-        AccessRule::Exists { .. } => "`Exists`",
-        AccessRule::MemberOf { .. } => "`MemberOf`",
-        AccessRule::Event { .. } | AccessRule::Payload { .. } => "a broadcast node",
-        _ => "a rule a topic does not take",
-    }
 }
 
 #[cfg(test)]

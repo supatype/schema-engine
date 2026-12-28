@@ -45,7 +45,7 @@ fn groups_type(topic: &TopicAst) -> String {
         .join(" | ")
 }
 
-fn object_type(fields: &[TopicFieldAst]) -> String {
+pub(super) fn object_type(fields: &[TopicFieldAst]) -> String {
     let members: Vec<String> = fields
         .iter()
         .map(|f| {
@@ -78,7 +78,7 @@ fn type_of(kind: &TopicEventType) -> String {
 }
 
 /// A TypeScript string literal, in plain ASCII: a character outside it is escaped.
-fn string_literal(value: &str) -> String {
+pub(super) fn string_literal(value: &str) -> String {
     let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {

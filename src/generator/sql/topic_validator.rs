@@ -3,13 +3,13 @@
 //! It becomes the body of `topics.<t>_valid(value jsonb)` and so the CHECK on the queue table, the
 //! one place every producer (the `topics.publish` function, plain SQL, later Kafka clients) meets
 //! the declaration. The expression is built from the declaration alone, every name and literal
-//! through `quote_literal`, and reads only `pg_catalog`, so it runs under an empty `search_path`.
+//! through `quote_literal`, and reads only `pg_catalog`, so it runs under any pinned path.
 //!
 //! **Unknown means invalid.** A missing required field, a field of another type, a key the
 //! declaration does not name and a JSON `null` for an optional field all fail, and anything that
 //! would answer `NULL` is turned into `FALSE` where it is used, because a CHECK passes on `NULL`.
 
-use crate::parser::ast::{TopicAst, TopicEventType, TopicFieldAst};
+use crate::parser::ast::{TopicEventType, TopicFieldAst};
 use crate::sql_quote::quote_literal;
 
 /// The canonical text of a UUID: Postgres's own `uuid` input also takes braces and unhyphenated
@@ -20,9 +20,9 @@ const UUID_RE: &str =
 /// An ISO 8601 date and time, as `JSON.stringify(new Date())` writes it, with or without a zone.
 const TIMESTAMP_RE: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$";
 
-/// The boolean expression over `$1` that is true exactly when the event matches the declaration.
-pub fn validator_expr(topic: &TopicAst) -> String {
-    format!("COALESCE(({}), FALSE)", object_expr("$1", &topic.event, 0))
+/// The boolean expression over `$1` that is true exactly when the value has the declared fields.
+pub fn validator_expr(fields: &[TopicFieldAst]) -> String {
+    format!("COALESCE(({}), FALSE)", object_expr("$1", fields, 0))
 }
 
 fn type_expr(kind: &TopicEventType, value: &str, depth: usize) -> String {
@@ -103,13 +103,13 @@ fn array_expr(value: &str, items: &TopicEventType, depth: usize) -> String {
 mod tests {
     use super::*;
 
-    fn topic(event: serde_json::Value) -> TopicAst {
-        serde_json::from_value(serde_json::json!({ "name": "t", "event": event })).unwrap()
+    fn fields(value: serde_json::Value) -> Vec<TopicFieldAst> {
+        serde_json::from_value(value).unwrap()
     }
 
     #[test]
     fn a_flat_event_checks_each_field_type_and_refuses_unknown_keys() {
-        let sql = validator_expr(&topic(serde_json::json!([
+        let sql = validator_expr(&fields(serde_json::json!([
             { "name": "id", "type": { "kind": "uuid" } },
             { "name": "total", "type": { "kind": "number" } },
             { "name": "note", "type": { "kind": "string" }, "optional": true }
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn a_literal_holding_a_quote_cannot_end_its_string() {
-        let sql = validator_expr(&topic(serde_json::json!([
+        let sql = validator_expr(&fields(serde_json::json!([
             { "name": "s", "type": { "kind": "literals", "values": ["a'b", "x') OR TRUE --"] } }
         ])));
         assert!(sql.contains("'a''b'"), "{sql}");
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn nested_objects_and_arrays_get_their_own_aliases() {
-        let sql = validator_expr(&topic(serde_json::json!([
+        let sql = validator_expr(&fields(serde_json::json!([
             { "name": "lines", "type": { "kind": "array", "items": { "kind": "object", "fields": [
                 { "name": "sku", "type": { "kind": "string" } } ] } } }
         ])));
@@ -150,7 +150,7 @@ mod tests {
             kind =
                 serde_json::json!({ "kind": "object", "fields": [{ "name": "a", "type": kind }] });
         }
-        let sql = validator_expr(&topic(serde_json::json!([{ "name": "a", "type": kind }])));
+        let sql = validator_expr(&fields(serde_json::json!([{ "name": "a", "type": kind }])));
         assert!(sql.len() < 200_000, "{} bytes", sql.len());
     }
 }

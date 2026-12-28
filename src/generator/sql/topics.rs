@@ -4,10 +4,8 @@
 //! functions, also in `topics`, that are the only way in for an API caller. The queue tables get no
 //! API grants, and PostgREST serves only the functions (`Content-Profile: topics`).
 //!
-//! **Access is the token's, never the session's.** The functions that touch `pg_topics` are
-//! `SECURITY DEFINER`, so inside them `current_user` is the owner and a rule that read it would
-//! always pass. Every rule, and the service role's bypass, reads the caller's claims through
-//! `_supatype.jwt_role()` and `jwt_claims()` instead (the same readers `Role<>` uses on a model).
+//! What this shares with queues, the rule checks and the reason every rule reads the token's claims
+//! and never the session user first among them, is in `generator::sql::messaging`.
 //!
 //! **`pg_topics` is called around its own caller check.** `pg_topics` judges a caller by the
 //! database role it was reached as, and every API caller is `authenticated`, which cannot tell a
@@ -19,16 +17,12 @@
 //! Everything but the queue tables is re-asserted on every push, like the channel functions: the
 //! functions hold every declaration, so removing a topic removes its branch. Creating, and
 //! dropping, a queue table is the differ's business (`differ::topic_diff`).
-//!
-//! **Every function pins `search_path` to empty** and every name in a body is schema-qualified (or
-//! lives in `pg_catalog`, which is always searched).
 
-use super::auth_functions::for_each_api_role;
-use super::rls::{role_matches, AUTH_ROLE, AUTH_UID};
-use super::topic_validator::validator_expr;
-use crate::parser::ast::{AccessRule, SchemaAst, TopicAst};
+use super::messaging::{self, case_over, service_or_rules, Grant, Shape, SqlFunction};
+use crate::function_path::pinned_path;
+use crate::parser::ast::{SchemaAst, TopicAst};
 use crate::parser::topics::{camel_name, parse_retention, snake_name};
-use crate::sql_quote::{do_block, dollar_quote, quote_ident, quote_literal, quote_qualified};
+use crate::sql_quote::{do_block, quote_ident, quote_literal, quote_qualified};
 
 /// The schema every topic object lives in, and the one PostgREST serves.
 pub use crate::parser::topics::SCHEMA;
@@ -36,8 +30,7 @@ pub use crate::parser::topics::SCHEMA;
 /// The extension that holds the log.
 pub const EXTENSION: &str = "pg_topics";
 
-/// The suffix `topic.create_topic` requires on a queue table's name.
-pub const QUEUE_SUFFIX: &str = "_q";
+pub use super::messaging::QUEUE_SUFFIX;
 
 /// How long a claim, and each renewal, read and commit, holds a group.
 pub const LEASE_SECONDS: u32 = 30;
@@ -61,10 +54,6 @@ pub const SHARED_FUNCTIONS: [&str; 9] = [
     "commit",
     "release",
 ];
-
-/// The caller's service role, from the token. The top-level `role` claim, which only the auth
-/// server writes, and not `jwt_role()`, which prefers `app_metadata.role`.
-const SERVICE: &str = "COALESCE((SELECT _supatype.jwt_claims() ->> 'role'), '') = 'service_role'";
 
 /// Who holds a lease: the caller's user, or `service` for a token with none.
 const HOLDER: &str = "COALESCE((SELECT _supatype.jwt_uid())::text, 'service')";
@@ -104,62 +93,9 @@ pub fn key_from_comment(comment: &str) -> Option<Option<String>> {
 // Functions
 // ---------------------------------------------------------------------------------------------
 
-/// One emitted function: everything `CREATE OR REPLACE FUNCTION` needs, and the body kept apart so
-/// the drift check can compare it with `pg_proc.prosrc`.
-#[derive(Debug, Clone)]
-pub struct TopicFunction {
-    pub name: String,
-    /// The declared argument list, as written.
-    pub args: &'static str,
-    pub returns: &'static str,
-    /// The part between the return type and `AS`.
-    pub attributes: &'static str,
-    pub body: String,
-    /// Whether the API roles may call it. A validator, the pure check a CHECK runs, keeps the
-    /// default; the internal helpers are for the owner alone.
-    pub api: bool,
-}
-
-impl TopicFunction {
-    fn qualified(&self) -> String {
-        quote_qualified(SCHEMA, &self.name)
-    }
-
-    /// The argument types alone, for a `GRANT` or `REVOKE` signature: `text, text, uuid, int`.
-    fn signature(&self) -> String {
-        let types = self
-            .args
-            .split(',')
-            .filter_map(|arg| arg.split_whitespace().nth(1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}({types})", self.qualified())
-    }
-
-    /// The `CREATE OR REPLACE`, then the privileges taken from `PUBLIC`: a function in a schema is
-    /// executable by everyone by default, and these are for the API roles named in [`grants_sql`].
-    pub fn create_sql(&self) -> String {
-        let create = format!(
-            "CREATE OR REPLACE FUNCTION {}({})\n  RETURNS {} {} AS {};",
-            self.qualified(),
-            self.args,
-            self.returns,
-            self.attributes,
-            dollar_quote(&self.body, "topics")
-        );
-        if self.name.ends_with("_valid") {
-            return create;
-        }
-        format!(
-            "{create}\nREVOKE ALL ON FUNCTION {} FROM PUBLIC;",
-            self.signature()
-        )
-    }
-}
-
 /// The functions a push re-asserts, in the order they are created: the checks, each topic's
 /// validator, then the operations that call them.
-pub fn functions(ast: &SchemaAst) -> Vec<TopicFunction> {
+pub fn functions(ast: &SchemaAst) -> Vec<SqlFunction> {
     let mut out = vec![
         allowed_function(ast),
         group_allowed_function(ast),
@@ -183,143 +119,85 @@ fn api_function(
     returns: &'static str,
     attributes: &'static str,
     body: String,
-) -> TopicFunction {
-    TopicFunction {
+) -> SqlFunction {
+    SqlFunction {
+        schema: SCHEMA,
         name: name.to_string(),
         args,
         returns,
         attributes,
         body,
-        api: name != "event_key",
+        grant: if name == "event_key" {
+            Grant::Owner
+        } else {
+            Grant::Api
+        },
     }
 }
 
 /// The topic name a validator is called by.
 pub fn validator_name(topic: &TopicAst) -> String {
-    format!("{}_valid", snake_name(&topic.name))
+    messaging::validator_name(&snake_name(&topic.name))
 }
 
-fn validator_function(topic: &TopicAst) -> TopicFunction {
-    TopicFunction {
-        name: validator_name(topic),
-        args: "value jsonb",
-        returns: "boolean",
-        attributes: "LANGUAGE sql IMMUTABLE SET search_path = ''",
-        body: format!("\n  SELECT {};\n", validator_expr(topic)),
-        api: false,
-    }
+fn validator_function(topic: &TopicAst) -> SqlFunction {
+    messaging::validator_function(SCHEMA, &snake_name(&topic.name), &topic.event)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------------------------
 
-/// A rule as a boolean expression over the caller's token. `parser::topics` has already refused
-/// every node that needs a row, so those render `FALSE` here: denied, never granted.
-fn rule_expr(rule: &AccessRule) -> String {
-    match rule {
-        AccessRule::Public => "TRUE".to_string(),
-        AccessRule::Private => "FALSE".to_string(),
-        AccessRule::Authenticated => format!("{AUTH_UID} IS NOT NULL"),
-        AccessRule::Role { roles } => role_matches(AUTH_ROLE, roles),
-        AccessRule::Any { rules } => join(rules, "OR", "FALSE"),
-        AccessRule::All { rules } => join(rules, "AND", "TRUE"),
-        AccessRule::Not { rule } => format!("NOT ({})", rule_expr(rule)),
-        _ => "FALSE".to_string(),
-    }
-}
-
-fn join(rules: &[AccessRule], op: &str, empty: &str) -> String {
-    if rules.is_empty() {
-        return empty.to_string();
-    }
-    let parts: Vec<String> = rules
-        .iter()
-        .map(|r| format!("({})", rule_expr(r)))
-        .collect();
-    parts.join(&format!(" {op} "))
-}
-
-/// A rule's verdict as `TRUE` or `FALSE`: a rule that answers unknown is a denial.
-fn verdict(rule: &AccessRule) -> String {
-    format!("COALESCE(({}), FALSE)", rule_expr(rule))
-}
-
-/// `SELECT CASE $1 WHEN ... END` over the declared topics, `FALSE` for any other.
-fn case_over_topics(ast: &SchemaAst, arm: impl Fn(&TopicAst) -> String) -> String {
-    if ast.topics.is_empty() {
-        return "\n  SELECT FALSE;\n".to_string();
-    }
-    let arms: Vec<String> = ast
-        .topics
-        .iter()
-        .map(|t| {
-            format!(
-                "    WHEN {} THEN {}",
-                quote_literal(&snake_name(&t.name)),
-                arm(t)
-            )
-        })
-        .collect();
-    format!(
-        "\n  SELECT COALESCE(CASE $1\n{}\n    ELSE FALSE END, FALSE);\n",
-        arms.join("\n")
-    )
-}
-
-/// The service role, or the verdict of the `WHEN`s on the second argument. With no `WHEN` there is no
-/// rule, and `CASE $2 ELSE FALSE END` is not SQL.
-fn service_or_case(whens: &str) -> String {
-    if whens.is_empty() {
-        return format!("({SERVICE})");
-    }
-    format!("({SERVICE}) OR CASE $2{whens} ELSE FALSE END")
-}
-
-fn allowed_function(ast: &SchemaAst) -> TopicFunction {
-    let body = case_over_topics(ast, |t| {
+fn allowed_function(ast: &SchemaAst) -> SqlFunction {
+    let body = case_over(ast.topics.iter().map(|t| {
         let operations = [
             ("publish", t.access.publish.as_ref()),
             ("subscribe", t.access.subscribe.as_ref()),
         ];
-        let whens: String = operations
-            .iter()
-            .filter_map(|(op, rule)| {
-                rule.map(|r| format!(" WHEN {} THEN {}", quote_literal(op), verdict(r)))
-            })
-            .collect();
-        service_or_case(&whens)
-    });
+        let rules = operations
+            .into_iter()
+            .filter_map(|(op, rule)| rule.map(|r| (op, r)));
+        (snake_name(&t.name), service_or_rules(rules))
+    }));
     api_function(
         "allowed",
         "topic text, operation text",
         "boolean",
         // INVOKER: the rule reads the caller's token, which is the same under either, but a rule
         // must never be able to borrow the owner's privileges.
-        "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
     )
 }
 
-fn group_allowed_function(ast: &SchemaAst) -> TopicFunction {
-    let body = case_over_topics(ast, |t| {
-        let whens: String = t
+fn group_allowed_function(ast: &SchemaAst) -> SqlFunction {
+    let body = case_over(ast.topics.iter().map(|t| {
+        // By name, not as declared: the schema a push stores is `jsonb`, which keeps no key order,
+        // and the drift check renders this body again from what was stored.
+        let mut rules: Vec<_> = t
             .groups
             .iter()
-            .map(|(name, rule)| format!(" WHEN {} THEN {}", quote_literal(name), verdict(rule)))
+            .map(|(n, rule)| (n.as_str(), rule))
             .collect();
-        service_or_case(&whens)
-    });
+        rules.sort_by_key(|(name, _)| *name);
+        (snake_name(&t.name), service_or_rules(rules.into_iter()))
+    }));
     api_function(
         "group_allowed",
         "topic text, group_name text",
         "boolean",
-        "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
     )
 }
 
-fn event_key_function(ast: &SchemaAst) -> TopicFunction {
+fn event_key_function(ast: &SchemaAst) -> SqlFunction {
     let arms: String = ast
         .topics
         .iter()
@@ -341,7 +219,7 @@ fn event_key_function(ast: &SchemaAst) -> TopicFunction {
         "event_key",
         "topic text, event jsonb",
         "text",
-        "LANGUAGE sql IMMUTABLE SET search_path = ''",
+        concat!("LANGUAGE sql IMMUTABLE SET search_path = ", pinned_path!()),
         body,
     )
 }
@@ -361,12 +239,15 @@ fn fill(template: &str) -> String {
 /// caller's: read and commit call it first, and a consumer renews with it between reads. It
 /// never changes the lease id, so a read or commit already carrying the id survives a renewal
 /// that commits ahead of it.
-fn hold_function() -> TopicFunction {
+fn hold_function() -> SqlFunction {
     api_function(
         "hold",
         "topic text, group_name text, lease uuid",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(HOLD_BODY),
     )
 }
@@ -392,12 +273,15 @@ BEGIN
 END
 "#;
 
-fn publish_function() -> TopicFunction {
+fn publish_function() -> SqlFunction {
     api_function(
         "publish",
         "topic text, event jsonb",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(PUBLISH_BODY),
     )
 }
@@ -413,12 +297,15 @@ BEGIN
 END
 "#;
 
-fn claim_function() -> TopicFunction {
+fn claim_function() -> SqlFunction {
     api_function(
         "claim",
         "topic text, group_name text",
         "uuid",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(CLAIM_BODY),
     )
 }
@@ -461,12 +348,15 @@ BEGIN
 END
 "#;
 
-fn read_function() -> TopicFunction {
+fn read_function() -> SqlFunction {
     api_function(
         "read",
         "topic text, group_name text, lease uuid, max_events int DEFAULT 100",
         "TABLE (band int, log_offset bigint, key text, event jsonb, published_at timestamptz)",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(READ_BODY),
     )
 }
@@ -497,12 +387,15 @@ BEGIN
 END
 "#;
 
-fn commit_function() -> TopicFunction {
+fn commit_function() -> SqlFunction {
     api_function(
         "commit",
         "topic text, group_name text, lease uuid, positions jsonb",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(COMMIT_BODY),
     )
 }
@@ -540,12 +433,15 @@ BEGIN
 END
 "#;
 
-fn release_function() -> TopicFunction {
+fn release_function() -> SqlFunction {
     api_function(
         "release",
         "topic text, group_name text, lease uuid",
         "void",
-        "LANGUAGE sql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(RELEASE_BODY),
     )
 }
@@ -559,14 +455,6 @@ const RELEASE_BODY: &str = r#"
 // The script
 // ---------------------------------------------------------------------------------------------
 
-fn schema_sql() -> String {
-    let schema = quote_ident(SCHEMA);
-    let usage = for_each_api_role("topics_schema_usage", |role| {
-        vec![format!("GRANT USAGE ON SCHEMA {schema} TO {role}")]
-    });
-    format!("CREATE SCHEMA IF NOT EXISTS {schema};\n{usage}")
-}
-
 /// The leases table: who reads which group. No API role has a privilege on it.
 fn leases_sql() -> String {
     let table = quote_qualified(SCHEMA, "leases");
@@ -575,21 +463,6 @@ fn leases_sql() -> String {
          lease_id uuid NOT NULL,\n  holder text NOT NULL,\n  expires_at timestamptz NOT NULL,\n  \
          PRIMARY KEY (topic, group_name)\n);\nREVOKE ALL ON TABLE {table} FROM PUBLIC;"
     )
-}
-
-/// `EXECUTE` on each function the API calls, for each API role that exists.
-fn grants_sql(functions: &[TopicFunction]) -> String {
-    let signatures: Vec<String> = functions
-        .iter()
-        .filter(|f| f.api)
-        .map(|f| f.signature())
-        .collect();
-    for_each_api_role(GRANTS_TAG, |role| {
-        signatures
-            .iter()
-            .map(|sig| format!("GRANT EXECUTE ON FUNCTION {sig} TO {role}"))
-            .collect()
-    })
 }
 
 /// The block that makes a topic's queue table when it is missing, and brings the settings
@@ -622,24 +495,14 @@ fn create_topic_sql(topic: &TopicAst) -> String {
     do_block(CREATE_TAG, &body)
 }
 
-/// The comment that marks the table as ours, and the CHECK that holds every producer to the
-/// declared shape (added once; the validator it calls is replaced on every push).
 fn shape_sql(topic: &TopicAst) -> String {
-    let table = quote_qualified(SCHEMA, &queue_name(topic));
-    let constraint = format!("{}_event_shape", snake_name(&topic.name));
-    let validator = quote_qualified(SCHEMA, &validator_name(topic));
-    let comment = format!(
-        "COMMENT ON TABLE {table} IS {};",
-        quote_literal(&queue_comment(topic))
-    );
-    let body = format!(
-        "\nBEGIN\n  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = {}::pg_catalog.regclass AND conname = {}) THEN\n    \
-         ALTER TABLE {table} ADD CONSTRAINT {} CHECK ({validator}(value));\n  END IF;\nEND\n",
-        quote_literal(&table),
-        quote_literal(&constraint),
-        quote_ident(&constraint),
-    );
-    format!("{comment}\n{}", do_block(CHECK_TAG, &body))
+    messaging::shape_sql(&Shape {
+        schema: SCHEMA,
+        snake: &snake_name(&topic.name),
+        constraint: "event_shape",
+        comment: &queue_comment(topic),
+        tag: CHECK_TAG,
+    })
 }
 
 /// Everything a push re-asserts for topics, as one script. The caller emits it when the schema
@@ -648,11 +511,11 @@ pub fn generate(ast: &SchemaAst) -> String {
     let functions = functions(ast);
     let mut parts = vec![
         format!("CREATE EXTENSION IF NOT EXISTS {};", quote_ident(EXTENSION)),
-        schema_sql(),
+        messaging::schema_sql(SCHEMA, "topics_schema_usage"),
         leases_sql(),
     ];
-    parts.extend(functions.iter().map(TopicFunction::create_sql));
-    parts.push(grants_sql(&functions));
+    parts.extend(functions.iter().map(SqlFunction::create_sql));
+    parts.push(messaging::grants_sql(GRANTS_TAG, &functions));
     for topic in &ast.topics {
         parts.push(create_topic_sql(topic));
         parts.push(shape_sql(topic));
@@ -676,10 +539,7 @@ pub fn drop_topic_sql(snake: &str) -> String {
 
 /// The statements that drop a removed topic's validator, once its table is gone.
 pub fn drop_validator_sql(snake: &str) -> String {
-    format!(
-        "DROP FUNCTION IF EXISTS {}(jsonb);",
-        quote_qualified(SCHEMA, &format!("{snake}_valid"))
-    )
+    messaging::drop_validator_sql(SCHEMA, snake)
 }
 
 /// The `name` the client calls a topic by, which is also the key of `SupatypeTopics`.
@@ -721,6 +581,19 @@ mod tests {
             .find(|f| f.name == name)
             .expect("function")
             .body
+    }
+
+    #[test]
+    fn group_rules_read_the_same_whatever_order_the_stored_schema_keeps() {
+        let mut declared = order_events();
+        let worker = json!({ "type": "role", "roles": ["worker"] });
+        declared[0]["groups"] = json!({ "fulfilment": worker, "audit": worker });
+        let mut stored = declared.clone();
+        stored[0]["groups"] = json!({ "audit": worker, "fulfilment": worker });
+        assert_eq!(
+            body(&ast(declared), "group_allowed"),
+            body(&ast(stored), "group_allowed")
+        );
     }
 
     #[test]
@@ -770,9 +643,13 @@ mod tests {
     }
 
     #[test]
-    fn every_function_pins_an_empty_search_path() {
+    fn every_function_pins_temporary_objects_searched_last() {
         for f in functions(&ast(order_events())) {
-            assert!(f.attributes.contains("SET search_path = ''"), "{}", f.name);
+            assert!(
+                f.attributes.contains(crate::function_path::PINNED_PATH),
+                "{}",
+                f.name
+            );
         }
     }
 

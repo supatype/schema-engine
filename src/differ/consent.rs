@@ -129,6 +129,8 @@ fn operation_key(op: &Operation) -> String {
         Operation::RelocateExtension { name, .. } => ("relocate_extension", name.clone()),
         Operation::RecreateTopic { topic, .. } => ("recreate_topic", topic.clone()),
         Operation::DropTopic { topic, .. } => ("drop_topic", topic.clone()),
+        Operation::RebuildQueue { queue, .. } => ("rebuild_queue", queue.clone()),
+        Operation::DropQueue { queue, .. } => ("drop_queue", queue.clone()),
     };
     format!("{kind}:{target}")
 }

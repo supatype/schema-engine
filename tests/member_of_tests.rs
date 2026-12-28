@@ -206,7 +206,7 @@ fn a_role_is_written_as_a_literal() {
 fn the_two_functions_are_rendered_for_the_plans_example() {
     let sql = membership::generate(&standard(), "public");
     let expected_groups = r#"CREATE OR REPLACE FUNCTION "_supatype"."groups_of_org_members"(min_role text DEFAULT NULL)
-  RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $groups$
+  RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $groups$
   SELECT m."org_id" FROM "public"."org_members" AS m
   WHERE m."user_id" = (SELECT _supatype.jwt_uid())
     AND (CASE m."role"::text WHEN 'member' THEN 1 WHEN 'writer' THEN 2 WHEN 'admin' THEN 3 ELSE 0 END
@@ -216,7 +216,7 @@ $groups$;"#;
     assert!(
         sql.contains(
             r#"CREATE OR REPLACE FUNCTION "_supatype"."is_member_of_org_members"(group_id uuid, min_role text DEFAULT NULL)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $check$"#
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $check$"#
         ),
         "{sql}"
     );

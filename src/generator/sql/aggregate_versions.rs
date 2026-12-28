@@ -21,6 +21,7 @@ use anyhow::{bail, Result};
 use super::rls::owner_join;
 use super::versions::{model_primary_key, write_search_path, HELPER_SCHEMA, RPC_SCHEMA};
 use super::write_rules::{inherits, Inherit};
+use crate::function_path::PINNED_PATH;
 use crate::managed::make_object_name;
 use crate::parser::accessors::{
     column_names_for, field_annotations, named_inverse_column, platform_access,
@@ -610,6 +611,7 @@ fn fill(template: &str, schema: &str) -> String {
         .replace("@helper@", HELPER_SCHEMA)
         .replace("@rpc@", &quote_ident(RPC_SCHEMA))
         .replace("@write_path@", &write_search_path(schema))
+        .replace("@path@", PINNED_PATH)
 }
 
 /// Every function the aggregate layer and app-facing history need, for a schema with a versioned
@@ -682,20 +684,20 @@ const SETTINGS_SQL: &str = r#"-- Aggregate versions (`aggregate_versions`).
 --
 -- A request header PostgREST passes through `request.headers`, by its lower-case name, or NULL.
 CREATE OR REPLACE FUNCTION @helper@.version_header(p_header text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = @path@ AS $fn$
     SELECT NULLIF(NULLIF(current_setting('request.headers', true), '')::jsonb ->> p_header, '');
   $fn$;
 
 -- A version setting: the transaction setting the server sets, or when that is unset or empty the
 -- request header, so a plain REST write carries it too.
 CREATE OR REPLACE FUNCTION @helper@.version_setting(p_setting text, p_header text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = @path@ AS $fn$
     SELECT COALESCE(NULLIF(current_setting(p_setting, true), ''), @helper@.version_header(p_header));
   $fn$;
 
 -- `1.0.2` for a version row with a label, NULL for one without.
 CREATE OR REPLACE FUNCTION @helper@.version_label(v jsonb)
-  RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql IMMUTABLE SET search_path = @path@ AS $fn$
     SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'
       THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;
   $fn$;
@@ -704,7 +706,7 @@ CREATE OR REPLACE FUNCTION @helper@.version_label(v jsonb)
 -- sets is plain text; the `Supatype-Change-Summary` header is base64 of the UTF-8 text, because a
 -- header cannot carry line breaks or every character.
 CREATE OR REPLACE FUNCTION @helper@.version_change_summary()
-  RETURNS text LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE plpgsql STABLE SET search_path = @path@ AS $fn$
   DECLARE
     summary text := NULLIF(current_setting('supatype.change_summary', true), '');
     encoded text;
@@ -729,7 +731,7 @@ CREATE OR REPLACE FUNCTION @helper@.version_change_summary()
 -- The label after `newest`, bumped as the write asks (`patch` when it says nothing). A record's
 -- first version is `1.0.0`, whatever was asked.
 CREATE OR REPLACE FUNCTION @helper@.next_version_label(newest jsonb)
-  RETURNS integer[] LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS integer[] LANGUAGE plpgsql STABLE SET search_path = @path@ AS $fn$
   DECLARE
     bump text := COALESCE(
       @helper@.version_setting('supatype.version_bump', 'supatype-version-bump'), 'patch');
@@ -760,7 +762,7 @@ const NEWEST_SQL: &str = r#"-- The newest version of a record, as `{version, maj
 -- none. Definer, and taking the table by name so the registry checks it: the number of a record's
 -- newest version is the record's, whoever asks, and nothing else of the row is returned.
 CREATE OR REPLACE FUNCTION @helper@.newest_version(p_table text, p_record text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(p_table);
     hit jsonb;
@@ -781,7 +783,7 @@ CREATE OR REPLACE FUNCTION @helper@.newest_version(p_table text, p_record text)
 -- nothing to be stale against. `7` compares the integer; `1.0.1` the label, on a labelled model.
 CREATE OR REPLACE FUNCTION @helper@.refuse_stale_version(
   entry @helper@.versioned_models, p_record text, newest jsonb)
-  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = @path@ AS $fn$
   DECLARE
     expected text := @helper@.version_setting('supatype.expected_version', 'supatype-expected-version');
     current text;
@@ -815,7 +817,7 @@ const VISIBILITY_SQL: &str = r#"-- Whether the caller can read the row of `p_sch
 -- a caller who may not read the registry (`anon`) is answered too.
 CREATE OR REPLACE FUNCTION @helper@.row_visible(
   p_schema text, p_table text, p_key text, p_type text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     visible boolean;
   BEGIN
@@ -827,7 +829,7 @@ CREATE OR REPLACE FUNCTION @helper@.row_visible(
 
 -- [`row_visible`] for a record of a versioned model, named by its table.
 CREATE OR REPLACE FUNCTION @helper@.record_visible(p_table text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(p_table);
   BEGIN
@@ -839,7 +841,7 @@ CREATE OR REPLACE FUNCTION @helper@.record_visible(p_table text, p_record text)
 -- Refuse a caller who cannot read a record: `42501` with a JSON DETAIL the server maps by `code`.
 -- A record that does not exist is refused the same way, so the answer says nothing of which.
 CREATE OR REPLACE FUNCTION @helper@.refuse_hidden_record(p_schema text, p_table text, p_record text)
-  RETURNS void LANGUAGE plpgsql SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SET search_path = @path@ AS $fn$
   BEGIN
     RAISE EXCEPTION USING ERRCODE = '42501',
       MESSAGE = format('record %s of "%s.%s" does not exist or cannot be read', p_record, p_schema, p_table),
@@ -853,7 +855,7 @@ CREATE OR REPLACE FUNCTION @helper@.refuse_hidden_record(p_schema text, p_table 
 -- and are reached through the version triggers, which check the caller first; called directly,
 -- they would skip that check.
 CREATE OR REPLACE FUNCTION @helper@.refuse_outside_trigger()
-  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = @path@ AS $fn$
   BEGIN
     IF pg_catalog.pg_trigger_depth() < 1 THEN
       RAISE EXCEPTION USING ERRCODE = '42501',
@@ -865,7 +867,7 @@ CREATE OR REPLACE FUNCTION @helper@.refuse_outside_trigger()
 -- Whether a record exists, whoever can read it. Only from a trigger, which has already found the
 -- caller cannot read it and must tell a record gone from one hidden.
 CREATE OR REPLACE FUNCTION @helper@.record_exists(p_table text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(p_table);
     found_it boolean;
@@ -883,7 +885,7 @@ CREATE OR REPLACE FUNCTION @helper@.record_exists(p_table text, p_record text)
 const TAKE_SQL: &str = r#"-- The rows of each included relation of a record, keyed by relation: a hasMany's as an array in
 -- key order, a hasOne's as one object or null.
 CREATE OR REPLACE FUNCTION @helper@.aggregate_children(entry @helper@.versioned_models, p_record text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     inc jsonb;
     picked jsonb;
@@ -913,7 +915,7 @@ CREATE OR REPLACE FUNCTION @helper@.aggregate_children(entry @helper@.versioned_
 -- with its own `ctid`, so two equal fingerprints in one transaction mean nothing was written
 -- between them. Far cheaper than the snapshot it stands for.
 CREATE OR REPLACE FUNCTION @helper@.aggregate_fingerprint(entry @helper@.versioned_models, p_record text)
-  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     inc jsonb;
     part text;
@@ -937,7 +939,7 @@ CREATE OR REPLACE FUNCTION @helper@.aggregate_fingerprint(entry @helper@.version
 -- write expected, labelled, and noted as the record's newest for `current_version`.
 CREATE OR REPLACE FUNCTION @helper@.insert_aggregate_version(
   entry @helper@.versioned_models, p_record text, data jsonb, fingerprint text)
-  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     newest jsonb := @helper@.newest_version(entry."table_name", p_record);
     next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;
@@ -968,7 +970,7 @@ CREATE OR REPLACE FUNCTION @helper@.insert_aggregate_version(
 -- since (a statement after `SET CONSTRAINTS ... IMMEDIATE`), takes it again in place, so the
 -- version is the state the transaction commits. A record gone by then records nothing.
 CREATE OR REPLACE FUNCTION @helper@.take_aggregate_version(p_table text, p_record text)
-  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(p_table);
     data jsonb;
@@ -1006,7 +1008,7 @@ CREATE OR REPLACE FUNCTION @helper@.take_aggregate_version(p_table text, p_recor
 -- the caller, before anything that runs as the owner.
 CREATE OR REPLACE FUNCTION @helper@.version_record(
   p_schema text, p_table text, p_key text, p_type text, p_record text)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = @path@ AS $fn$
   BEGIN
     IF @helper@.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN
       PERFORM @helper@.take_aggregate_version(p_table, p_record);
@@ -1020,7 +1022,7 @@ CREATE OR REPLACE FUNCTION @helper@.version_record(
 -- (in schema `TG_ARGV[2]`, keyed by `TG_ARGV[3]` of type `TG_ARGV[4]`) the row names through
 -- column `TG_ARGV[1]`, before and after the write. A child moved to another record versions both.
 CREATE OR REPLACE FUNCTION @helper@.note_aggregate_change() RETURNS trigger
-  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     new_key text;
     old_key text;
@@ -1047,7 +1049,7 @@ const HISTORY_SQL: &str = r#"-- One version of a record, by its number (`7`) or 
 -- caller may read it, with its `label`.
 CREATE OR REPLACE FUNCTION @helper@.find_version(
   entry @helper@.versioned_models, p_record text, p_version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     hit jsonb;
     parts integer[];
@@ -1078,7 +1080,7 @@ CREATE OR REPLACE FUNCTION @helper@.find_version(
 
 -- What a history list shows of a version: everything but its content.
 CREATE OR REPLACE FUNCTION @helper@.version_summary(v jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = @path@ AS $fn$
     SELECT jsonb_build_object('version', v -> 'version', 'label', @helper@.version_label(v),
       'status', v -> 'status', 'change_summary', v -> 'change_summary',
       'created_at', v -> 'created_at', 'created_by', v -> 'created_by');
@@ -1086,7 +1088,7 @@ CREATE OR REPLACE FUNCTION @helper@.version_summary(v jsonb)
 
 -- A record's versions, newest first, as the caller may read them.
 CREATE OR REPLACE FUNCTION @rpc@.list_versions(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(model_table);
     hit jsonb;
@@ -1106,7 +1108,7 @@ CREATE OR REPLACE FUNCTION @rpc@.list_versions(model_table text, record_id text)
 -- is told about a record the caller cannot read. A model taking its versions per write, not per
 -- save, keeps no heads and answers NULL: it has no expected-version check to fill.
 CREATE OR REPLACE FUNCTION @rpc@.current_version(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
     SELECT jsonb_build_object('version', h."version", 'label', h."label")
       FROM @helper@.version_heads h
      WHERE h."table_name" = (@helper@.versioned_model(model_table))."table_name"
@@ -1115,7 +1117,7 @@ CREATE OR REPLACE FUNCTION @rpc@.current_version(model_table text, record_id tex
 
 -- One version with its content: the record's row (`data`) and its included rows (`children`).
 CREATE OR REPLACE FUNCTION @rpc@.get_version(model_table text, record_id text, version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     hit jsonb := @helper@.find_version(@helper@.versioned_model(model_table), record_id, version);
   BEGIN
@@ -1128,7 +1130,7 @@ CREATE OR REPLACE FUNCTION @rpc@.get_version(model_table text, record_id text, v
 
 const DIFF_SQL: &str = r#"-- A row's fields that differ between two snapshots of it, by name.
 CREATE OR REPLACE FUNCTION @helper@.field_changes(a jsonb, b jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = @path@ AS $fn$
     SELECT COALESCE(jsonb_agg(jsonb_build_object('field', k.name, 'from', a -> k.name, 'to', b -> k.name)
                               ORDER BY k.name), '[]'::jsonb)
       FROM (SELECT jsonb_object_keys(COALESCE(a, '{}'::jsonb))
@@ -1138,14 +1140,14 @@ CREATE OR REPLACE FUNCTION @helper@.field_changes(a jsonb, b jsonb)
 
 -- An included relation's rows as an array, whether a hasMany's array, a hasOne's object or none.
 CREATE OR REPLACE FUNCTION @helper@.as_rows(v jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = @path@ AS $fn$
     SELECT CASE jsonb_typeof(v) WHEN 'array' THEN v
       WHEN 'object' THEN jsonb_build_array(v) ELSE '[]'::jsonb END;
   $fn$;
 
 -- Child rows added, removed and changed between two snapshots, matched by the child's key.
 CREATE OR REPLACE FUNCTION @helper@.row_changes(a jsonb, b jsonb, p_key jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = @path@ AS $fn$
     WITH ra AS (
       SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)
                        FROM jsonb_array_elements_text(p_key) AS k(name)) AS id
@@ -1168,7 +1170,7 @@ CREATE OR REPLACE FUNCTION @helper@.row_changes(a jsonb, b jsonb, p_key jsonb)
 -- What changed between two versions of a record: its fields, and each included relation's rows.
 CREATE OR REPLACE FUNCTION @rpc@.diff_versions(
   model_table text, record_id text, from_version text, to_version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = @path@ AS $fn$
   DECLARE
     entry @helper@.versioned_models := @helper@.versioned_model(model_table);
     a jsonb := @helper@.find_version(entry, record_id, from_version);

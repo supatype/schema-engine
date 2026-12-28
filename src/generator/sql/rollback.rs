@@ -273,6 +273,14 @@ fn rollback_op(
                 quote_ident(topic)
             ))
         }
+        Operation::RebuildQueue { queue, .. } => warning(&format!(
+            "Rollback does not change the partitions of queue {} back. Declare the old count and push.",
+            quote_ident(queue)
+        )),
+        Operation::DropQueue { queue, .. } => warning(&format!(
+            "Cannot automatically roll back the loss of queue {}'s messages. Restore from backup.",
+            quote_ident(queue)
+        )),
     };
     Ok(Some(sql))
 }
@@ -511,6 +519,8 @@ fn forward_description(op: &Operation) -> String {
         Operation::RelocateExtension { name, to, .. } => format!("move extension {name} to {to}"),
         Operation::RecreateTopic { topic, .. } => format!("recreate topic {topic}"),
         Operation::DropTopic { topic, .. } => format!("drop topic {topic}"),
+        Operation::RebuildQueue { queue, .. } => format!("rebuild queue {queue}"),
+        Operation::DropQueue { queue, .. } => format!("drop queue {queue}"),
     }
 }
 

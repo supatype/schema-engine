@@ -1,3 +1,4 @@
+use crate::function_path::PINNED_PATH;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -79,7 +80,7 @@ pub fn create_studio_caller_allowed_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.studio_caller_allowed()
 RETURNS boolean
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
 DECLARE
     claims jsonb;
 BEGIN
@@ -111,7 +112,7 @@ pub fn create_require_studio_caller_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.require_studio_caller()
 RETURNS void
-LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+LANGUAGE plpgsql STABLE SET search_path = {PINNED_PATH} AS $fn$
 BEGIN
     IF NOT {SCHEMA}.studio_caller_allowed() THEN
         RAISE EXCEPTION 'Studio statistics are only for Studio members'
@@ -155,7 +156,7 @@ pub fn create_db_stats_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.db_stats()
 RETURNS TABLE(db_size_bytes BIGINT, db_size_pretty TEXT)
-LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = {PINNED_PATH} AS $fn$
 BEGIN
     PERFORM {SCHEMA}.require_studio_caller();
     RETURN QUERY
@@ -179,7 +180,7 @@ pub fn create_daily_signups_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.daily_signups(days INT DEFAULT 30)
 RETURNS TABLE(day DATE, count INT)
-LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = {PINNED_PATH} AS $fn$
 BEGIN
     PERFORM {SCHEMA}.require_studio_caller();
     IF EXISTS (
@@ -208,7 +209,7 @@ pub fn create_storage_stats_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.storage_stats()
 RETURNS TABLE(file_count BIGINT, total_bytes BIGINT)
-LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = {PINNED_PATH} AS $fn$
 BEGIN
     PERFORM {SCHEMA}.require_studio_caller();
     IF EXISTS (
@@ -240,7 +241,7 @@ pub fn create_daily_content_creates_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {SCHEMA}.daily_content_creates(table_name TEXT, days INT DEFAULT 30)
 RETURNS TABLE(day DATE, count INT)
-LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = {PINNED_PATH} AS $fn$
 DECLARE
     model_schema text;
 BEGIN

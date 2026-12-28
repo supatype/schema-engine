@@ -322,6 +322,24 @@ fn render_topic_lines(diff: &DiffOutput, ast: &SchemaAst) -> Vec<String> {
     ]
 }
 
+/// Queues, as [`render_topic_lines`] for topics: emitted when the schema declares a queue, or when
+/// this push drops one. A rebuild's drop is the differ's operation, and the script makes the queue
+/// again.
+fn render_queue_lines(diff: &DiffOutput, ast: &SchemaAst) -> Vec<String> {
+    let drops_queue = diff
+        .operations
+        .iter()
+        .any(|op| matches!(op, Operation::DropQueue { .. }));
+    if ast.queues.is_empty() && !drops_queue {
+        return Vec::new();
+    }
+    vec![
+        "-- Queues: pg_topics share groups and the functions that guard them".into(),
+        crate::generator::sql::queues::generate(ast).trim().into(),
+        String::new(),
+    ]
+}
+
 /// The schema's names for each end of a relation, in the `@graphql` directive pg_graphql reads
 /// from the key's comment. Re-asserted on every push, after the reconcile's additions, which make
 /// the keys; a key whose comment already holds its directive is not touched.
@@ -373,6 +391,7 @@ fn render_reasserted_lines(
     lines.extend(render_can_function_lines(ast, schema));
     lines.extend(render_realtime_lines(ast, schema));
     lines.extend(render_topic_lines(diff, ast));
+    lines.extend(render_queue_lines(diff, ast));
 
     // One tier or the other, never both. Labels *and* views would give every deployment the views'
     // weaker aggregate behaviour, and the extension rejects the whole-row references the write
@@ -496,7 +515,9 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
             | Operation::EnableExtension { risk, .. }
             | Operation::RelocateExtension { risk, .. }
             | Operation::RecreateTopic { risk, .. }
-            | Operation::DropTopic { risk, .. } => match risk {
+            | Operation::DropTopic { risk, .. }
+            | Operation::RebuildQueue { risk, .. }
+            | Operation::DropQueue { risk, .. } => match risk {
                 Risk::Safe => "safe",
                 Risk::Cautious => "cautious",
                 Risk::Destructive => "destructive",
@@ -1112,6 +1133,12 @@ fn op_description(op: &Operation) -> String {
             format!("Recreate topic (its log is lost): {topic}")
         }
         Operation::DropTopic { topic, .. } => format!("Drop topic (its log is lost): {topic}"),
+        Operation::RebuildQueue {
+            queue, partitions, ..
+        } => format!("Rebuild empty queue with {partitions} partitions: {queue}"),
+        Operation::DropQueue { queue, .. } => {
+            format!("Drop queue (its messages are lost): {queue}")
+        }
     }
 }
 
@@ -1396,6 +1423,10 @@ fn render_operation_reconciled(
             super::topics::drop_topic_sql(topic),
             super::topics::drop_validator_sql(topic)
         )),
+        Operation::RebuildQueue {
+            queue, partitions, ..
+        } => Ok(super::queues::rebuild_queue_sql(queue, *partitions)),
+        Operation::DropQueue { queue, .. } => Ok(super::queues::drop_queue_sql(queue)),
     }
 }
 

@@ -7,6 +7,8 @@ use super::audit::{PushAudit, PushChannel};
 // Internal bookkeeping lives in a dedicated schema so it never appears in the
 // user's `public` schema and is never touched by introspection or diffs.
 const SCHEMA: &str = "_supatype";
+/// For the definer functions here, which also name objects of the managed schema.
+const MANAGED_PATH: &str = crate::function_path::pinned_path!("_supatype");
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -258,7 +260,7 @@ pub fn create_studio_membership_audit_function_sql() -> String {
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, {SCHEMA}
+SET search_path = {MANAGED_PATH}
 AS $fn$
 DECLARE
     claims  jsonb;
@@ -336,7 +338,7 @@ pub fn create_remove_user_studio_membership_function_sql() -> String {
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, {SCHEMA}
+SET search_path = {MANAGED_PATH}
 AS $fn$
 DECLARE
     target_is_admin boolean;

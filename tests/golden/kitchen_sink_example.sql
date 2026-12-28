@@ -859,7 +859,7 @@ REVOKE ALL ON "_supatype"."realtime_outbox" FROM PUBLIC, anon;
 GRANT INSERT, SELECT, DELETE ON "_supatype"."realtime_outbox" TO authenticated;
 GRANT ALL ON "_supatype"."realtime_outbox" TO service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_access"(topic text)
-  RETURNS TABLE (channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 #variable_conflict use_column
 BEGIN
   IF pg_catalog.char_length($1) > 255 THEN
@@ -872,29 +872,29 @@ $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_access"(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_access"(text) TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_mode"()
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $rt$ SELECT 'open'::text $rt$;
+  RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$ SELECT 'open'::text $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_mode"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_mode"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_send_checks"()
-  RETURNS TABLE (channel text, checks jsonb) LANGUAGE sql STABLE SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, checks jsonb) LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT NULL::text, NULL::jsonb
   WHERE FALSE
 $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_send_checks"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_send_checks"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_dependencies"()
-  RETURNS TABLE (channel text, table_schema text, table_name text) LANGUAGE sql STABLE SET search_path = '' AS $rt$
+  RETURNS TABLE (channel text, table_schema text, table_name text) LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT NULL::text, NULL::text, NULL::text
   WHERE FALSE
 $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_dependencies"() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_dependencies"() TO anon, authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_channel_content_ok"(channel text, event text, payload jsonb)
-  RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $rt$ SELECT TRUE $rt$;
+  RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $rt$ SELECT TRUE $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_channel_content_ok"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_channel_content_ok"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_send_refusal"(topic text, event text, payload jsonb)
-  RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
   SELECT CASE
       WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL
       WHEN a.channel IS NULL THEN
@@ -913,7 +913,7 @@ CREATE OR REPLACE FUNCTION "_supatype"."realtime_send_refusal"(topic text, event
 REVOKE ALL ON FUNCTION "_supatype"."realtime_send_refusal"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_send_refusal"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_send"(topic text, event text, payload jsonb DEFAULT '{}'::jsonb)
-  RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 DECLARE
   refusal text := "_supatype".realtime_send_refusal(topic, event, payload);
 BEGIN
@@ -927,7 +927,7 @@ $rt$;
 REVOKE ALL ON FUNCTION "_supatype"."realtime_send"(text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "_supatype"."realtime_send"(text, text, jsonb) TO authenticated, service_role;
 CREATE OR REPLACE FUNCTION "_supatype"."realtime_outbox_delete_row"()
-  RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = '' AS $rt$
+  RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $rt$
 BEGIN
   DELETE FROM "_supatype"."realtime_outbox" WHERE id = NEW.id;
   RETURN NULL;
@@ -1062,7 +1062,7 @@ REVOKE ALL ON _supatype.created_records FROM anon, authenticated, service_role;
 -- The trigger behind every drafts model's `<table>_created_note`. The first argument names the
 -- table's key column.
 CREATE OR REPLACE FUNCTION _supatype.note_created_record() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     INSERT INTO _supatype.created_records ("xact", "model_table", "record_id")
     VALUES (pg_current_xact_id(), TG_TABLE_NAME, to_jsonb(NEW) ->> TG_ARGV[0]);
@@ -1074,7 +1074,7 @@ REVOKE ALL ON FUNCTION _supatype.note_created_record() FROM PUBLIC;
 
 -- Whether this transaction inserted the record. Asked by each `sees_draft_<table>`.
 CREATE OR REPLACE FUNCTION _supatype.created_in_this_transaction(p_table text, p_record text)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT EXISTS (
       SELECT 1 FROM _supatype.created_records c
        WHERE c."xact" = pg_current_xact_id_if_assigned()
@@ -1086,7 +1086,7 @@ CREATE OR REPLACE FUNCTION _supatype.created_in_this_transaction(p_table text, p
 -- The key of the newest row this transaction inserted into the table, for `create_record`, which
 -- inserts without `RETURNING`. Only ever a key the caller's own insert produced.
 CREATE OR REPLACE FUNCTION _supatype.newest_created_record(p_table text)
-  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT c."record_id" FROM _supatype.created_records c
      WHERE c."xact" = pg_current_xact_id_if_assigned() AND c."model_table" = p_table
      ORDER BY c."seq" DESC LIMIT 1;
@@ -1108,12 +1108,12 @@ GRANT EXECUTE ON FUNCTION _supatype.newest_created_record(text) TO authenticated
 -- thought. It is not a second definition to keep in step. Not `auth.uid()`, which the auth
 -- server's own migrations replace.
 CREATE OR REPLACE FUNCTION _supatype.caller_id() RETURNS uuid
-  LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT _supatype.jwt_uid();
   $fn$;
 
 CREATE OR REPLACE FUNCTION _supatype.draft_visibility_roles() RETURNS text[]
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT COALESCE(s."override_visibility", s."configured_visibility")
       FROM _supatype.publishing_settings s WHERE s."singleton";
   $fn$;
@@ -1133,7 +1133,7 @@ CREATE OR REPLACE FUNCTION _supatype.draft_visibility_roles() RETURNS text[]
 -- An absent membership table means no elevated readers rather than an error, so a deployment that
 -- has never bootstrapped Studio still has working drafts, visible to their creators.
 CREATE OR REPLACE FUNCTION _supatype.sees_all_drafts() RETURNS boolean
-  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     caller uuid := _supatype.caller_id();
   BEGIN
@@ -1151,7 +1151,7 @@ CREATE OR REPLACE FUNCTION _supatype.sees_all_drafts() RETURNS boolean
   $fn$;
 
 CREATE OR REPLACE FUNCTION _supatype.preview_epoch() RETURNS integer
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT s."preview_epoch" FROM _supatype.publishing_settings s WHERE s."singleton";
   $fn$;
 
@@ -1163,7 +1163,7 @@ CREATE OR REPLACE FUNCTION _supatype.preview_epoch() RETURNS integer
 --
 -- The claims setting is written by PostgREST from a verified token, so it is valid JSON or absent.
 CREATE OR REPLACE FUNCTION _supatype.preview_allows(target_model text, target_record text)
-  RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT CASE
       WHEN c.claim IS NULL THEN false
       -- A bumped epoch withdraws every link minted before it.
@@ -1226,7 +1226,7 @@ GRANT USAGE ON SCHEMA "supatype" TO anon, authenticated, service_role;
 -- Every function below starts here, so a table name never reaches `format()` unchecked.
 CREATE OR REPLACE FUNCTION _supatype.versioned_model(p_table text)
   RETURNS _supatype.versioned_models LANGUAGE plpgsql STABLE SECURITY DEFINER
-  SET search_path = '' AS $fn$
+  SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models;
   BEGIN
@@ -1247,7 +1247,7 @@ CREATE OR REPLACE FUNCTION _supatype.versioned_model(p_table text)
 -- differently is not taken for a change.
 CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(
   entry _supatype.versioned_models, record_id text, data jsonb)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     col text;
     differs boolean;
@@ -1284,7 +1284,7 @@ CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(
 -- visibility covers every Studio role precisely so that an editor cannot save over a pending draft
 -- they were not shown.
 CREATE OR REPLACE FUNCTION "supatype".create_draft(model_table text, record_id text, data jsonb)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     base jsonb;
@@ -1349,7 +1349,7 @@ CREATE OR REPLACE FUNCTION "supatype".create_draft(model_table text, record_id t
 -- publishing and there is nothing new to keep in step.
 CREATE OR REPLACE FUNCTION "supatype".publish(
   model_table text, record_id text, version integer DEFAULT NULL, locales text[] DEFAULT NULL)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     target record;
@@ -1495,7 +1495,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
 -- thing a later publish would restore.
 CREATE OR REPLACE FUNCTION "supatype".unpublish(
   model_table text, record_id text, locales text[] DEFAULT NULL)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     want text[];
@@ -1566,7 +1566,7 @@ CREATE OR REPLACE FUNCTION "supatype".unpublish(
 -- drafts has nothing to hold a draft in, so there the version is put back directly, its included
 -- rows with it (`restore_to_version`).
 CREATE OR REPLACE FUNCTION "supatype".restore_version(model_table text, record_id text, version integer)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     snapshot jsonb;
@@ -1591,7 +1591,7 @@ CREATE OR REPLACE FUNCTION "supatype".restore_version(model_table text, record_i
 -- The locales a call means when it names none: every locale the project declares, or the single key
 -- `*` on a model with no localized column, so the state maps have one shape rather than two.
 CREATE OR REPLACE FUNCTION _supatype.default_locales(entry _supatype.versioned_models)
-  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT CASE
       WHEN cardinality(entry."localized_columns") = 0 OR cardinality(entry."locales") = 0
         THEN ARRAY['*'] ELSE entry."locales" END;
@@ -1611,7 +1611,7 @@ CREATE OR REPLACE FUNCTION _supatype.default_locales(entry _supatype.versioned_m
 CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
   model_table text, record_id text, at timestamptz,
   version integer DEFAULT NULL, locales text[] DEFAULT NULL)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     target integer;
@@ -1658,7 +1658,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
 -- Withdraw a schedule without publishing anything.
 CREATE OR REPLACE FUNCTION "supatype".unschedule_publish(
   model_table text, record_id text, version integer DEFAULT NULL, locales text[] DEFAULT NULL)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     want text[] := COALESCE(locales, _supatype.default_locales(entry));
@@ -1698,7 +1698,7 @@ GRANT EXECUTE ON FUNCTION "supatype".unschedule_publish(text, text, integer, tex
 -- a warning and the schedule cleared, because a schedule that cannot be honoured will not start
 -- working on the next tick and retrying it every minute for ever is worse than saying so once.
 CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAULT now())
-  RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models;
     due record;
@@ -1745,7 +1745,7 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAUL
 -- than any caller's act, and the API roles hold no `DELETE` on the snapshot tables at all: history
 -- is append-only to them, and this is the one thing that removes rows.
 CREATE OR REPLACE FUNCTION _supatype.prune_versions()
-  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models;
     removed integer := 0;
@@ -1784,7 +1784,7 @@ CREATE OR REPLACE FUNCTION _supatype.prune_versions()
 -- working" is asked after the fact, and a row that says `revoked_at` answers it where an absent row
 -- looks the same as a link that never existed.
 CREATE OR REPLACE FUNCTION _supatype.prune_preview_links()
-  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     removed integer;
   BEGIN
@@ -1819,7 +1819,7 @@ GRANT EXECUTE ON FUNCTION "supatype".unpublish(text, text, text[]) TO authentica
 GRANT EXECUTE ON FUNCTION "supatype".restore_version(text, text, integer) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION "supatype".create_record(model_table text, data jsonb)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     live jsonb := COALESCE(data, '{}'::jsonb);
@@ -1877,7 +1877,7 @@ CREATE OR REPLACE FUNCTION "supatype".create_record(model_table text, data jsonb
 GRANT EXECUTE ON FUNCTION "supatype".create_record(text, jsonb) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION "supatype".create_records(model_table text, data jsonb)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     item jsonb;
     created jsonb := '[]'::jsonb;
@@ -1899,7 +1899,7 @@ GRANT EXECUTE ON FUNCTION "supatype".create_records(text, jsonb) TO authenticate
 
 CREATE OR REPLACE FUNCTION "supatype".save_drafts(
   model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     id text;
     saved jsonb;
@@ -1930,20 +1930,20 @@ GRANT EXECUTE ON FUNCTION "supatype".save_drafts(text, jsonb, jsonb, boolean) TO
 --
 -- A request header PostgREST passes through `request.headers`, by its lower-case name, or NULL.
 CREATE OR REPLACE FUNCTION _supatype.version_header(p_header text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT NULLIF(NULLIF(current_setting('request.headers', true), '')::jsonb ->> p_header, '');
   $fn$;
 
 -- A version setting: the transaction setting the server sets, or when that is unset or empty the
 -- request header, so a plain REST write carries it too.
 CREATE OR REPLACE FUNCTION _supatype.version_setting(p_setting text, p_header text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT COALESCE(NULLIF(current_setting(p_setting, true), ''), _supatype.version_header(p_header));
   $fn$;
 
 -- `1.0.2` for a version row with a label, NULL for one without.
 CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)
-  RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'
       THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;
   $fn$;
@@ -1952,7 +1952,7 @@ CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)
 -- sets is plain text; the `Supatype-Change-Summary` header is base64 of the UTF-8 text, because a
 -- header cannot carry line breaks or every character.
 CREATE OR REPLACE FUNCTION _supatype.version_change_summary()
-  RETURNS text LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     summary text := NULLIF(current_setting('supatype.change_summary', true), '');
     encoded text;
@@ -1977,7 +1977,7 @@ CREATE OR REPLACE FUNCTION _supatype.version_change_summary()
 -- The label after `newest`, bumped as the write asks (`patch` when it says nothing). A record's
 -- first version is `1.0.0`, whatever was asked.
 CREATE OR REPLACE FUNCTION _supatype.next_version_label(newest jsonb)
-  RETURNS integer[] LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS integer[] LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     bump text := COALESCE(
       _supatype.version_setting('supatype.version_bump', 'supatype-version-bump'), 'patch');
@@ -2006,7 +2006,7 @@ CREATE OR REPLACE FUNCTION _supatype.next_version_label(newest jsonb)
 -- none. Definer, and taking the table by name so the registry checks it: the number of a record's
 -- newest version is the record's, whoever asks, and nothing else of the row is returned.
 CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(p_table);
     hit jsonb;
@@ -2027,7 +2027,7 @@ CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)
 -- nothing to be stale against. `7` compares the integer; `1.0.1` the label, on a labelled model.
 CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(
   entry _supatype.versioned_models, p_record text, newest jsonb)
-  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     expected text := _supatype.version_setting('supatype.expected_version', 'supatype-expected-version');
     current text;
@@ -2059,7 +2059,7 @@ CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(
 -- a caller who may not read the registry (`anon`) is answered too.
 CREATE OR REPLACE FUNCTION _supatype.row_visible(
   p_schema text, p_table text, p_key text, p_type text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     visible boolean;
   BEGIN
@@ -2071,7 +2071,7 @@ CREATE OR REPLACE FUNCTION _supatype.row_visible(
 
 -- [`row_visible`] for a record of a versioned model, named by its table.
 CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(p_table);
   BEGIN
@@ -2083,7 +2083,7 @@ CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)
 -- Refuse a caller who cannot read a record: `42501` with a JSON DETAIL the server maps by `code`.
 -- A record that does not exist is refused the same way, so the answer says nothing of which.
 CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table text, p_record text)
-  RETURNS void LANGUAGE plpgsql SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     RAISE EXCEPTION USING ERRCODE = '42501',
       MESSAGE = format('record %s of "%s.%s" does not exist or cannot be read', p_record, p_schema, p_table),
@@ -2097,7 +2097,7 @@ CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table
 -- and are reached through the version triggers, which check the caller first; called directly,
 -- they would skip that check.
 CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()
-  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF pg_catalog.pg_trigger_depth() < 1 THEN
       RAISE EXCEPTION USING ERRCODE = '42501',
@@ -2109,7 +2109,7 @@ CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()
 -- Whether a record exists, whoever can read it. Only from a trigger, which has already found the
 -- caller cannot read it and must tell a record gone from one hidden.
 CREATE OR REPLACE FUNCTION _supatype.record_exists(p_table text, p_record text)
-  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(p_table);
     found_it boolean;
@@ -2141,7 +2141,7 @@ GRANT SELECT ON "_supatype"."version_heads" TO authenticated, service_role;
 -- The rows of each included relation of a record, keyed by relation: a hasMany's as an array in
 -- key order, a hasOne's as one object or null.
 CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versioned_models, p_record text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     inc jsonb;
     picked jsonb;
@@ -2171,7 +2171,7 @@ CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versione
 -- with its own `ctid`, so two equal fingerprints in one transaction mean nothing was written
 -- between them. Far cheaper than the snapshot it stands for.
 CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versioned_models, p_record text)
-  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     inc jsonb;
     part text;
@@ -2195,7 +2195,7 @@ CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versi
 -- write expected, labelled, and noted as the record's newest for `current_version`.
 CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(
   entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text)
-  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     newest jsonb := _supatype.newest_version(entry."table_name", p_record);
     next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;
@@ -2226,7 +2226,7 @@ CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(
 -- since (a statement after `SET CONSTRAINTS ... IMMEDIATE`), takes it again in place, so the
 -- version is the state the transaction commits. A record gone by then records nothing.
 CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)
-  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(p_table);
     data jsonb;
@@ -2264,7 +2264,7 @@ CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_reco
 -- the caller, before anything that runs as the owner.
 CREATE OR REPLACE FUNCTION _supatype.version_record(
   p_schema text, p_table text, p_key text, p_type text, p_record text)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN
       PERFORM _supatype.take_aggregate_version(p_table, p_record);
@@ -2278,7 +2278,7 @@ CREATE OR REPLACE FUNCTION _supatype.version_record(
 -- (in schema `TG_ARGV[2]`, keyed by `TG_ARGV[3]` of type `TG_ARGV[4]`) the row names through
 -- column `TG_ARGV[1]`, before and after the write. A child moved to another record versions both.
 CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change() RETURNS trigger
-  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     new_key text;
     old_key text;
@@ -2303,7 +2303,7 @@ CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change() RETURNS trigger
 -- caller may read it, with its `label`.
 CREATE OR REPLACE FUNCTION _supatype.find_version(
   entry _supatype.versioned_models, p_record text, p_version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     hit jsonb;
     parts integer[];
@@ -2334,7 +2334,7 @@ CREATE OR REPLACE FUNCTION _supatype.find_version(
 
 -- What a history list shows of a version: everything but its content.
 CREATE OR REPLACE FUNCTION _supatype.version_summary(v jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT jsonb_build_object('version', v -> 'version', 'label', _supatype.version_label(v),
       'status', v -> 'status', 'change_summary', v -> 'change_summary',
       'created_at', v -> 'created_at', 'created_by', v -> 'created_by');
@@ -2342,7 +2342,7 @@ CREATE OR REPLACE FUNCTION _supatype.version_summary(v jsonb)
 
 -- A record's versions, newest first, as the caller may read them.
 CREATE OR REPLACE FUNCTION "supatype".list_versions(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     hit jsonb;
@@ -2362,7 +2362,7 @@ CREATE OR REPLACE FUNCTION "supatype".list_versions(model_table text, record_id 
 -- is told about a record the caller cannot read. A model taking its versions per write, not per
 -- save, keeps no heads and answers NULL: it has no expected-version check to fill.
 CREATE OR REPLACE FUNCTION "supatype".current_version(model_table text, record_id text)
-  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT jsonb_build_object('version', h."version", 'label', h."label")
       FROM _supatype.version_heads h
      WHERE h."table_name" = (_supatype.versioned_model(model_table))."table_name"
@@ -2371,7 +2371,7 @@ CREATE OR REPLACE FUNCTION "supatype".current_version(model_table text, record_i
 
 -- One version with its content: the record's row (`data`) and its included rows (`children`).
 CREATE OR REPLACE FUNCTION "supatype".get_version(model_table text, record_id text, version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     hit jsonb := _supatype.find_version(_supatype.versioned_model(model_table), record_id, version);
   BEGIN
@@ -2382,7 +2382,7 @@ CREATE OR REPLACE FUNCTION "supatype".get_version(model_table text, record_id te
 
 -- A row's fields that differ between two snapshots of it, by name.
 CREATE OR REPLACE FUNCTION _supatype.field_changes(a jsonb, b jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT COALESCE(jsonb_agg(jsonb_build_object('field', k.name, 'from', a -> k.name, 'to', b -> k.name)
                               ORDER BY k.name), '[]'::jsonb)
       FROM (SELECT jsonb_object_keys(COALESCE(a, '{}'::jsonb))
@@ -2392,14 +2392,14 @@ CREATE OR REPLACE FUNCTION _supatype.field_changes(a jsonb, b jsonb)
 
 -- An included relation's rows as an array, whether a hasMany's array, a hasOne's object or none.
 CREATE OR REPLACE FUNCTION _supatype.as_rows(v jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT CASE jsonb_typeof(v) WHEN 'array' THEN v
       WHEN 'object' THEN jsonb_build_array(v) ELSE '[]'::jsonb END;
   $fn$;
 
 -- Child rows added, removed and changed between two snapshots, matched by the child's key.
 CREATE OR REPLACE FUNCTION _supatype.row_changes(a jsonb, b jsonb, p_key jsonb)
-  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
     WITH ra AS (
       SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)
                        FROM jsonb_array_elements_text(p_key) AS k(name)) AS id
@@ -2422,7 +2422,7 @@ CREATE OR REPLACE FUNCTION _supatype.row_changes(a jsonb, b jsonb, p_key jsonb)
 -- What changed between two versions of a record: its fields, and each included relation's rows.
 CREATE OR REPLACE FUNCTION "supatype".diff_versions(
   model_table text, record_id text, from_version text, to_version text)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     a jsonb := _supatype.find_version(entry, record_id, from_version);
@@ -2444,7 +2444,7 @@ CREATE OR REPLACE FUNCTION "supatype".diff_versions(
 -- holds: a column added since keeps its value rather than becoming NULL.
 CREATE OR REPLACE FUNCTION _supatype.restore_record_row(
   entry _supatype.versioned_models, p_record text, snapshot jsonb)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     assignments text;
     updated integer;
@@ -2476,7 +2476,7 @@ CREATE OR REPLACE FUNCTION _supatype.restore_record_row(
 -- does not hold are deleted, the rest are written back by their key.
 CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(
   entry _supatype.versioned_models, inc jsonb, p_record text, snapshot jsonb)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     snapshot_rows jsonb := _supatype.as_rows(snapshot);
     matches text;
@@ -2531,7 +2531,7 @@ CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(
 -- other save; only a model taking one version per save (`include` or `labels`) checks one.
 CREATE OR REPLACE FUNCTION "supatype".restore_to_version(
   model_table text, record_id text, version text, expected_version text DEFAULT NULL)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     target jsonb;
@@ -2601,7 +2601,7 @@ END
 $versions_labels_relax$;
 
 CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit() RETURNS trigger
-  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF current_user::text NOT IN ('anon', 'authenticated')
        OR current_setting('supatype.publishing', true) = 'on'
@@ -2652,7 +2652,7 @@ CREATE OR REPLACE FUNCTION _supatype."can_edit_page"(p_record UUID)
 GRANT EXECUTE ON FUNCTION _supatype."can_edit_page"(UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION _supatype."sees_draft_page"(p_record text)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT EXISTS (
       SELECT 1 FROM "public"."page_versions" v
        WHERE v."record_id"::text = p_record
@@ -2689,7 +2689,7 @@ CREATE POLICY "page_versions_update" ON "public"."page_versions"
 GRANT INSERT, UPDATE ON "public"."page_versions" TO authenticated;
 
 CREATE OR REPLACE FUNCTION _supatype."page_versions_guard"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF TG_OP = 'INSERT' THEN
       -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other
@@ -2724,7 +2724,7 @@ CREATE TRIGGER "page_versions_guard" BEFORE INSERT OR UPDATE ON "public"."page_v
   FOR EACH ROW EXECUTE FUNCTION _supatype."page_versions_guard"();
 
 CREATE OR REPLACE FUNCTION _supatype."page_versions_baseline"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     live jsonb := to_jsonb(NEW);
     live_at timestamptz := (live ->> 'published_at')::timestamptz;
@@ -2796,7 +2796,7 @@ CREATE OR REPLACE FUNCTION _supatype."can_edit_speaker"(p_record UUID)
 GRANT EXECUTE ON FUNCTION _supatype."can_edit_speaker"(UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION _supatype."sees_draft_speaker"(p_record text)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT EXISTS (
       SELECT 1 FROM "public"."speaker_versions" v
        WHERE v."record_id"::text = p_record
@@ -2833,7 +2833,7 @@ CREATE POLICY "speaker_versions_update" ON "public"."speaker_versions"
 GRANT INSERT, UPDATE ON "public"."speaker_versions" TO authenticated;
 
 CREATE OR REPLACE FUNCTION _supatype."speaker_versions_guard"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF TG_OP = 'INSERT' THEN
       -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other
@@ -2868,7 +2868,7 @@ CREATE TRIGGER "speaker_versions_guard" BEFORE INSERT OR UPDATE ON "public"."spe
   FOR EACH ROW EXECUTE FUNCTION _supatype."speaker_versions_guard"();
 
 CREATE OR REPLACE FUNCTION _supatype."speaker_versions_baseline"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     live jsonb := to_jsonb(NEW);
     live_at timestamptz := (live ->> 'published_at')::timestamptz;
@@ -2940,7 +2940,7 @@ CREATE OR REPLACE FUNCTION _supatype."can_edit_talk"(p_record UUID)
 GRANT EXECUTE ON FUNCTION _supatype."can_edit_talk"(UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION _supatype."sees_draft_talk"(p_record text)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT EXISTS (
       SELECT 1 FROM "public"."talk_versions" v
        WHERE v."record_id"::text = p_record
@@ -2977,7 +2977,7 @@ CREATE POLICY "talk_versions_update" ON "public"."talk_versions"
 GRANT INSERT, UPDATE ON "public"."talk_versions" TO authenticated;
 
 CREATE OR REPLACE FUNCTION _supatype."talk_versions_guard"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
     IF TG_OP = 'INSERT' THEN
       -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other
@@ -3012,7 +3012,7 @@ CREATE TRIGGER "talk_versions_guard" BEFORE INSERT OR UPDATE ON "public"."talk_v
   FOR EACH ROW EXECUTE FUNCTION _supatype."talk_versions_guard"();
 
 CREATE OR REPLACE FUNCTION _supatype."talk_versions_baseline"() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   DECLARE
     live jsonb := to_jsonb(NEW);
     live_at timestamptz := (live ->> 'published_at')::timestamptz;
@@ -3160,7 +3160,7 @@ VALUES ('ticket', 'public', 'Ticket', 'id', 'uuid', '{"vatRate":"numeric(5,2)"}'
 -- statement that raises writes nothing, so an overflow in any column leaves every column as it was.
 CREATE OR REPLACE FUNCTION supatype.increment(
   model_table text, record_id text, deltas jsonb, "returning" boolean DEFAULT false)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, extensions, pg_temp AS $fn$
   DECLARE
     entry _supatype.counted_models;
     col text;
@@ -3368,7 +3368,7 @@ BEGIN
     )
   );
 END;
-$$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public;
+$$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, extensions, public, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard__global_site_settings()
 RETURNS TRIGGER AS $$
@@ -3400,7 +3400,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_attendee()
 RETURNS TRIGGER AS $$
@@ -3432,7 +3432,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_chat_message()
 RETURNS TRIGGER AS $$
@@ -3464,7 +3464,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_page()
 RETURNS TRIGGER AS $$
@@ -3496,7 +3496,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_room()
 RETURNS TRIGGER AS $$
@@ -3528,7 +3528,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_speaker()
 RETURNS TRIGGER AS $$
@@ -3560,7 +3560,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_sponsor()
 RETURNS TRIGGER AS $$
@@ -3592,7 +3592,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_talk()
 RETURNS TRIGGER AS $$
@@ -3624,7 +3624,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE FUNCTION _platform.studio_guard_ticket()
 RETURNS TRIGGER AS $$
@@ -3656,7 +3656,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 CREATE OR REPLACE TRIGGER "_global_site_settings_studio_guard_trigger"
 BEFORE INSERT OR UPDATE ON "public"."_global_site_settings"
