@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: supatype/postgres:17-latest
+        image: supatype/postgres:17-20.7.0
         # Service images are pulled before any step runs, so a login step cannot cover this one.
         # Anonymous Docker Hub pulls are rate-limited per runner IP and were failing with 429
         # toomanyrequests. Where secrets are withheld (fork and Dependabot PRs) both values are
@@ -216,6 +216,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
+      # The suites that start their own containers.
+      INTEGRATION_POSTGRES_IMAGE: supatype/postgres:18-20.7.0
     steps:
       - uses: actions/checkout@v4
       # The runner image ships SDKs this job never uses. Removing them gives the build the room
