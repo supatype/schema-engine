@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.0](https://github.com/supatype/schema-engine/compare/v0.18.1...v0.19.0) (2026-12-28)
+
+
+### Features
+
+* **queues:** declare queues in the schema and push them onto pg_topics ([#202](https://github.com/supatype/schema-engine/issues/202)) ([7029b4a](https://github.com/supatype/schema-engine/commit/7029b4a237044421837a631f9b8ceb8a3b9df924))
+
+
+### Bug Fixes
+
+* definer functions now search temporary objects last. A project gets the updated functions on its next push. ([7029b4a](https://github.com/supatype/schema-engine/commit/7029b4a237044421837a631f9b8ceb8a3b9df924))
+
 ## [0.18.1](https://github.com/supatype/schema-engine/compare/v0.18.0...v0.18.1) (2026-12-27)
 
 
