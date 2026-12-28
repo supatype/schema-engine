@@ -151,7 +151,7 @@ fn create_queue_sql(queue: &QueueAst) -> String {
     let settings = Settings::of(queue);
     let group = group_name_expr(&snake);
     let body = format!(
-        "\nDECLARE\n  v_group text := {group};\nBEGIN\n{}{}  \
+        "\nDECLARE\n  v_group text := {group};\n  v_floor text := {DURABILITY_FLOOR};\nBEGIN\n{}{}  \
          PERFORM topic.share_acquire({}, v_group, {}, 0);\nEND\n",
         topic_sql(&snake, queue.partitions, &settings.retention),
         group_sql(&snake, &settings),
@@ -173,16 +173,24 @@ fn topic_row(snake: &str) -> String {
     )
 }
 
+/// The durability floor a queue's topic asks for, decided by the server the push runs on.
+/// `pg_topics` refuses `durable` where `failover_is_fenced` is off, and queues work there too: each
+/// operation holds its own commit level (`queue_functions`), so the floor adds nothing it needs.
+const DURABILITY_FLOOR: &str = "CASE WHEN COALESCE(pg_catalog.current_setting('pg_topics.failover_is_fenced', true)::boolean, false) \
+     THEN 'durable' ELSE 'relaxed' END";
+
 fn topic_sql(snake: &str, partitions: u32, retention: &str) -> String {
     let queue = quote_literal(&queue_ref(snake));
     let row = topic_row(snake);
     format!(
         "  IF NOT EXISTS (SELECT 1 {row}) THEN\n    \
-         PERFORM topic.create_topic({queue}, band_count => {partitions}, retention => {retention});\n  \
+         PERFORM topic.create_topic({queue}, band_count => {partitions}, retention => {retention}, min_durability => v_floor);\n  \
          ELSIF EXISTS (SELECT 1 {row} AND c.retention_interval <> {retention}) THEN\n    \
          PERFORM topic.set_retention({queue}, {retention});\n  END IF;\n  \
          IF EXISTS (SELECT 1 {row} AND c.max_share_hold IS DISTINCT FROM {retention}) THEN\n    \
-         PERFORM topic.set_share_hold_limit({queue}, {retention});\n  END IF;\n"
+         PERFORM topic.set_share_hold_limit({queue}, {retention});\n  END IF;\n  \
+         IF EXISTS (SELECT 1 {row} AND c.min_durability <> v_floor) THEN\n    \
+         PERFORM topic.set_durability({queue}, v_floor);\n  END IF;\n"
     )
 }
 
@@ -479,7 +487,16 @@ mod tests {
             position(&sql, "ALTER EXTENSION pg_topics UPDATE") < position(&sql, "CREATE SCHEMA")
         );
         position(&sql, "ARRAY[0, 2, 1]");
-        position(&sql, "topic.create_topic('queues.send_welcome_q', band_count => 4, retention => '7 days'::interval)");
+        position(&sql, "topic.create_topic('queues.send_welcome_q', band_count => 4, retention => '7 days'::interval, min_durability => v_floor)");
+        // The floor is the server's to decide, so the script reads the same wherever it was made.
+        position(
+            &sql,
+            "current_setting('pg_topics.failover_is_fenced', true)",
+        );
+        position(
+            &sql,
+            "topic.set_durability('queues.send_welcome_q', v_floor)",
+        );
         position(&sql, "topic.create_share_group('queues.send_welcome', '30 seconds'::interval, 5, '10 seconds'::interval, '7 days'::interval)");
         position(
             &sql,

@@ -1094,3 +1094,243 @@ async fn every_function_searches_temporary_objects_last() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Servers that are and are not fenced
+// ---------------------------------------------------------------------------------------------
+
+/// `pg_topics.failover_is_fenced`, as Cloud sets it: off once a project has a second instance.
+async fn fence(pool: &PgPool, on: bool) {
+    let set = format!("ALTER SYSTEM SET pg_topics.failover_is_fenced = {on}");
+    for sql in [set.as_str(), "SELECT pg_reload_conf()"] {
+        sqlx::raw_sql(sql).execute(pool).await.expect(sql);
+    }
+    let want = if on { "on" } else { "off" };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let read = "SELECT current_setting('pg_topics.failover_is_fenced')";
+    while sqlx::query_scalar::<_, String>(read)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        != want
+    {
+        assert!(Instant::now() < deadline, "the reload never arrived");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Every other backend of the pool takes the signal before its next statement.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+async fn floor(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT min_durability FROM topic.topic_config \
+          WHERE schema_name = 'queues' AND topic = 'send_welcome_q'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A push of a schema the database already holds: nothing planned, nothing said, no consent and
+/// no drift, whatever it has to adjust.
+async fn quiet_push(pool: &PgPool, ast: &SchemaAst) {
+    for _ in 0..2 {
+        let plan = supatype_engine::push::prepare(pool, ast, "public")
+            .await
+            .expect("plan");
+        assert!(
+            plan.diff.operations.is_empty(),
+            "{:?}",
+            plan.diff.operations
+        );
+        assert!(plan.diff.warnings.is_empty(), "{:?}", plan.diff.warnings);
+        push(pool, ast).await;
+    }
+    let report = common::doctor(pool, ast).await;
+    assert!(report.drifted.is_empty(), "{:?}", report.drifted);
+}
+
+async fn settle_one(pool: &PgPool, message: &Message, kind: &str) {
+    let mut ack = json!({ "id": message.id, "kind": kind });
+    if kind == "retry" {
+        ack["after"] = json!("0 seconds");
+    }
+    let refused = settle(pool, &worker(), "m", json!([ack])).await.unwrap();
+    assert!(refused.is_empty(), "{kind}: {refused:?}");
+}
+
+/// Send, redeliver, dead-letter, requeue, release, a delayed send and an empty queue at the end.
+async fn every_operation_works(pool: &PgPool) {
+    send(pool, &service(), &welcome("en")).await.unwrap();
+    let first = receive_some(pool, &worker(), "m").await;
+    settle_one(pool, &first[0], "retry").await;
+    let again = receive_some(pool, &worker(), "m").await;
+    assert_eq!(again[0].attempt, 2, "redelivered");
+    settle_one(pool, &again[0], "dead").await;
+    wait_counts(pool, (0, 0, 0, 1)).await;
+    let requeue = format!("SELECT queues.requeue('send_welcome', '{}')", again[0].id);
+    call(pool, &service(), &requeue).await.expect("requeue");
+    receive_some(pool, &worker(), "m").await;
+    assert_eq!(release(pool, &worker(), "m").await, 1);
+    let released = receive_some(pool, &worker(), "m").await;
+    settle_one(pool, &released[0], "ack").await;
+    send_later(pool, "1 second").await;
+    let delayed = receive_some(pool, &worker(), "m").await;
+    settle_one(pool, &delayed[0], "ack").await;
+    wait_counts(pool, (0, 0, 0, 0)).await;
+}
+
+/// The queue rebuilt on other partitions, which makes its topic again on the floor of the day.
+async fn rebuilt(pool: &PgPool, count: i16) -> SchemaAst {
+    let ast = document(vec![with(&[("partitions", json!(count))])]);
+    push(pool, &ast).await;
+    assert_eq!(partitions(pool).await, Some(count));
+    every_operation_works(pool).await;
+    ast
+}
+
+#[tokio::test]
+async fn a_queue_made_on_an_unfenced_server_works_and_follows_the_server_when_fenced() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        fence(pool, false).await;
+        let ast = document(vec![send_welcome()]);
+        push(pool, &ast).await;
+        assert_eq!(floor(pool).await, "relaxed");
+        every_operation_works(pool).await;
+        quiet_push(pool, &ast).await;
+        let wider = rebuilt(pool, 8).await;
+        assert_eq!(floor(pool).await, "relaxed");
+
+        fence(pool, true).await;
+        every_operation_works(pool).await;
+        quiet_push(pool, &wider).await;
+        assert_eq!(floor(pool).await, "durable");
+        every_operation_works(pool).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_queue_made_on_a_fenced_server_keeps_working_when_it_stops_being_fenced() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        let ast = document(vec![send_welcome()]);
+        push(pool, &ast).await;
+        assert_eq!(floor(pool).await, "durable");
+
+        fence(pool, false).await;
+        every_operation_works(pool).await;
+        quiet_push(pool, &ast).await;
+        assert_eq!(floor(pool).await, "relaxed");
+        every_operation_works(pool).await;
+        rebuilt(pool, 8).await;
+        assert_eq!(floor(pool).await, "relaxed");
+    })
+    .await;
+}
+
+/// What `synchronous_commit` a transaction holds after `sql`, run as the service role in one that
+/// set it to `level` first. Rolled back, so every level starts from the same queue.
+async fn commit_level(pool: &PgPool, level: &str, sql: &str) -> String {
+    let mut conn = pool.acquire().await.expect("connection");
+    let mut tx = conn.begin().await.unwrap();
+    let set = format!("SET LOCAL synchronous_commit = {level}");
+    sqlx::raw_sql(&set).execute(&mut *tx).await.expect(level);
+    act_as(&mut tx, &service()).await.unwrap();
+    sqlx::raw_sql(sql).execute(&mut *tx).await.expect(sql);
+    let after = sqlx::query_scalar("SELECT current_setting('synchronous_commit')")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    after
+}
+
+const LEVELS: [&str; 5] = ["off", "local", "remote_write", "on", "remote_apply"];
+
+/// Every function that writes leaves the transaction committing with at least `on`.
+async fn operations_commit_at_least_on(pool: &PgPool, dead: &str) {
+    let message = welcome("en");
+    let operations = [
+        format!("SELECT queues.send('send_welcome', '{message}'::jsonb)"),
+        format!("SELECT queues.send('send_welcome', '{message}'::jsonb, '1 hour'::interval)"),
+        "SELECT * FROM queues.receive('send_welcome', 'm')".to_string(),
+        "SELECT * FROM queues.settle('send_welcome', 'm', '[]'::jsonb)".to_string(),
+        "SELECT queues.release('send_welcome', 'm')".to_string(),
+        format!("SELECT queues.requeue('send_welcome', '{dead}')"),
+        format!("SELECT queues.delete_dead('send_welcome', ARRAY['{dead}'])"),
+    ];
+    for sql in &operations {
+        for level in LEVELS {
+            let want = if level == "remote_apply" { level } else { "on" };
+            assert_eq!(commit_level(pool, level, sql).await, want, "{level}: {sql}");
+        }
+    }
+}
+
+/// `topic.publish` itself only ever raises the level, to the floor of the queue's topic.
+async fn publish_never_lowers(pool: &PgPool, floor: &str) {
+    let message = welcome("en");
+    for delay in ["NULL", "pg_catalog.clock_timestamp() + '1 hour'::interval"] {
+        let sql = format!(
+            "RESET ROLE; SELECT topic.publish('queues.send_welcome_q', '{message}'::jsonb, \
+             NULL, NULL, {delay})"
+        );
+        for (at, level) in LEVELS.iter().enumerate() {
+            let below_on = at < 3;
+            let want = if floor == "durable" && below_on {
+                "on"
+            } else {
+                level
+            };
+            assert_eq!(
+                commit_level(pool, level, &sql).await,
+                want,
+                "{floor} {level}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_send_never_commits_with_less_than_the_disk_flush() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        let ast = document(vec![send_welcome()]);
+        push(pool, &ast).await;
+        send(pool, &service(), &welcome("en")).await.unwrap();
+        let got = receive_some(pool, &worker(), "m").await;
+        settle_one(pool, &got[0], "dead").await;
+        for floor_is in ["durable", "relaxed"] {
+            fence(pool, floor_is == "durable").await;
+            push(pool, &ast).await;
+            assert_eq!(floor(pool).await, floor_is);
+            operations_commit_at_least_on(pool, &got[0].id).await;
+            publish_never_lowers(pool, floor_is).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_login_cloud_pushes_with_reads_whether_the_server_is_fenced() {
+    with_topics_db(|env| async move {
+        fence(&env.pool, false).await;
+        let cloud = provision_as_cloud(&env).await;
+        let ast = document(vec![send_welcome()]);
+        push(&cloud.engine, &ast).await;
+        assert_eq!(floor(&env.pool).await, "relaxed");
+        cloud_sends_and_settles_once(&cloud.api).await;
+        fence(&env.pool, true).await;
+        quiet_push(&cloud.engine, &ast).await;
+        assert_eq!(floor(&env.pool).await, "durable");
+    })
+    .await;
+}
+
+async fn cloud_sends_and_settles_once(api: &PgPool) {
+    send(api, &user(BOB, "api"), &welcome("en")).await.unwrap();
+    let got = receive_some(api, &worker(), "m").await;
+    settle_one(api, &got[0], "ack").await;
+}

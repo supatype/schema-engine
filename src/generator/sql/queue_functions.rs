@@ -43,7 +43,17 @@ impl Operation {
     }
 }
 
-/// Fills `@TOPIC@`, `@GROUP@`, `@LOCK@` and `@SERVICE@` in a body template. `$1` is the queue.
+/// What every operation that writes runs first: its transaction commits no less safely than an
+/// ordinary write does, whatever the caller's session or role has `synchronous_commit` set to. A
+/// queue on a server that is not fenced asks `pg_topics` for its `relaxed` floor, which raises
+/// nothing, so the functions hold this themselves. `remote_apply` is left as it is.
+const COMMIT: &str =
+    "IF pg_catalog.current_setting('synchronous_commit') IN ('off', 'local', 'remote_write') THEN
+    PERFORM pg_catalog.set_config('synchronous_commit', 'on', true);
+  END IF;";
+
+/// Fills `@TOPIC@`, `@GROUP@`, `@LOCK@`, `@SERVICE@` and `@COMMIT@` in a body template. `$1` is the
+/// queue.
 fn fill(template: &str) -> String {
     template
         .replace("@TOPIC@", "pg_catalog.format('queues.%s_q', $1)")
@@ -56,6 +66,7 @@ fn fill(template: &str) -> String {
             &format!("pg_catalog.hashtextextended('{LOCK_PREFIX}' || $1, 0)"),
         )
         .replace("@SERVICE@", SERVICE)
+        .replace("@COMMIT@", COMMIT)
 }
 
 /// Each queue's `allowed` arm: the service role, or the declared rule of the operation.
@@ -156,6 +167,7 @@ const SEND: Operation = Operation {
 DECLARE
   v_valid boolean;
 BEGIN
+  @COMMIT@
   IF NOT queues.allowed($1, 'send') THEN
     RAISE EXCEPTION 'queues.send: not allowed to send to queue %', $1 USING ERRCODE = '42501';
   END IF;
@@ -181,6 +193,7 @@ const RECEIVE: Operation = Operation {
     body: r#"
 #variable_conflict use_column
 BEGIN
+  @COMMIT@
   IF NOT queues.allowed($1, 'receive') THEN
     RAISE EXCEPTION 'queues.receive: not allowed to receive from queue %', $1 USING ERRCODE = '42501';
   END IF;
@@ -205,6 +218,7 @@ DECLARE
   v_acks jsonb;
   v_shape text := 'queues.settle: acks is [{"id", "kind", "after"?, "reason"?}], kind being ack, retry, dead or renew';
 BEGIN
+  @COMMIT@
   IF NOT queues.allowed($1, 'receive') THEN
     RAISE EXCEPTION 'queues.settle: not allowed to receive from queue %', $1 USING ERRCODE = '42501';
   END IF;
@@ -240,6 +254,7 @@ const RELEASE: Operation = Operation {
     body: r#"
 #variable_conflict use_column
 BEGIN
+  @COMMIT@
   IF NOT queues.allowed($1, 'receive') THEN
     RAISE EXCEPTION 'queues.release: not allowed to receive from queue %', $1 USING ERRCODE = '42501';
   END IF;
@@ -259,6 +274,7 @@ const REQUEUE: Operation = Operation {
 DECLARE
   v_ref record;
 BEGIN
+  @COMMIT@
   IF NOT (@SERVICE@) THEN
     RAISE EXCEPTION 'queues.requeue: only the service role may requeue' USING ERRCODE = '42501';
   END IF;
@@ -281,6 +297,7 @@ const DELETE_DEAD: Operation = Operation {
     body: r#"
 #variable_conflict use_column
 BEGIN
+  @COMMIT@
   IF NOT (@SERVICE@) THEN
     RAISE EXCEPTION 'queues.delete_dead: only the service role may delete dead letters' USING ERRCODE = '42501';
   END IF;
