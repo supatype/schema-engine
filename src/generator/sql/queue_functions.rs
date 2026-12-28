@@ -15,6 +15,10 @@ use crate::parser::topics::snake_name;
 /// What the advisory lock that holds sends out of a rebuild is keyed by, before the queue's name.
 pub const LOCK_PREFIX: &str = "supatype.queues.";
 
+/// The largest message `queues.send` takes, in bytes of its `jsonb` text. A consumer's batch is
+/// built in the server's memory, so one message cannot be allowed to be any size.
+pub const MAX_MESSAGE_BYTES: u32 = 1024 * 1024;
+
 const DEFINER: &str = concat!(
     "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
     pinned_path!()
@@ -52,8 +56,8 @@ const COMMIT: &str =
     PERFORM pg_catalog.set_config('synchronous_commit', 'on', true);
   END IF;";
 
-/// Fills `@TOPIC@`, `@GROUP@`, `@LOCK@`, `@SERVICE@` and `@COMMIT@` in a body template. `$1` is the
-/// queue.
+/// Fills `@TOPIC@`, `@GROUP@`, `@LOCK@`, `@SERVICE@`, `@COMMIT@` and `@MAX_BYTES@` in a body
+/// template. `$1` is the queue.
 fn fill(template: &str) -> String {
     template
         .replace("@TOPIC@", "pg_catalog.format('queues.%s_q', $1)")
@@ -65,6 +69,7 @@ fn fill(template: &str) -> String {
             "@LOCK@",
             &format!("pg_catalog.hashtextextended('{LOCK_PREFIX}' || $1, 0)"),
         )
+        .replace("@MAX_BYTES@", &MAX_MESSAGE_BYTES.to_string())
         .replace("@SERVICE@", SERVICE)
         .replace("@COMMIT@", COMMIT)
 }
@@ -98,8 +103,8 @@ fn arm(queue: &QueueAst) -> (String, String) {
 }
 
 /// The helpers the operations call, which no API role may.
-pub fn helpers() -> [SqlFunction; 2] {
-    [MEMBER_ID.function(), MESSAGE_REF.function()]
+pub fn helpers() -> [SqlFunction; 3] {
+    [MEMBER_ID, MESSAGE_REF, CHECK_DELAY].map(|o| o.function())
 }
 
 pub fn operations() -> [SqlFunction; 7] {
@@ -153,6 +158,27 @@ END
 "#,
 };
 
+/// A delay a caller asks for, in `send` or in a retry: a time, and no longer than the queue keeps
+/// anything. `infinity` would hold a message for ever, where nothing counts or expires it.
+const CHECK_DELAY: Operation = Operation {
+    name: "check_delay",
+    args: "queue text, delay interval",
+    returns: "void",
+    attributes: concat!("LANGUAGE plpgsql STABLE SET search_path = ", pinned_path!()),
+    grant: Grant::Owner,
+    body: r#"
+DECLARE
+  v_retention interval;
+BEGIN
+  SELECT c.retention INTO v_retention FROM queues.config AS c WHERE c.queue = $1;
+  IF NOT pg_catalog.isfinite($2) OR $2 > v_retention THEN
+    RAISE EXCEPTION 'queues: a delay of % is not allowed on queue %, whose limit is its retention of %',
+      $2, $1, v_retention USING ERRCODE = '22023';
+  END IF;
+END
+"#,
+};
+
 /// The message is validated here as well as by the table's CHECK, because a delayed one waits in
 /// `topic.scheduled`, which has none. The shared lock keeps a rebuild from counting the queue
 /// while this transaction's message is still to commit.
@@ -166,10 +192,19 @@ const SEND: Operation = Operation {
 #variable_conflict use_column
 DECLARE
   v_valid boolean;
+  v_bytes int;
 BEGIN
   @COMMIT@
   IF NOT queues.allowed($1, 'send') THEN
     RAISE EXCEPTION 'queues.send: not allowed to send to queue %', $1 USING ERRCODE = '42501';
+  END IF;
+  v_bytes := pg_catalog.octet_length($2::text);
+  IF v_bytes > @MAX_BYTES@ THEN
+    RAISE EXCEPTION 'queues.send: the message for queue % is % bytes, and the limit is @MAX_BYTES@',
+      $1, v_bytes USING ERRCODE = '54000';
+  END IF;
+  IF $3 IS NOT NULL THEN
+    PERFORM queues.check_delay($1, $3);
   END IF;
   EXECUTE pg_catalog.format('SELECT queues.%I($1)', $1 || '_valid') INTO v_valid USING $2;
   IF v_valid IS NOT TRUE THEN
@@ -230,6 +265,8 @@ BEGIN
               WHERE COALESCE(e.a ->> 'kind', '') NOT IN ('ack', 'retry', 'dead', 'renew')) THEN
     RAISE EXCEPTION '%', v_shape USING ERRCODE = '22023';
   END IF;
+  PERFORM queues.check_delay($1, (e.a ->> 'after')::interval)
+     FROM pg_catalog.jsonb_array_elements($3) AS e(a) WHERE e.a ->> 'after' IS NOT NULL;
   SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
            'band', r.band, 'offset', r.log_offset,
            'kind', CASE e.a ->> 'kind' WHEN 'ack' THEN 'accept' WHEN 'retry' THEN 'release'

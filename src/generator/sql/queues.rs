@@ -33,10 +33,11 @@ pub const MIN_EXTENSION: [u32; 3] = [0, 2, 1];
 const BIND_MEMBER: &str = "supatype:push";
 
 /// The functions every push re-asserts whatever is declared.
-pub const SHARED_FUNCTIONS: [&str; 10] = [
+pub const SHARED_FUNCTIONS: [&str; 11] = [
     "allowed",
     "member_id",
     "message_ref",
+    "check_delay",
     "send",
     "receive",
     "settle",
@@ -457,7 +458,7 @@ mod tests {
                 "{name}"
             );
         }
-        for name in ["member_id", "message_ref"] {
+        for name in ["member_id", "message_ref", "check_delay"] {
             assert!(!granted(name, "service_role"), "{name}");
         }
         assert!(

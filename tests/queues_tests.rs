@@ -1334,3 +1334,87 @@ async fn cloud_sends_and_settles_once(api: &PgPool) {
     let got = receive_some(api, &worker(), "m").await;
     settle_one(api, &got[0], "ack").await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------------------------
+
+/// `send-welcome` with a free text field, to make a message of any size.
+fn noted_queue() -> Value {
+    with(&[(
+        "message",
+        json!([
+            { "name": "userId", "type": { "kind": "uuid" } },
+            { "name": "note", "type": { "kind": "string" } }
+        ]),
+    )])
+}
+
+/// A send whose message is `bytes` long as `jsonb` text, its note made of `filler`.
+fn send_sized(bytes: usize, filler: &str, delay: &str) -> String {
+    format!(
+        "SELECT queues.send('send_welcome', pg_catalog.jsonb_build_object('userId', '{USER_1}', \
+         'note', pg_catalog.rpad('', ({bytes} - pg_catalog.octet_length(pg_catalog.jsonb_build_object( \
+         'userId', '{USER_1}', 'note', '')::text)) / pg_catalog.octet_length('{filler}'), '{filler}')), {delay})"
+    )
+}
+
+const LIMIT: usize = 1_048_576;
+
+/// Messages waiting, in the queue or for their delay.
+const WRITTEN: &str = "SELECT (SELECT count(*) FROM queues.send_welcome_q) \
+                            + (SELECT count(*) FROM topic.scheduled)";
+
+#[tokio::test]
+async fn a_message_over_one_megabyte_is_refused_before_anything_is_written() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![noted_queue()])).await;
+        for (filler, delay) in [("x", "NULL"), ("x", "'1 hour'"), ("é", "NULL")] {
+            let sql = send_sized(LIMIT + 2, filler, delay);
+            let refused = call(pool, &service(), &sql).await.expect_err("too large");
+            assert_eq!(sqlstate(&refused), "54000", "{filler} {delay}: {refused}");
+            let message = refused.to_string();
+            for part in ["send_welcome", "1048578", "1048576"] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+        }
+        assert_eq!(number(pool, WRITTEN).await, 0, "nothing written");
+        for delay in ["NULL", "'1 hour'"] {
+            let sql = send_sized(LIMIT, "x", delay);
+            call(pool, &service(), &sql).await.expect("at the limit");
+        }
+        assert_eq!(number(pool, WRITTEN).await, 2);
+    })
+    .await;
+}
+
+/// Delays that are no time at all, or longer than the queue keeps anything.
+const BAD_DELAYS: [&str; 4] = ["infinity", "-infinity", "7 days 1 second", "100 years"];
+
+#[tokio::test]
+async fn a_delay_is_finite_and_within_the_retention() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![send_welcome()])).await;
+        let message = welcome("en");
+        for delay in BAD_DELAYS {
+            let sql = format!(
+                "SELECT queues.send('send_welcome', '{message}'::jsonb, '{delay}'::interval)"
+            );
+            expect_code(pool, &service(), &sql, "22023").await;
+        }
+        assert_eq!(number(pool, WRITTEN).await, 0, "nothing written");
+        send_later(pool, "7 days").await;
+        send(pool, &service(), &message).await.unwrap();
+        let got = receive_some(pool, &worker(), "m").await;
+        for delay in BAD_DELAYS {
+            let acks = json!([{ "id": got[0].id, "kind": "retry", "after": delay }]);
+            let refused = settle(pool, &worker(), "m", acks).await.expect_err(delay);
+            assert_eq!(sqlstate(&refused), "22023", "{delay}: {refused}");
+        }
+        let acks = json!([{ "id": got[0].id, "kind": "retry", "after": "7 days" }]);
+        assert!(settle(pool, &worker(), "m", acks).await.unwrap().is_empty());
+    })
+    .await;
+}
