@@ -4,6 +4,8 @@
 //! The database and the callers are `common::pg_topics`, which topics share.
 
 mod common;
+#[path = "common/function_paths.rs"]
+mod function_paths;
 #[path = "common/pg_topics.rs"]
 mod pg_topics;
 
@@ -482,6 +484,13 @@ async fn ids_kinds_and_members_that_make_no_sense_are_refused_as_parameters() {
         for sql in &bad {
             let refused = call(pool, &service(), sql).await.expect_err(sql);
             assert_eq!(sqlstate(&refused), "22023", "{sql}: {refused}");
+        }
+        // A name no queue declares never reaches `pg_topics`, the service role's included.
+        for sql in [
+            "SELECT queues.requeue('send_welcome_q', '0:0')",
+            "SELECT queues.delete_dead('nothing', '{0:0}')",
+        ] {
+            expect_code(pool, &service(), sql, "22023").await;
         }
     })
     .await;
@@ -1064,6 +1073,24 @@ async fn a_project_provisioned_as_cloud_does_it_works_for_every_caller() {
         cloud_server(&cloud.engine).await;
         cloud_studio(&env.pool, &cloud, &dead).await;
         cloud_reshapes(&env.pool, &cloud).await;
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Function paths
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_function_searches_temporary_objects_last() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![send_welcome()])).await;
+        let unpinned = function_paths::unpinned_functions(pool).await;
+        assert!(
+            unpinned.is_empty(),
+            "not searching temporary objects last: {unpinned:#?}"
+        );
     })
     .await;
 }

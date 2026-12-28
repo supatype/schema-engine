@@ -15,6 +15,7 @@
 use super::key_guard::KeyGuard;
 use super::studio_guard::{self, StudioGuard};
 use crate::desired::identity::{function_key, quote_if_needed};
+use crate::function_path::PINNED_PATH;
 use crate::managed::ObjectNames;
 use crate::parser::ast::{FieldAst, ModelAst, SchemaAst};
 use crate::parser::normaliser::{caller_owned_fields, CALLER_ID_DEFAULT};
@@ -373,7 +374,7 @@ pub fn model_triggers(ast: &SchemaAst, model: &ModelAst, names: &ObjectNames) ->
 /// refuses, and the trigger running it, `BEFORE UPDATE OF` the key columns for every writer and
 /// entered only when one of them differs from the stored row.
 ///
-/// The function is not `SECURITY DEFINER`: it reads nothing, only refuses. The path is empty all
+/// The function is not `SECURITY DEFINER`: it reads nothing, only refuses. The path is pinned all
 /// the same, so nothing it runs resolves through the writer's own.
 fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, ModelTrigger)> {
     let table = model.table_name();
@@ -384,7 +385,7 @@ fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, 
         returns: "trigger",
         volatility: 'v',
         body: guard.function_body(table),
-        search_path: Some("''"),
+        search_path: Some(PINNED_PATH),
         security_definer: false,
     };
     let trigger = ModelTrigger {
@@ -403,7 +404,7 @@ fn key_guard(model: &ModelAst, names: &ObjectNames) -> Option<(TriggerFunction, 
 /// The function behind a model's Studio guard ([`StudioGuard`]), when it has columns to protect.
 ///
 /// `SECURITY DEFINER` because telling an upsert meeting a stored record from a create reads the
-/// table, and under tier 2 the API roles hold nothing on it. With an empty path, so a definer
+/// table, and under tier 2 the API roles hold nothing on it. With a pinned path, so a definer
 /// resolves nothing a writer could plant: everything it calls is in `pg_catalog` or qualified.
 fn studio_guard_function(
     model: &ModelAst,
@@ -418,7 +419,7 @@ fn studio_guard_function(
         returns: "trigger",
         volatility: 'v',
         body: guard.function_body(schema, table),
-        search_path: Some("''"),
+        search_path: Some(PINNED_PATH),
         security_definer: true,
     })
 }

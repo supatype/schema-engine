@@ -380,9 +380,13 @@ mod tests {
     }
 
     #[test]
-    fn every_operation_is_definer_with_an_empty_search_path() {
+    fn every_operation_is_definer_with_temporary_objects_searched_last() {
         for f in functions(&ast(send_welcome())) {
-            assert!(f.attributes.contains("SET search_path = ''"), "{}", f.name);
+            assert!(
+                f.attributes.contains(crate::function_path::PINNED_PATH),
+                "{}",
+                f.name
+            );
         }
         for f in functions(&ast(send_welcome())) {
             let operation = [

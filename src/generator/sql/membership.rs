@@ -9,7 +9,7 @@
 //! caller's policies on it. It returns only the caller's own groups, so it discloses nothing the
 //! caller could not already ask for.
 //!
-//! **Why `search_path = ''`.** A definer function resolves unqualified names through its caller's
+//! **Why a pinned `search_path`** ([`crate::function_path`]). A definer function resolves unqualified names through its caller's
 //! `search_path`, which would let a caller shadow the members table. Every name in the bodies is
 //! qualified instead.
 //!
@@ -17,6 +17,7 @@
 //! plans the inner `SELECT` as an InitPlan: the members table is read once per query, not once per
 //! row, and the index on the policy's own column still serves the comparison.
 
+use crate::function_path::PINNED_PATH;
 use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
 use crate::generator::sql::rls::grants_on;
 use crate::parser::ast::SchemaAst;
@@ -84,7 +85,7 @@ fn definer_function(signature: &str, types: &str, returns: &str, body: &str, tag
     let arguments = &signature[name.len()..];
     format!(
         "CREATE OR REPLACE FUNCTION {function}{arguments}\n  \
-         RETURNS {returns} LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS {};\n{}\n",
+         RETURNS {returns} LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS {};\n{}\n",
         dollar_quote(body, tag),
         grants_on(&format!("{function}({types})"))
     )

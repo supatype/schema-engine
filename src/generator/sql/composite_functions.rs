@@ -11,6 +11,7 @@
 
 use super::composite_versions::{composite_key, composite_models, COMPOSITE_KEY_TYPES};
 use super::versions::{write_search_path, HELPER_SCHEMA, PUBLISHING_SETTING, RPC_SCHEMA};
+use crate::function_path::PINNED_PATH;
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::SchemaAst;
 use crate::sql_quote::{quote_ident, quote_literal};
@@ -133,7 +134,7 @@ fn lookup_helpers_sql() -> String {
         r#"-- A key type is spliced into statements with `%s`, so every function that splices one asks
 -- here first: the registry is written by the engine, and this holds even if a row is not.
 CREATE OR REPLACE FUNCTION {helper}.key_cast_type(p_type text) RETURNS text
-  LANGUAGE plpgsql IMMUTABLE SET search_path = '' AS $fn$
+  LANGUAGE plpgsql IMMUTABLE SET search_path = {PINNED_PATH} AS $fn$
   BEGIN
     IF NOT COALESCE(p_type = ANY ({types}), false) THEN
       RAISE EXCEPTION 'the key type % is not one a composite key may have', p_type
@@ -145,7 +146,7 @@ CREATE OR REPLACE FUNCTION {helper}.key_cast_type(p_type text) RETURNS text
 
 -- "org and seat": the key columns as a sentence, for the messages.
 CREATE OR REPLACE FUNCTION {helper}.key_names(entry {helper}.{REGISTRY}) RETURNS text
-  LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  LANGUAGE sql IMMUTABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT CASE WHEN cardinality(entry."key_columns") < 2
       THEN array_to_string(entry."key_columns", '')
       ELSE array_to_string(entry."key_columns"[1:cardinality(entry."key_columns") - 1], ', ')
@@ -156,7 +157,7 @@ CREATE OR REPLACE FUNCTION {helper}.key_names(entry {helper}.{REGISTRY}) RETURNS
 -- one-field key is refused by name, so a caller sending `record_key` to it is told so.
 CREATE OR REPLACE FUNCTION {helper}.versioned_composite_model(p_table text)
   RETURNS {helper}.{REGISTRY} LANGUAGE plpgsql STABLE SECURITY DEFINER
-  SET search_path = '' AS $fn$
+  SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY};
     single {helper}.versioned_models;
@@ -183,13 +184,13 @@ CREATE OR REPLACE FUNCTION {helper}.versioned_composite_model(p_table text)
 
 -- Whether the table is a composite versioned model, for the shared functions that take either kind.
 CREATE OR REPLACE FUNCTION {helper}.is_composite_model(p_table text) RETURNS boolean
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
     SELECT EXISTS (SELECT 1 FROM {helper}.{REGISTRY} WHERE "table_name" = p_table);
   $fn$;
 
 -- Called by `versioned_model` when it finds no one-field model: a composite one is refused by name.
 CREATE OR REPLACE FUNCTION {helper}.refuse_composite_record_id(p_table text) RETURNS void
-  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY};
   BEGIN
@@ -215,7 +216,7 @@ fn builder_helpers_sql() -> String {
         r#"-- `alias."<prefix><col>" = ($1 ->> '<col>')::<type> AND ...`: `record_` for the snapshot
 -- table, the empty prefix for the model's own.
 CREATE OR REPLACE FUNCTION {helper}.key_match(entry {helper}.{REGISTRY}, alias text, prefix text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT string_agg(
              format('%s.%I = ($1 ->> %L)::%s', alias, prefix || k.col, k.col,
                     {helper}.key_cast_type(entry."key_types"[k.n])),
@@ -225,14 +226,14 @@ CREATE OR REPLACE FUNCTION {helper}.key_match(entry {helper}.{REGISTRY}, alias t
 
 -- `"record_org", "record_seat"`: the columns of one kind, in key order.
 CREATE OR REPLACE FUNCTION {helper}.key_columns(entry {helper}.{REGISTRY}, prefix text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT string_agg(format('%I', prefix || k.col), ', ' ORDER BY k.n)
       FROM unnest(entry."key_columns") WITH ORDINALITY k(col, n);
   $fn$;
 
 -- `($1 ->> 'org')::text, ($1 ->> 'seat')::integer`: the key object as typed values.
 CREATE OR REPLACE FUNCTION {helper}.key_values(entry {helper}.{REGISTRY})
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT string_agg(
              format('($1 ->> %L)::%s', k.col, {helper}.key_cast_type(entry."key_types"[k.n])),
              ', ' ORDER BY k.n)
@@ -241,7 +242,7 @@ CREATE OR REPLACE FUNCTION {helper}.key_values(entry {helper}.{REGISTRY})
 
 -- `jsonb_build_object('org', alias."record_org", ...)`: the normalised key of a snapshot row.
 CREATE OR REPLACE FUNCTION {helper}.key_object(entry {helper}.{REGISTRY}, alias text)
-  RETURNS text LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT 'jsonb_build_object(' || string_agg(
              format('%L, %s.%I', k.col, alias, 'record_' || k.col), ', ' ORDER BY k.n) || ')'
       FROM unnest(entry."key_columns") WITH ORDINALITY k(col, n);
@@ -250,7 +251,7 @@ CREATE OR REPLACE FUNCTION {helper}.key_object(entry {helper}.{REGISTRY}, alias 
 -- The key object as the columns hold it: numbers for integer types, strings for text and uuid,
 -- which is how PostgREST renders them. What a function answers with and an error names.
 CREATE OR REPLACE FUNCTION {helper}.normalised_key(entry {helper}.{REGISTRY}, record_key jsonb)
-  RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     normal jsonb;
   BEGIN
@@ -275,7 +276,7 @@ fn claim_helpers_sql() -> String {
         r#"-- Whether `record_key` names a record of the model: an object of exactly its key fields, each a
 -- string or a number the column's type reads. Runs first in every function that takes a key.
 CREATE OR REPLACE FUNCTION {helper}.check_record_key(entry {helper}.{REGISTRY}, record_key jsonb)
-  RETURNS void LANGUAGE plpgsql STABLE SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql STABLE SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     missing text[];
     extra text[];
@@ -332,7 +333,7 @@ CREATE OR REPLACE FUNCTION {helper}.check_record_key(entry {helper}.{REGISTRY}, 
 -- key's, with the key as the object of the columns the trigger names. jsonb text is canonical, so
 -- it matches `jsonb_build_object(...)::text` built from the typed row.
 CREATE OR REPLACE FUNCTION {helper}.note_created_record_key() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   BEGIN
     INSERT INTO {helper}.created_records ("xact", "model_table", "record_id")
     VALUES (pg_current_xact_id(), TG_TABLE_NAME,
@@ -344,7 +345,7 @@ CREATE OR REPLACE FUNCTION {helper}.note_created_record_key() RETURNS trigger
 -- Whether the caller holds a live preview link covering this record: `preview_allows`, for a link
 -- that names the record by its key object. A link must name every key field and no other.
 CREATE OR REPLACE FUNCTION {helper}.preview_allows_key(target_model text, target_key jsonb)
-  RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT CASE
       WHEN c.claim IS NULL THEN false
       WHEN (c.claim->>'epoch') IS DISTINCT FROM {helper}.preview_epoch()::text THEN false
@@ -370,7 +371,7 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows_key(target_model text, target
 -- As the one-field function, with the record named by its key object.
 CREATE OR REPLACE FUNCTION {helper}.refuse_studio_draft_change(
   entry {helper}.{REGISTRY}, record_key jsonb, data jsonb)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     col text;
     differs boolean;
@@ -872,7 +873,7 @@ fn default_locales_sql() -> String {
     let helper = HELPER_SCHEMA;
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.default_locales(entry {helper}.{REGISTRY})
-  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT CASE
       WHEN cardinality(entry."localized_columns") = 0 OR cardinality(entry."locales") = 0
         THEN ARRAY['*'] ELSE entry."locales" END;
@@ -953,7 +954,7 @@ fn save_composite_drafts_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.save_composite_drafts(
   model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     item jsonb;
     saved jsonb;
@@ -1036,7 +1037,7 @@ fn prune_composite_sql() -> String {
     let helper = HELPER_SCHEMA;
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.prune_composite_versions()
-  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     entry {helper}.{REGISTRY};
     removed integer := 0;

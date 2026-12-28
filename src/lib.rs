@@ -5,6 +5,7 @@
 // from the wasm32 target so the library can be compiled to WASM cleanly.
 
 pub mod capabilities;
+pub mod function_path;
 pub mod generator;
 pub mod parser;
 pub mod seed;

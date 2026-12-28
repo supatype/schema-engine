@@ -3,7 +3,7 @@
 //! It becomes the body of `topics.<t>_valid(value jsonb)` and so the CHECK on the queue table, the
 //! one place every producer (the `topics.publish` function, plain SQL, later Kafka clients) meets
 //! the declaration. The expression is built from the declaration alone, every name and literal
-//! through `quote_literal`, and reads only `pg_catalog`, so it runs under an empty `search_path`.
+//! through `quote_literal`, and reads only `pg_catalog`, so it runs under any pinned path.
 //!
 //! **Unknown means invalid.** A missing required field, a field of another type, a key the
 //! declaration does not name and a JSON `null` for an optional field all fail, and anything that

@@ -19,6 +19,7 @@
 //! dropping, a queue table is the differ's business (`differ::topic_diff`).
 
 use super::messaging::{self, case_over, service_or_rules, Grant, Shape, SqlFunction};
+use crate::function_path::pinned_path;
 use crate::parser::ast::{SchemaAst, TopicAst};
 use crate::parser::topics::{camel_name, parse_retention, snake_name};
 use crate::sql_quote::{do_block, quote_ident, quote_literal, quote_qualified};
@@ -164,21 +165,34 @@ fn allowed_function(ast: &SchemaAst) -> SqlFunction {
         "boolean",
         // INVOKER: the rule reads the caller's token, which is the same under either, but a rule
         // must never be able to borrow the owner's privileges.
-        "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
     )
 }
 
 fn group_allowed_function(ast: &SchemaAst) -> SqlFunction {
     let body = case_over(ast.topics.iter().map(|t| {
-        let rules = t.groups.iter().map(|(name, rule)| (name.as_str(), rule));
-        (snake_name(&t.name), service_or_rules(rules))
+        // By name, not as declared: the schema a push stores is `jsonb`, which keeps no key order,
+        // and the drift check renders this body again from what was stored.
+        let mut rules: Vec<_> = t
+            .groups
+            .iter()
+            .map(|(n, rule)| (n.as_str(), rule))
+            .collect();
+        rules.sort_by_key(|(name, _)| *name);
+        (snake_name(&t.name), service_or_rules(rules.into_iter()))
     }));
     api_function(
         "group_allowed",
         "topic text, group_name text",
         "boolean",
-        "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body,
     )
 }
@@ -205,7 +219,7 @@ fn event_key_function(ast: &SchemaAst) -> SqlFunction {
         "event_key",
         "topic text, event jsonb",
         "text",
-        "LANGUAGE sql IMMUTABLE SET search_path = ''",
+        concat!("LANGUAGE sql IMMUTABLE SET search_path = ", pinned_path!()),
         body,
     )
 }
@@ -230,7 +244,10 @@ fn hold_function() -> SqlFunction {
         "hold",
         "topic text, group_name text, lease uuid",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(HOLD_BODY),
     )
 }
@@ -261,7 +278,10 @@ fn publish_function() -> SqlFunction {
         "publish",
         "topic text, event jsonb",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(PUBLISH_BODY),
     )
 }
@@ -282,7 +302,10 @@ fn claim_function() -> SqlFunction {
         "claim",
         "topic text, group_name text",
         "uuid",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(CLAIM_BODY),
     )
 }
@@ -330,7 +353,10 @@ fn read_function() -> SqlFunction {
         "read",
         "topic text, group_name text, lease uuid, max_events int DEFAULT 100",
         "TABLE (band int, log_offset bigint, key text, event jsonb, published_at timestamptz)",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(READ_BODY),
     )
 }
@@ -366,7 +392,10 @@ fn commit_function() -> SqlFunction {
         "commit",
         "topic text, group_name text, lease uuid, positions jsonb",
         "void",
-        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(COMMIT_BODY),
     )
 }
@@ -409,7 +438,10 @@ fn release_function() -> SqlFunction {
         "release",
         "topic text, group_name text, lease uuid",
         "void",
-        "LANGUAGE sql SECURITY DEFINER SET search_path = ''",
+        concat!(
+            "LANGUAGE sql SECURITY DEFINER SET search_path = ",
+            pinned_path!()
+        ),
         fill(RELEASE_BODY),
     )
 }
@@ -552,6 +584,19 @@ mod tests {
     }
 
     #[test]
+    fn group_rules_read_the_same_whatever_order_the_stored_schema_keeps() {
+        let mut declared = order_events();
+        let worker = json!({ "type": "role", "roles": ["worker"] });
+        declared[0]["groups"] = json!({ "fulfilment": worker, "audit": worker });
+        let mut stored = declared.clone();
+        stored[0]["groups"] = json!({ "audit": worker, "fulfilment": worker });
+        assert_eq!(
+            body(&ast(declared), "group_allowed"),
+            body(&ast(stored), "group_allowed")
+        );
+    }
+
+    #[test]
     fn rules_read_the_token_and_never_the_session_user() {
         let sql = generate(&ast(order_events()));
         assert!(!sql.contains("current_user ="), "{sql}");
@@ -598,9 +643,13 @@ mod tests {
     }
 
     #[test]
-    fn every_function_pins_an_empty_search_path() {
+    fn every_function_pins_temporary_objects_searched_last() {
         for f in functions(&ast(order_events())) {
-            assert!(f.attributes.contains("SET search_path = ''"), "{}", f.name);
+            assert!(
+                f.attributes.contains(crate::function_path::PINNED_PATH),
+                "{}",
+                f.name
+            );
         }
     }
 

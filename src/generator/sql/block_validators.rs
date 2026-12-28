@@ -4,7 +4,7 @@
 //! Each such column gets one function, `_supatype.blocks_<table>_<column>_valid(value jsonb)`, and
 //! its column `CHECK` calls it. It is built as `topic_validator` is: a pure `jsonb` expression over
 //! `$1`, every name and literal through `quote_literal`, reading only `pg_catalog`, so it runs under
-//! an empty `search_path`. The function is `IMMUTABLE`, which a `CHECK` needs.
+//! the pinned path of [`crate::function_path`]. The function is `IMMUTABLE`, which a `CHECK` needs.
 //!
 //! **What is checked.** A `Blocks` value is an array whose every element is an object with a string
 //! `type` named in that level's union and an object `data`. A rich text value is a Lexical document:
@@ -24,6 +24,7 @@
 //! **Guards are `CASE`, not `AND`.** `jsonb_array_elements` and `jsonb_each` raise on a value of
 //! the wrong type, and SQL does not promise to evaluate `AND` left to right.
 
+use crate::function_path::PINNED_PATH;
 use crate::generator::sql::constraint_helpers::HELPER_SCHEMA;
 use crate::managed::{make_object_name, short_hash};
 use crate::parser::accessors::column_names_for;
@@ -146,7 +147,7 @@ fn model_functions(model: &ModelAst) -> Vec<String> {
             let body = format!("\n  SELECT {};\n", validator.expr);
             out.push(format!(
                 "CREATE OR REPLACE FUNCTION {function}(value jsonb)\n\
-                 RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = '' AS {};",
+                 RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = {PINNED_PATH} AS {};",
                 dollar_quote(&body, "blocks")
             ));
         }

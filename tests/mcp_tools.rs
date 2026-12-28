@@ -220,7 +220,7 @@ async fn a_tool_becomes_an_owned_function_in_a_locked_schema() {
                 "s".into(),
                 false,
                 "s".into(),
-                "search_path=\"\"".into()
+                "search_path=pg_catalog, pg_temp".into()
             )
         );
         assert!(

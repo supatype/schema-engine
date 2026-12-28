@@ -1202,14 +1202,14 @@
         "comment": null,
         "arguments": "val text",
         "config": [
-          "search_path=pg_catalog, extensions, public"
+          "search_path=pg_catalog, extensions, public, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.slugify(val text)\n RETURNS text\n LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'extensions', 'public', 'pg_temp'\nAS $function$\nBEGIN\n  RETURN lower(\n    regexp_replace(\n      regexp_replace(\n        unaccent(trim(val)),\n        '[^a-zA-Z0-9\\s-]', '', 'g'\n      ),\n      '[\\s-]+', '-', 'g'\n    )\n  );\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1227,14 +1227,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_ledger()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"ledger\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"ledger\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'ledger',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_ledger()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"ledger\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"ledger\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'ledger',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1252,14 +1252,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_posts()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_posts()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"created_at\" := NOW();\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"created_at\" IS DISTINCT FROM OLD.\"created_at\" THEN\n    changed := changed || 'created_at'::text;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"posts\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: created_at, id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'posts',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1277,14 +1277,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_tags()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _platform.studio_guard_tags()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\nDECLARE\n  changed text[] := ARRAY[]::text[];\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    IF EXISTS (SELECT 1 FROM \"public\".\"tags\" AS stored WHERE stored.\"id\" = NEW.\"id\") THEN\n      RETURN NEW;\n    END IF;\n    NEW.\"id\" := gen_random_uuid();\n    RETURN NEW;\n  END IF;\n  IF NEW.\"id\" IS DISTINCT FROM OLD.\"id\" THEN\n    changed := changed || 'id'::text;\n  END IF;\n  IF cardinality(changed) > 0 THEN\n    RAISE EXCEPTION USING\n      ERRCODE = 'P0001',\n      MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"tags\": it is set by the database or by who created the record',\n      DETAIL = 'Studio keeps these columns as stored: id',\n      HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it',\n      TABLE = 'tags',\n      COLUMN = changed[1];\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1302,14 +1302,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versioned_models, p_record text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    inc jsonb;\n    picked jsonb;\n    ordering text;\n    children jsonb := '{}'::jsonb;\n  BEGIN\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      IF inc ->> 'kind' = 'hasOne' THEN\n        EXECUTE format('SELECT to_jsonb(c) FROM %I.%I c WHERE c.%I = $1::%s LIMIT 1',\n          inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n          INTO picked USING p_record;\n      ELSE\n        SELECT string_agg(format('c.%I', k.name), ', ' ORDER BY k.ord) INTO ordering\n          FROM jsonb_array_elements_text(inc -> 'key') WITH ORDINALITY AS k(name, ord);\n        EXECUTE format(\n          'SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY %s), ''[]''::jsonb) FROM %I.%I c WHERE c.%I = $1::%s',\n          ordering, inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n          INTO picked USING p_record;\n      END IF;\n      children := children || jsonb_build_object(inc ->> 'field', picked);\n    END LOOP;\n    RETURN children;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.aggregate_children(entry _supatype.versioned_models, p_record text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    inc jsonb;\n    picked jsonb;\n    ordering text;\n    children jsonb := '{}'::jsonb;\n  BEGIN\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      IF inc ->> 'kind' = 'hasOne' THEN\n        EXECUTE format('SELECT to_jsonb(c) FROM %I.%I c WHERE c.%I = $1::%s LIMIT 1',\n          inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n          INTO picked USING p_record;\n      ELSE\n        SELECT string_agg(format('c.%I', k.name), ', ' ORDER BY k.ord) INTO ordering\n          FROM jsonb_array_elements_text(inc -> 'key') WITH ORDINALITY AS k(name, ord);\n        EXECUTE format(\n          'SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY %s), ''[]''::jsonb) FROM %I.%I c WHERE c.%I = $1::%s',\n          ordering, inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n          INTO picked USING p_record;\n      END IF;\n      children := children || jsonb_build_object(inc ->> 'field', picked);\n    END LOOP;\n    RETURN children;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1325,14 +1325,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versioned_models, p_record text)\n RETURNS text\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    inc jsonb;\n    part text;\n    parts text;\n  BEGIN\n    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO parts USING p_record;\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      EXECUTE format(\n        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',\n        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n        INTO part USING p_record;\n      parts := concat_ws('|', parts, inc ->> 'field', part);\n    END LOOP;\n    RETURN md5(parts);\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.aggregate_fingerprint(entry _supatype.versioned_models, p_record text)\n RETURNS text\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    inc jsonb;\n    part text;\n    parts text;\n  BEGIN\n    EXECUTE format('SELECT t.ctid::text || t.xmin::text FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO parts USING p_record;\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      EXECUTE format(\n        'SELECT string_agg(c.ctid::text || c.xmin::text, '','' ORDER BY c.ctid) FROM %I.%I c WHERE c.%I = $1::%s',\n        inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\")\n        INTO part USING p_record;\n      parts := concat_ws('|', parts, inc ->> 'field', part);\n    END LOOP;\n    RETURN md5(parts);\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1348,14 +1348,14 @@
         "comment": null,
         "arguments": "v jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.as_rows(v jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT CASE jsonb_typeof(v) WHEN 'array' THEN v\n      WHEN 'object' THEN jsonb_build_array(v) ELSE '[]'::jsonb END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.as_rows(v jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT CASE jsonb_typeof(v) WHEN 'array' THEN v\n      WHEN 'object' THEN jsonb_build_array(v) ELSE '[]'::jsonb END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1373,14 +1373,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.caller_id()\n RETURNS uuid\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT _supatype.jwt_uid();\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.caller_id()\n RETURNS uuid\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT _supatype.jwt_uid();\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "anon=EXECUTE",
@@ -1426,14 +1426,14 @@
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.created_in_this_transaction(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n    SELECT EXISTS (\n      SELECT 1 FROM _supatype.created_records c\n       WHERE c.\"xact\" = pg_current_xact_id_if_assigned()\n         AND c.\"model_table\" = p_table\n         AND c.\"record_id\" = p_record\n    );\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.created_in_this_transaction(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT EXISTS (\n      SELECT 1 FROM _supatype.created_records c\n       WHERE c.\"xact\" = pg_current_xact_id_if_assigned()\n         AND c.\"model_table\" = p_table\n         AND c.\"record_id\" = p_record\n    );\n  $function$\n",
         "acl": []
       },
       {
@@ -1449,14 +1449,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.default_locales(entry _supatype.versioned_models)\n RETURNS text[]\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT CASE\n      WHEN cardinality(entry.\"localized_columns\") = 0 OR cardinality(entry.\"locales\") = 0\n        THEN ARRAY['*'] ELSE entry.\"locales\" END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.default_locales(entry _supatype.versioned_models)\n RETURNS text[]\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT CASE\n      WHEN cardinality(entry.\"localized_columns\") = 0 OR cardinality(entry.\"locales\") = 0\n        THEN ARRAY['*'] ELSE entry.\"locales\" END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1474,14 +1474,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.draft_visibility_roles()\n RETURNS text[]\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n    SELECT COALESCE(s.\"override_visibility\", s.\"configured_visibility\")\n      FROM _supatype.publishing_settings s WHERE s.\"singleton\";\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.draft_visibility_roles()\n RETURNS text[]\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT COALESCE(s.\"override_visibility\", s.\"configured_visibility\")\n      FROM _supatype.publishing_settings s WHERE s.\"singleton\";\n  $function$\n",
         "acl": []
       },
       {
@@ -1497,14 +1497,14 @@
         "comment": null,
         "arguments": "a jsonb, b jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.field_changes(a jsonb, b jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT COALESCE(jsonb_agg(jsonb_build_object('field', k.name, 'from', a -> k.name, 'to', b -> k.name)\n                              ORDER BY k.name), '[]'::jsonb)\n      FROM (SELECT jsonb_object_keys(COALESCE(a, '{}'::jsonb))\n            UNION SELECT jsonb_object_keys(COALESCE(b, '{}'::jsonb))) AS k(name)\n     WHERE (a -> k.name) IS DISTINCT FROM (b -> k.name);\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.field_changes(a jsonb, b jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT COALESCE(jsonb_agg(jsonb_build_object('field', k.name, 'from', a -> k.name, 'to', b -> k.name)\n                              ORDER BY k.name), '[]'::jsonb)\n      FROM (SELECT jsonb_object_keys(COALESCE(a, '{}'::jsonb))\n            UNION SELECT jsonb_object_keys(COALESCE(b, '{}'::jsonb))) AS k(name)\n     WHERE (a -> k.name) IS DISTINCT FROM (b -> k.name);\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1522,14 +1522,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text, p_version text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.find_version(entry _supatype.versioned_models, p_record text, p_version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    hit jsonb;\n    parts integer[];\n  BEGIN\n    IF p_version ~ '^\\d+$' THEN\n      EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\", 'version')\n        INTO hit USING p_record, p_version::integer;\n    ELSIF p_version ~ '^\\d+\\.\\d+\\.\\d+$' AND entry.\"labels\" IS NOT NULL THEN\n      parts := string_to_array(p_version, '.')::integer[];\n      EXECUTE format(\n        'SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2 AND v.%I = $3 AND v.%I = $4\n          ORDER BY v.%I DESC LIMIT 1',\n        entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\",\n        'major', 'minor', 'patch', 'version')\n        INTO hit USING p_record, parts[1], parts[2], parts[3];\n    ELSE\n      RAISE EXCEPTION 'invalid version %', p_version USING ERRCODE = '22023',\n        HINT = 'Name a version by its number, or its label (1.0.2) on a labelled model.';\n    END IF;\n    IF hit IS NULL THEN\n      RAISE EXCEPTION 'no version % of % in %', p_version, p_record, entry.\"table_name\"\n        USING ERRCODE = '02000';\n    END IF;\n    RETURN hit || jsonb_build_object('label', _supatype.version_label(hit));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.find_version(entry _supatype.versioned_models, p_record text, p_version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    hit jsonb;\n    parts integer[];\n  BEGIN\n    IF p_version ~ '^\\d+$' THEN\n      EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\", 'version')\n        INTO hit USING p_record, p_version::integer;\n    ELSIF p_version ~ '^\\d+\\.\\d+\\.\\d+$' AND entry.\"labels\" IS NOT NULL THEN\n      parts := string_to_array(p_version, '.')::integer[];\n      EXECUTE format(\n        'SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2 AND v.%I = $3 AND v.%I = $4\n          ORDER BY v.%I DESC LIMIT 1',\n        entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\",\n        'major', 'minor', 'patch', 'version')\n        INTO hit USING p_record, parts[1], parts[2], parts[3];\n    ELSE\n      RAISE EXCEPTION 'invalid version %', p_version USING ERRCODE = '22023',\n        HINT = 'Name a version by its number, or its label (1.0.2) on a labelled model.';\n    END IF;\n    IF hit IS NULL THEN\n      RAISE EXCEPTION 'no version % of % in %', p_version, p_record, entry.\"table_name\"\n        USING ERRCODE = '02000';\n    END IF;\n    RETURN hit || jsonb_build_object('label', _supatype.version_label(hit));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1547,14 +1547,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    newest jsonb := _supatype.newest_version(entry.\"table_name\", p_record);\n    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;\n    label integer[];\n  BEGIN\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (\"record_id\", \"version\", \"status\", \"data\", \"children\",\n        \"change_summary\", \"created_by\", \"taken_in\", \"fingerprint\"%s)\n      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',\n      entry.\"schema_name\", entry.\"versions_table\",\n      CASE WHEN label IS NULL THEN '' ELSE ', \"major\", \"minor\", \"patch\"' END,\n      entry.\"primary_key_type\", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)\n      USING p_record, next_version, data, _supatype.aggregate_children(entry, p_record),\n            _supatype.version_change_summary(), _supatype.jwt_uid(), fingerprint,\n            label[1], label[2], label[3];\n    INSERT INTO _supatype.version_heads (\"table_name\", \"record_id\", \"version\", \"label\")\n      VALUES (entry.\"table_name\", p_record, next_version, array_to_string(label, '.'))\n      ON CONFLICT (\"table_name\", \"record_id\")\n      DO UPDATE SET \"version\" = EXCLUDED.\"version\", \"label\" = EXCLUDED.\"label\";\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.insert_aggregate_version(entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    newest jsonb := _supatype.newest_version(entry.\"table_name\", p_record);\n    next_version integer := COALESCE((newest ->> 'version')::integer, 0) + 1;\n    label integer[];\n  BEGIN\n    PERFORM _supatype.refuse_stale_version(entry, p_record, newest);\n    IF entry.\"labels\" IS NOT NULL THEN\n      label := _supatype.next_version_label(newest);\n    END IF;\n    EXECUTE format('INSERT INTO %I.%I (\"record_id\", \"version\", \"status\", \"data\", \"children\",\n        \"change_summary\", \"created_by\", \"taken_in\", \"fingerprint\"%s)\n      VALUES ($1::%s, $2, ''published'', $3, $4, $5, $6, pg_catalog.pg_current_xact_id(), $7%s)',\n      entry.\"schema_name\", entry.\"versions_table\",\n      CASE WHEN label IS NULL THEN '' ELSE ', \"major\", \"minor\", \"patch\"' END,\n      entry.\"primary_key_type\", CASE WHEN label IS NULL THEN '' ELSE ', $8, $9, $10' END)\n      USING p_record, next_version, data, _supatype.aggregate_children(entry, p_record),\n            _supatype.version_change_summary(), _supatype.jwt_uid(), fingerprint,\n            label[1], label[2], label[3];\n    INSERT INTO _supatype.version_heads (\"table_name\", \"record_id\", \"version\", \"label\")\n      VALUES (entry.\"table_name\", p_record, next_version, array_to_string(label, '.'))\n      ON CONFLICT (\"table_name\", \"record_id\")\n      DO UPDATE SET \"version\" = EXCLUDED.\"version\", \"label\" = EXCLUDED.\"label\";\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1570,14 +1570,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.ledger_versions_audit()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    next_version integer;\n  BEGIN\n    SELECT COALESCE(MAX(v.\"version\"), 0) + 1 INTO next_version\n      FROM \"public\".\"ledger_versions\" v WHERE v.\"record_id\" = NEW.\"id\";\n    INSERT INTO \"public\".\"ledger_versions\"\n      (\"record_id\", \"version\", \"status\", \"data\", \"created_by\")\n    VALUES (NEW.\"id\", next_version, 'published', to_jsonb(NEW), _supatype.jwt_uid());\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.ledger_versions_audit()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    next_version integer;\n  BEGIN\n    SELECT COALESCE(MAX(v.\"version\"), 0) + 1 INTO next_version\n      FROM \"public\".\"ledger_versions\" v WHERE v.\"record_id\" = NEW.\"id\";\n    INSERT INTO \"public\".\"ledger_versions\"\n      (\"record_id\", \"version\", \"status\", \"data\", \"created_by\")\n    VALUES (NEW.\"id\", next_version, 'published', to_jsonb(NEW), _supatype.jwt_uid());\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1823,14 +1823,14 @@
         "comment": null,
         "arguments": "p_table text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.newest_created_record(p_table text)\n RETURNS text\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n    SELECT c.\"record_id\" FROM _supatype.created_records c\n     WHERE c.\"xact\" = pg_current_xact_id_if_assigned() AND c.\"model_table\" = p_table\n     ORDER BY c.\"seq\" DESC LIMIT 1;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.newest_created_record(p_table text)\n RETURNS text\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT c.\"record_id\" FROM _supatype.created_records c\n     WHERE c.\"xact\" = pg_current_xact_id_if_assigned() AND c.\"model_table\" = p_table\n     ORDER BY c.\"seq\" DESC LIMIT 1;\n  $function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -1849,14 +1849,14 @@
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    hit jsonb;\n  BEGIN\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\", 'version')\n      INTO hit USING p_record;\n    IF hit IS NULL THEN\n      RETURN NULL;\n    END IF;\n    RETURN jsonb_build_object('version', hit -> 'version', 'major', hit -> 'major',\n      'minor', hit -> 'minor', 'patch', hit -> 'patch');\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.newest_version(p_table text, p_record text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    hit jsonb;\n  BEGIN\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\", 'version')\n      INTO hit USING p_record;\n    IF hit IS NULL THEN\n      RETURN NULL;\n    END IF;\n    RETURN jsonb_build_object('version', hit -> 'version', 'major', hit -> 'major',\n      'minor', hit -> 'minor', 'patch', hit -> 'patch');\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1872,14 +1872,14 @@
         "comment": null,
         "arguments": "newest jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.next_version_label(newest jsonb)\n RETURNS integer[]\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    bump text := COALESCE(\n      _supatype.version_setting('supatype.version_bump', 'supatype-version-bump'), 'patch');\n    major integer;\n    minor integer;\n    patch integer;\n  BEGIN\n    IF bump NOT IN ('major', 'minor', 'patch') THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_version_bump',\n        HINT = 'Send major, minor or patch.';\n    END IF;\n    IF jsonb_typeof(newest -> 'major') IS DISTINCT FROM 'number' THEN\n      RETURN ARRAY[1, 0, 0];\n    END IF;\n    major := (newest ->> 'major')::integer;\n    minor := (newest ->> 'minor')::integer;\n    patch := (newest ->> 'patch')::integer;\n    RETURN CASE bump\n      WHEN 'major' THEN ARRAY[major + 1, 0, 0]\n      WHEN 'minor' THEN ARRAY[major, minor + 1, 0]\n      ELSE ARRAY[major, minor, patch + 1] END;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.next_version_label(newest jsonb)\n RETURNS integer[]\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    bump text := COALESCE(\n      _supatype.version_setting('supatype.version_bump', 'supatype-version-bump'), 'patch');\n    major integer;\n    minor integer;\n    patch integer;\n  BEGIN\n    IF bump NOT IN ('major', 'minor', 'patch') THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_version_bump',\n        HINT = 'Send major, minor or patch.';\n    END IF;\n    IF jsonb_typeof(newest -> 'major') IS DISTINCT FROM 'number' THEN\n      RETURN ARRAY[1, 0, 0];\n    END IF;\n    major := (newest ->> 'major')::integer;\n    minor := (newest ->> 'minor')::integer;\n    patch := (newest ->> 'patch')::integer;\n    RETURN CASE bump\n      WHEN 'major' THEN ARRAY[major + 1, 0, 0]\n      WHEN 'minor' THEN ARRAY[major, minor + 1, 0]\n      ELSE ARRAY[major, minor, patch + 1] END;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -1897,14 +1897,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_aggregate_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    new_key text;\n    old_key text;\n  BEGIN\n    IF TG_OP <> 'DELETE' THEN\n      new_key := to_jsonb(NEW) ->> TG_ARGV[1];\n    END IF;\n    IF TG_OP <> 'INSERT' THEN\n      old_key := to_jsonb(OLD) ->> TG_ARGV[1];\n    END IF;\n    IF new_key IS NOT NULL THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], new_key);\n    END IF;\n    IF old_key IS NOT NULL AND old_key IS DISTINCT FROM new_key THEN\n      PERFORM _supatype.version_record(TG_ARGV[2], TG_ARGV[0], TG_ARGV[3], TG_ARGV[4], old_key);\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1920,14 +1920,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_created_record()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  BEGIN\n    INSERT INTO _supatype.created_records (\"xact\", \"model_table\", \"record_id\")\n    VALUES (pg_current_xact_id(), TG_TABLE_NAME, to_jsonb(NEW) ->> TG_ARGV[0]);\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_created_record()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    INSERT INTO _supatype.created_records (\"xact\", \"model_table\", \"record_id\")\n    VALUES (pg_current_xact_id(), TG_TABLE_NAME, to_jsonb(NEW) ->> TG_ARGV[0]);\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1943,14 +1943,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.posts_versions_baseline()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    live jsonb := to_jsonb(NEW);\n    live_at timestamptz := (live ->> 'published_at')::timestamptz;\n    published jsonb := CASE WHEN live_at <= now() THEN COALESCE((SELECT jsonb_object_agg(lc.code, live_at) FROM unnest(ARRAY['en', 'fr']::text[]) AS lc(code) WHERE EXISTS (SELECT 1 FROM unnest(ARRAY['body']::text[]) AS lcol(name) WHERE (live -> lcol.name -> lc.code) NOT IN ('null'::jsonb, '\"\"'::jsonb, '{}'::jsonb, '[]'::jsonb))), '{}'::jsonb) ELSE '{}'::jsonb END;\n    scheduled jsonb := CASE WHEN live_at > now() THEN COALESCE((SELECT jsonb_object_agg(lc.code, live_at) FROM unnest(ARRAY['en', 'fr']::text[]) AS lc(code) WHERE EXISTS (SELECT 1 FROM unnest(ARRAY['body']::text[]) AS lcol(name) WHERE (live -> lcol.name -> lc.code) NOT IN ('null'::jsonb, '\"\"'::jsonb, '{}'::jsonb, '[]'::jsonb))), '{}'::jsonb) ELSE '{}'::jsonb END;\n  BEGIN\n    -- `create_record` writes version 1 itself, from what the caller typed.\n    IF current_setting('supatype.creating_record', true) = 'on' THEN\n      RETURN NULL;\n    END IF;\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts_versions\" v WHERE v.\"record_id\" = NEW.\"id\") THEN\n      RETURN NULL;\n    END IF;\n    INSERT INTO \"public\".\"posts_versions\" (\"record_id\", \"data\") VALUES (NEW.\"id\", live);\n    UPDATE \"public\".\"posts_versions\" v\n       SET \"published_locales\" = published, \"scheduled_locales\" = scheduled,\n           \"status\" = CASE WHEN published = '{}'::jsonb THEN 'draft' ELSE 'published' END\n     WHERE v.\"record_id\" = NEW.\"id\";\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.posts_versions_baseline()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    live jsonb := to_jsonb(NEW);\n    live_at timestamptz := (live ->> 'published_at')::timestamptz;\n    published jsonb := CASE WHEN live_at <= now() THEN COALESCE((SELECT jsonb_object_agg(lc.code, live_at) FROM unnest(ARRAY['en', 'fr']::text[]) AS lc(code) WHERE EXISTS (SELECT 1 FROM unnest(ARRAY['body']::text[]) AS lcol(name) WHERE (live -> lcol.name -> lc.code) NOT IN ('null'::jsonb, '\"\"'::jsonb, '{}'::jsonb, '[]'::jsonb))), '{}'::jsonb) ELSE '{}'::jsonb END;\n    scheduled jsonb := CASE WHEN live_at > now() THEN COALESCE((SELECT jsonb_object_agg(lc.code, live_at) FROM unnest(ARRAY['en', 'fr']::text[]) AS lc(code) WHERE EXISTS (SELECT 1 FROM unnest(ARRAY['body']::text[]) AS lcol(name) WHERE (live -> lcol.name -> lc.code) NOT IN ('null'::jsonb, '\"\"'::jsonb, '{}'::jsonb, '[]'::jsonb))), '{}'::jsonb) ELSE '{}'::jsonb END;\n  BEGIN\n    -- `create_record` writes version 1 itself, from what the caller typed.\n    IF current_setting('supatype.creating_record', true) = 'on' THEN\n      RETURN NULL;\n    END IF;\n    IF EXISTS (SELECT 1 FROM \"public\".\"posts_versions\" v WHERE v.\"record_id\" = NEW.\"id\") THEN\n      RETURN NULL;\n    END IF;\n    INSERT INTO \"public\".\"posts_versions\" (\"record_id\", \"data\") VALUES (NEW.\"id\", live);\n    UPDATE \"public\".\"posts_versions\" v\n       SET \"published_locales\" = published, \"scheduled_locales\" = scheduled,\n           \"status\" = CASE WHEN published = '{}'::jsonb THEN 'draft' ELSE 'published' END\n     WHERE v.\"record_id\" = NEW.\"id\";\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1966,14 +1966,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.posts_versions_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF TG_OP = 'INSERT' THEN\n      -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other\n      -- table in the managed schema, so a direct insert has to be a draft save and nothing else:\n      -- no forged published version, no renumbering over someone else's, no borrowed authorship.\n      SELECT COALESCE(MAX(v.\"version\"), 0) + 1 INTO NEW.\"version\"\n        FROM \"public\".\"posts_versions\" v WHERE v.\"record_id\" = NEW.\"record_id\";\n      NEW.\"created_by\" := _supatype.caller_id();\n      -- A version is born a draft. Publishing it is `supatype.publish`, which is a separate act with\n      -- a separate permission check.\n      NEW.\"status\" := 'draft';\n      RETURN NEW;\n    END IF;\n\n    -- Only the publishing state may move: `status`, `published_locales`, `scheduled_locales`. A caller\n    -- who can still edit the record must not be able to rewrite what an earlier version said, or\n    -- the history stops being evidence of anything.\n    NEW.\"data\" := OLD.\"data\";\n    NEW.\"created_by\" := OLD.\"created_by\";\n    NEW.\"created_at\" := OLD.\"created_at\";\n    NEW.\"version\" := OLD.\"version\";\n    NEW.\"record_id\" := OLD.\"record_id\";\n    RETURN NEW;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.posts_versions_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    IF TG_OP = 'INSERT' THEN\n      -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other\n      -- table in the managed schema, so a direct insert has to be a draft save and nothing else:\n      -- no forged published version, no renumbering over someone else's, no borrowed authorship.\n      SELECT COALESCE(MAX(v.\"version\"), 0) + 1 INTO NEW.\"version\"\n        FROM \"public\".\"posts_versions\" v WHERE v.\"record_id\" = NEW.\"record_id\";\n      NEW.\"created_by\" := _supatype.caller_id();\n      -- A version is born a draft. Publishing it is `supatype.publish`, which is a separate act with\n      -- a separate permission check.\n      NEW.\"status\" := 'draft';\n      RETURN NEW;\n    END IF;\n\n    -- Only the publishing state may move: `status`, `published_locales`, `scheduled_locales`. A caller\n    -- who can still edit the record must not be able to rewrite what an earlier version said, or\n    -- the history stops being evidence of anything.\n    NEW.\"data\" := OLD.\"data\";\n    NEW.\"created_by\" := OLD.\"created_by\";\n    NEW.\"created_at\" := OLD.\"created_at\";\n    NEW.\"version\" := OLD.\"version\";\n    NEW.\"record_id\" := OLD.\"record_id\";\n    RETURN NEW;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -1989,14 +1989,14 @@
         "comment": null,
         "arguments": "target_model text, target_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_allows(target_model text, target_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT CASE\n      WHEN c.claim IS NULL THEN false\n      -- A bumped epoch withdraws every link minted before it.\n      WHEN (c.claim->>'epoch') IS DISTINCT FROM _supatype.preview_epoch()::text THEN false\n      WHEN c.claim->>'scope' = 'project' THEN true\n      WHEN c.claim->>'scope' = 'record'\n        THEN c.claim->>'model' = target_model AND c.claim->>'record_id' = target_record\n      ELSE false\n    END\n    FROM (\n      SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'preview') AS claim\n    ) c;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_allows(target_model text, target_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT CASE\n      WHEN c.claim IS NULL THEN false\n      -- A bumped epoch withdraws every link minted before it.\n      WHEN (c.claim->>'epoch') IS DISTINCT FROM _supatype.preview_epoch()::text THEN false\n      WHEN c.claim->>'scope' = 'project' THEN true\n      WHEN c.claim->>'scope' = 'record'\n        THEN c.claim->>'model' = target_model AND c.claim->>'record_id' = target_record\n      ELSE false\n    END\n    FROM (\n      SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'preview') AS claim\n    ) c;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "anon=EXECUTE",
@@ -2017,14 +2017,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_epoch()\n RETURNS integer\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n    SELECT s.\"preview_epoch\" FROM _supatype.publishing_settings s WHERE s.\"singleton\";\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_epoch()\n RETURNS integer\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT s.\"preview_epoch\" FROM _supatype.publishing_settings s WHERE s.\"singleton\";\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2044,14 +2044,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.prune_preview_links()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    removed integer;\n  BEGIN\n    DELETE FROM _supatype.preview_links\n     WHERE COALESCE(\"revoked_at\", \"expires_at\") < now() - interval '7 days';\n    GET DIAGNOSTICS removed = ROW_COUNT;\n    RETURN removed;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.prune_preview_links()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    removed integer;\n  BEGIN\n    DELETE FROM _supatype.preview_links\n     WHERE COALESCE(\"revoked_at\", \"expires_at\") < now() - interval '7 days';\n    GET DIAGNOSTICS removed = ROW_COUNT;\n    RETURN removed;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -2067,14 +2067,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.prune_versions()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    removed integer := 0;\n    n integer;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models LOOP\n      EXECUTE format(\n        'DELETE FROM %I.%I v\n          WHERE v.%I IN (\n            SELECT id FROM (\n              SELECT k.%I AS id,\n                     row_number() OVER (PARTITION BY k.%I ORDER BY k.%I DESC) AS rank,\n                     k.%I AS live\n                FROM %I.%I k\n            ) ranked\n            WHERE ranked.rank > $1 AND ranked.live = ''{}''::jsonb\n          )',\n        entry.\"schema_name\", entry.\"versions_table\",\n        'id', 'id', 'record_id', 'version', 'published_locales',\n        entry.\"schema_name\", entry.\"versions_table\")\n        USING entry.\"keep\";\n      GET DIAGNOSTICS n = ROW_COUNT;\n      removed := removed + n;\n    END LOOP;\n\n    -- And the notes of transactions that have ended, which no caller can match any more.\n    DELETE FROM _supatype.created_records\n     WHERE pg_xact_status(\"xact\") IS DISTINCT FROM 'in progress';\n    RETURN removed;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.prune_versions()\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    removed integer := 0;\n    n integer;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models LOOP\n      EXECUTE format(\n        'DELETE FROM %I.%I v\n          WHERE v.%I IN (\n            SELECT id FROM (\n              SELECT k.%I AS id,\n                     row_number() OVER (PARTITION BY k.%I ORDER BY k.%I DESC) AS rank,\n                     k.%I AS live\n                FROM %I.%I k\n            ) ranked\n            WHERE ranked.rank > $1 AND ranked.live = ''{}''::jsonb\n          )',\n        entry.\"schema_name\", entry.\"versions_table\",\n        'id', 'id', 'record_id', 'version', 'published_locales',\n        entry.\"schema_name\", entry.\"versions_table\")\n        USING entry.\"keep\";\n      GET DIAGNOSTICS n = ROW_COUNT;\n      removed := removed + n;\n    END LOOP;\n\n    -- And the notes of transactions that have ended, which no caller can match any more.\n    DELETE FROM _supatype.created_records\n     WHERE pg_xact_status(\"xact\") IS DISTINCT FROM 'in progress';\n    RETURN removed;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -2090,14 +2090,14 @@
         "comment": null,
         "arguments": "topic text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "1000",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_access(topic text)\n RETURNS TABLE(channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean)\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n#variable_conflict use_column\nBEGIN\n  IF pg_catalog.char_length($1) > 255 THEN\n    RETURN;\n  END IF;\n\n  RETURN;\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_access(topic text)\n RETURNS TABLE(channel text, pattern text, fits boolean, param_error text, can_join boolean, can_send boolean, can_track boolean)\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n#variable_conflict use_column\nBEGIN\n  IF pg_catalog.char_length($1) > 255 THEN\n    RETURN;\n  END IF;\n\n  RETURN;\nEND;\n$function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2117,14 +2117,14 @@
         "comment": null,
         "arguments": "channel text, event text, payload jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_content_ok(channel text, event text, payload jsonb)\n RETURNS boolean\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$ SELECT TRUE $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_content_ok(channel text, event text, payload jsonb)\n RETURNS boolean\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$ SELECT TRUE $function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -2143,14 +2143,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "1000",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_dependencies()\n RETURNS TABLE(channel text, table_schema text, table_name text)\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT NULL::text, NULL::text, NULL::text\n  WHERE FALSE\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_dependencies()\n RETURNS TABLE(channel text, table_schema text, table_name text)\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  SELECT NULL::text, NULL::text, NULL::text\n  WHERE FALSE\n$function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2170,14 +2170,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_mode()\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$ SELECT 'open'::text $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_mode()\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$ SELECT 'open'::text $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2197,14 +2197,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "1000",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_send_checks()\n RETURNS TABLE(channel text, checks jsonb)\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT NULL::text, NULL::jsonb\n  WHERE FALSE\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_channel_send_checks()\n RETURNS TABLE(channel text, checks jsonb)\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  SELECT NULL::text, NULL::jsonb\n  WHERE FALSE\n$function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2224,14 +2224,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_outbox_delete_row()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\nBEGIN\n  DELETE FROM \"_supatype\".\"realtime_outbox\" WHERE id = NEW.id;\n  RETURN NULL;\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_outbox_delete_row()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\nBEGIN\n  DELETE FROM \"_supatype\".\"realtime_outbox\" WHERE id = NEW.id;\n  RETURN NULL;\nEND;\n$function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -2250,14 +2250,14 @@
         "comment": null,
         "arguments": "topic text, event text, payload jsonb DEFAULT '{}'::jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send(topic text, event text, payload jsonb DEFAULT '{}'::jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\nDECLARE\n  refusal text := \"_supatype\".realtime_send_refusal(topic, event, payload);\nBEGIN\n  IF refusal IS NOT NULL THEN\n    RAISE EXCEPTION '%', refusal USING ERRCODE = '42501';\n  END IF;\n  INSERT INTO \"_supatype\".\"realtime_outbox\" (topic, event, payload, sender)\n    VALUES (topic, event, payload, \"_supatype\".jwt_uid());\nEND;\n$function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send(topic text, event text, payload jsonb DEFAULT '{}'::jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\nDECLARE\n  refusal text := \"_supatype\".realtime_send_refusal(topic, event, payload);\nBEGIN\n  IF refusal IS NOT NULL THEN\n    RAISE EXCEPTION '%', refusal USING ERRCODE = '42501';\n  END IF;\n  INSERT INTO \"_supatype\".\"realtime_outbox\" (topic, event, payload, sender)\n    VALUES (topic, event, payload, \"_supatype\".jwt_uid());\nEND;\n$function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -2276,14 +2276,14 @@
         "comment": null,
         "arguments": "topic text, event text, payload jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send_refusal(topic text, event text, payload jsonb)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n  SELECT CASE\n      WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL\n      WHEN a.channel IS NULL THEN\n        CASE WHEN \"_supatype\".realtime_channel_mode() = 'declared' THEN\n          $1 || ' matches no declared channel, and this project refuses broadcast and presence on undeclared channels (realtime.channels is \"declared\")'\n        END\n      WHEN NOT a.fits THEN $1 || ' does not fit ' || a.pattern || ': ' || a.param_error\n      WHEN a.can_send IS NULL THEN a.channel || ' declares no send rule, so only the service role may broadcast on ' || $1\n      WHEN NOT a.can_send THEN 'not allowed to broadcast on ' || $1 || ': the send rule of ' || a.channel || ' denied it'\n      WHEN NOT \"_supatype\".realtime_channel_content_ok(a.channel, $2, $3) THEN\n        'not allowed to broadcast ' || $2 || ' on ' || $1 || ': the send rule of ' || a.channel || ' refused the payload'\n    END\n    FROM (SELECT 1) AS one\n    LEFT JOIN \"_supatype\".realtime_channel_access($1) AS a ON TRUE\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.realtime_send_refusal(topic text, event text, payload jsonb)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  SELECT CASE\n      WHEN (current_user = 'service_role' OR COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)) THEN NULL\n      WHEN a.channel IS NULL THEN\n        CASE WHEN \"_supatype\".realtime_channel_mode() = 'declared' THEN\n          $1 || ' matches no declared channel, and this project refuses broadcast and presence on undeclared channels (realtime.channels is \"declared\")'\n        END\n      WHEN NOT a.fits THEN $1 || ' does not fit ' || a.pattern || ': ' || a.param_error\n      WHEN a.can_send IS NULL THEN a.channel || ' declares no send rule, so only the service role may broadcast on ' || $1\n      WHEN NOT a.can_send THEN 'not allowed to broadcast on ' || $1 || ': the send rule of ' || a.channel || ' denied it'\n      WHEN NOT \"_supatype\".realtime_channel_content_ok(a.channel, $2, $3) THEN\n        'not allowed to broadcast ' || $2 || ' on ' || $1 || ': the send rule of ' || a.channel || ' refused the payload'\n    END\n    FROM (SELECT 1) AS one\n    LEFT JOIN \"_supatype\".realtime_channel_access($1) AS a ON TRUE\n  $function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -2302,14 +2302,14 @@
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_exists(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    found_it boolean;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry.\"schema_name\",\n      entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO found_it USING p_record;\n    RETURN found_it;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_exists(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    found_it boolean;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', entry.\"schema_name\",\n      entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO found_it USING p_record;\n    RETURN found_it;\n  END;\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2329,14 +2329,14 @@
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n  BEGIN\n    RETURN _supatype.row_visible(entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n      entry.\"primary_key_type\", p_record);\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.record_visible(p_table text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n  BEGIN\n    RETURN _supatype.row_visible(entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n      entry.\"primary_key_type\", p_record);\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2354,14 +2354,14 @@
         "comment": null,
         "arguments": "p_schema text, p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    RAISE EXCEPTION USING ERRCODE = '42501',\n      MESSAGE = format('record %s of \"%s.%s\" does not exist or cannot be read', p_record, p_schema, p_table),\n      DETAIL = format('{\"code\":\"record_not_visible\",\"table\":%s,\"key\":%s}',\n        to_json(p_table)::text, to_json(p_record)::text),\n      SCHEMA = p_schema, TABLE = p_table;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_hidden_record(p_schema text, p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    RAISE EXCEPTION USING ERRCODE = '42501',\n      MESSAGE = format('record %s of \"%s.%s\" does not exist or cannot be read', p_record, p_schema, p_table),\n      DETAIL = format('{\"code\":\"record_not_visible\",\"table\":%s,\"key\":%s}',\n        to_json(p_table)::text, to_json(p_record)::text),\n      SCHEMA = p_schema, TABLE = p_table;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2379,14 +2379,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF current_user::text NOT IN ('anon', 'authenticated')\n       OR current_setting('supatype.publishing', true) = 'on'\n       OR _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      RETURN NEW;\n    END IF;\n    RAISE EXCEPTION USING\n      MESSAGE = TG_TABLE_NAME || ' has drafts: save a draft with supatype.create_draft or the client''s update, then publish',\n      ERRCODE = '42501',\n      HINT = 'Publish with supatype.publish, or pass { publish: true } to the client''s update to save and publish in one call.';\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    IF current_user::text NOT IN ('anon', 'authenticated')\n       OR current_setting('supatype.publishing', true) = 'on'\n       OR _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      RETURN NEW;\n    END IF;\n    RAISE EXCEPTION USING\n      MESSAGE = TG_TABLE_NAME || ' has drafts: save a draft with supatype.create_draft or the client''s update, then publish',\n      ERRCODE = '42501',\n      HINT = 'Publish with supatype.publish, or pass { publish: true } to the client''s update to save and publish in one call.';\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -2402,14 +2402,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()\n RETURNS void\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF pg_catalog.pg_trigger_depth() < 1 THEN\n      RAISE EXCEPTION USING ERRCODE = '42501',\n        MESSAGE = 'a version is taken only by the version triggers, at commit';\n    END IF;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_outside_trigger()\n RETURNS void\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    IF pg_catalog.pg_trigger_depth() < 1 THEN\n      RAISE EXCEPTION USING ERRCODE = '42501',\n        MESSAGE = 'a version is taken only by the version triggers, at commit';\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2427,14 +2427,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text, newest jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(entry _supatype.versioned_models, p_record text, newest jsonb)\n RETURNS void\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    expected text := _supatype.version_setting('supatype.expected_version', 'supatype-expected-version');\n    current text;\n  BEGIN\n    IF expected IS NULL OR newest IS NULL THEN\n      RETURN;\n    END IF;\n    IF expected ~ '^\\d+$' THEN\n      current := newest ->> 'version';\n    ELSIF expected ~ '^\\d+\\.\\d+\\.\\d+$' AND entry.\"labels\" IS NOT NULL THEN\n      current := _supatype.version_label(newest);\n    ELSE\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Send the version read: its number, or its label (1.0.1) on a labelled model.';\n    END IF;\n    IF string_to_array(expected, '.')::numeric[] = string_to_array(current, '.')::numeric[] THEN\n      RETURN;\n    END IF;\n    RAISE EXCEPTION USING ERRCODE = 'PT409', MESSAGE = 'version_conflict',\n      DETAIL = format('{\"code\":\"version_conflict\",\"table\":%s,\"key\":%s,\"expected\":%s,\"current\":%s}',\n        to_json(entry.\"table_name\")::text, to_json(p_record)::text, to_json(expected)::text,\n        COALESCE(to_json(current)::text, 'null')),\n      HINT = 'Read the record again and apply the change to the current version.';\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_stale_version(entry _supatype.versioned_models, p_record text, newest jsonb)\n RETURNS void\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    expected text := _supatype.version_setting('supatype.expected_version', 'supatype-expected-version');\n    current text;\n  BEGIN\n    IF expected IS NULL OR newest IS NULL THEN\n      RETURN;\n    END IF;\n    IF expected ~ '^\\d+$' THEN\n      current := newest ->> 'version';\n    ELSIF expected ~ '^\\d+\\.\\d+\\.\\d+$' AND entry.\"labels\" IS NOT NULL THEN\n      current := _supatype.version_label(newest);\n    ELSE\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Send the version read: its number, or its label (1.0.1) on a labelled model.';\n    END IF;\n    IF string_to_array(expected, '.')::numeric[] = string_to_array(current, '.')::numeric[] THEN\n      RETURN;\n    END IF;\n    RAISE EXCEPTION USING ERRCODE = 'PT409', MESSAGE = 'version_conflict',\n      DETAIL = format('{\"code\":\"version_conflict\",\"table\":%s,\"key\":%s,\"expected\":%s,\"current\":%s}',\n        to_json(entry.\"table_name\")::text, to_json(p_record)::text, to_json(expected)::text,\n        COALESCE(to_json(current)::text, 'null')),\n      HINT = 'Read the record again and apply the change to the current version.';\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2452,14 +2452,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, record_id text, data jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(entry _supatype.versioned_models, record_id text, data jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    col text;\n    differs boolean;\n    changed text[] := ARRAY[]::text[];\n  BEGIN\n    FOREACH col IN ARRAY entry.\"studio_protected\" LOOP\n      CONTINUE WHEN NOT (COALESCE(data, '{}'::jsonb) ? col);\n      EXECUTE format(\n        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I\n           FROM %I.%I t WHERE t.%I = $2::%s',\n        entry.\"schema_name\", entry.\"table_name\", col, col,\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO differs USING jsonb_build_object(col, data -> col), record_id;\n      IF differs THEN\n        changed := changed || col;\n      END IF;\n    END LOOP;\n    IF cardinality(changed) > 0 THEN\n      RAISE EXCEPTION USING\n        ERRCODE = 'P0001',\n        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"'\n          || entry.\"table_name\" || '\": it is set by the database or by who created the record',\n        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';\n    END IF;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(entry _supatype.versioned_models, record_id text, data jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    col text;\n    differs boolean;\n    changed text[] := ARRAY[]::text[];\n  BEGIN\n    FOREACH col IN ARRAY entry.\"studio_protected\" LOOP\n      CONTINUE WHEN NOT (COALESCE(data, '{}'::jsonb) ? col);\n      EXECUTE format(\n        'SELECT (jsonb_populate_record(NULL::%I.%I, $1)).%I IS DISTINCT FROM t.%I\n           FROM %I.%I t WHERE t.%I = $2::%s',\n        entry.\"schema_name\", entry.\"table_name\", col, col,\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO differs USING jsonb_build_object(col, data -> col), record_id;\n      IF differs THEN\n        changed := changed || col;\n      END IF;\n    END LOOP;\n    IF cardinality(changed) > 0 THEN\n      RAISE EXCEPTION USING\n        ERRCODE = 'P0001',\n        MESSAGE = 'Studio cannot change ' || array_to_string(changed, ', ') || ' on \"'\n          || entry.\"table_name\" || '\": it is set by the database or by who created the record',\n        HINT = 'Send the stored value or leave the column out, or use elevated mode if your role allows it';\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2477,14 +2477,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, inc jsonb, p_record text, snapshot jsonb",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(entry _supatype.versioned_models, inc jsonb, p_record text, snapshot jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    snapshot_rows jsonb := _supatype.as_rows(snapshot);\n    matches text;\n    key_list text;\n    columns text;\n    updates text;\n    gone text;\n    expected bigint;\n    deleted bigint;\n  BEGIN\n    SELECT string_agg(format('s.%I = c.%I', k.name, k.name), ' AND '), string_agg(format('%I', k.name), ', ')\n      INTO matches, key_list FROM jsonb_array_elements_text(inc -> 'key') AS k(name);\n    gone := format(\n      '%I.%I c WHERE c.%I = $1::%s\n         AND NOT EXISTS (SELECT 1 FROM jsonb_populate_recordset(NULL::%I.%I, $2) s WHERE %s)',\n      inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\",\n      inc ->> 'schema', inc ->> 'table', matches);\n    -- A row the caller's delete rule spares is skipped without an error, which would leave a\n    -- restore that is neither the version nor what was there: count first, and refuse a shortfall.\n    EXECUTE 'SELECT count(*) FROM ' || gone INTO expected USING p_record, snapshot_rows;\n    EXECUTE 'DELETE FROM ' || gone USING p_record, snapshot_rows;\n    GET DIAGNOSTICS deleted = ROW_COUNT;\n    IF deleted <> expected THEN\n      RAISE EXCEPTION 'not permitted to restore % in %: % of the % rows of \"%\" it no longer holds cannot be deleted',\n        p_record, entry.\"table_name\", expected - deleted, expected, inc ->> 'table'\n        USING ERRCODE = '42501';\n    END IF;\n    IF jsonb_array_length(snapshot_rows) = 0 THEN\n      RETURN;\n    END IF;\n    SELECT string_agg(format('%I', c.column_name), ', '),\n           string_agg(format('%I = EXCLUDED.%I', c.column_name, c.column_name), ', ')\n             FILTER (WHERE NOT ((inc -> 'key') ? c.column_name)\n                       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS'))\n      INTO columns, updates\n      FROM information_schema.columns c\n     WHERE c.table_schema = inc ->> 'schema' AND c.table_name = inc ->> 'table'\n       AND (snapshot_rows -> 0) ? c.column_name AND c.is_generated = 'NEVER';\n    EXECUTE format(\n      'INSERT INTO %I.%I (%s) OVERRIDING SYSTEM VALUE\n         SELECT %s FROM jsonb_populate_recordset(NULL::%I.%I, $1) ON CONFLICT (%s) DO %s',\n      inc ->> 'schema', inc ->> 'table', columns, columns, inc ->> 'schema', inc ->> 'table', key_list,\n      CASE WHEN updates IS NULL THEN 'NOTHING' ELSE 'UPDATE SET ' || updates END)\n      USING snapshot_rows;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.restore_child_rows(entry _supatype.versioned_models, inc jsonb, p_record text, snapshot jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    snapshot_rows jsonb := _supatype.as_rows(snapshot);\n    matches text;\n    key_list text;\n    columns text;\n    updates text;\n    gone text;\n    expected bigint;\n    deleted bigint;\n  BEGIN\n    SELECT string_agg(format('s.%I = c.%I', k.name, k.name), ' AND '), string_agg(format('%I', k.name), ', ')\n      INTO matches, key_list FROM jsonb_array_elements_text(inc -> 'key') AS k(name);\n    gone := format(\n      '%I.%I c WHERE c.%I = $1::%s\n         AND NOT EXISTS (SELECT 1 FROM jsonb_populate_recordset(NULL::%I.%I, $2) s WHERE %s)',\n      inc ->> 'schema', inc ->> 'table', inc ->> 'link', entry.\"primary_key_type\",\n      inc ->> 'schema', inc ->> 'table', matches);\n    -- A row the caller's delete rule spares is skipped without an error, which would leave a\n    -- restore that is neither the version nor what was there: count first, and refuse a shortfall.\n    EXECUTE 'SELECT count(*) FROM ' || gone INTO expected USING p_record, snapshot_rows;\n    EXECUTE 'DELETE FROM ' || gone USING p_record, snapshot_rows;\n    GET DIAGNOSTICS deleted = ROW_COUNT;\n    IF deleted <> expected THEN\n      RAISE EXCEPTION 'not permitted to restore % in %: % of the % rows of \"%\" it no longer holds cannot be deleted',\n        p_record, entry.\"table_name\", expected - deleted, expected, inc ->> 'table'\n        USING ERRCODE = '42501';\n    END IF;\n    IF jsonb_array_length(snapshot_rows) = 0 THEN\n      RETURN;\n    END IF;\n    SELECT string_agg(format('%I', c.column_name), ', '),\n           string_agg(format('%I = EXCLUDED.%I', c.column_name, c.column_name), ', ')\n             FILTER (WHERE NOT ((inc -> 'key') ? c.column_name)\n                       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS'))\n      INTO columns, updates\n      FROM information_schema.columns c\n     WHERE c.table_schema = inc ->> 'schema' AND c.table_name = inc ->> 'table'\n       AND (snapshot_rows -> 0) ? c.column_name AND c.is_generated = 'NEVER';\n    EXECUTE format(\n      'INSERT INTO %I.%I (%s) OVERRIDING SYSTEM VALUE\n         SELECT %s FROM jsonb_populate_recordset(NULL::%I.%I, $1) ON CONFLICT (%s) DO %s',\n      inc ->> 'schema', inc ->> 'table', columns, columns, inc ->> 'schema', inc ->> 'table', key_list,\n      CASE WHEN updates IS NULL THEN 'NOTHING' ELSE 'UPDATE SET ' || updates END)\n      USING snapshot_rows;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2502,14 +2502,14 @@
         "comment": null,
         "arguments": "entry _supatype.versioned_models, p_record text, snapshot jsonb",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.restore_record_row(entry _supatype.versioned_models, p_record text, snapshot jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    assignments text;\n    updated integer;\n  BEGIN\n    SELECT string_agg(format('%I = (src.r).%I', c.column_name, c.column_name), ', ')\n      INTO assignments\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\" AND c.table_name = entry.\"table_name\"\n       AND c.column_name <> entry.\"primary_key\" AND snapshot ? c.column_name\n       AND c.is_generated = 'NEVER'\n       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS');\n    IF assignments IS NULL THEN\n      RETURN;\n    END IF;\n    EXECUTE format(\n      'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src WHERE %I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", assignments, entry.\"schema_name\", entry.\"table_name\",\n      entry.\"primary_key\", entry.\"primary_key_type\")\n      USING p_record, snapshot;\n    GET DIAGNOSTICS updated = ROW_COUNT;\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to restore % in %, or no such record', p_record, entry.\"table_name\"\n        USING ERRCODE = '42501';\n    END IF;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.restore_record_row(entry _supatype.versioned_models, p_record text, snapshot jsonb)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    assignments text;\n    updated integer;\n  BEGIN\n    SELECT string_agg(format('%I = (src.r).%I', c.column_name, c.column_name), ', ')\n      INTO assignments\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\" AND c.table_name = entry.\"table_name\"\n       AND c.column_name <> entry.\"primary_key\" AND snapshot ? c.column_name\n       AND c.is_generated = 'NEVER'\n       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS');\n    IF assignments IS NULL THEN\n      RETURN;\n    END IF;\n    EXECUTE format(\n      'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src WHERE %I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", assignments, entry.\"schema_name\", entry.\"table_name\",\n      entry.\"primary_key\", entry.\"primary_key_type\")\n      USING p_record, snapshot;\n    GET DIAGNOSTICS updated = ROW_COUNT;\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to restore % in %, or no such record', p_record, entry.\"table_name\"\n        USING ERRCODE = '42501';\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2550,14 +2550,14 @@
         "comment": null,
         "arguments": "a jsonb, b jsonb, p_key jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.row_changes(a jsonb, b jsonb, p_key jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    WITH ra AS (\n      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)\n                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id\n        FROM jsonb_array_elements(_supatype.as_rows(a)) AS r(item)\n    ), rb AS (\n      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)\n                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id\n        FROM jsonb_array_elements(_supatype.as_rows(b)) AS r(item)\n    )\n    SELECT jsonb_build_object(\n      'added', COALESCE((SELECT jsonb_agg(rb.item ORDER BY rb.id::text) FROM rb\n                          WHERE NOT EXISTS (SELECT 1 FROM ra WHERE ra.id = rb.id)), '[]'::jsonb),\n      'removed', COALESCE((SELECT jsonb_agg(ra.item ORDER BY ra.id::text) FROM ra\n                            WHERE NOT EXISTS (SELECT 1 FROM rb WHERE rb.id = ra.id)), '[]'::jsonb),\n      'changed', COALESCE((SELECT jsonb_agg(jsonb_build_object('key', ra.id,\n                                    'fields', _supatype.field_changes(ra.item, rb.item)) ORDER BY ra.id::text)\n                             FROM ra JOIN rb ON rb.id = ra.id WHERE ra.item IS DISTINCT FROM rb.item), '[]'::jsonb));\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.row_changes(a jsonb, b jsonb, p_key jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    WITH ra AS (\n      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)\n                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id\n        FROM jsonb_array_elements(_supatype.as_rows(a)) AS r(item)\n    ), rb AS (\n      SELECT r.item, (SELECT jsonb_object_agg(k.name, r.item -> k.name)\n                       FROM jsonb_array_elements_text(p_key) AS k(name)) AS id\n        FROM jsonb_array_elements(_supatype.as_rows(b)) AS r(item)\n    )\n    SELECT jsonb_build_object(\n      'added', COALESCE((SELECT jsonb_agg(rb.item ORDER BY rb.id::text) FROM rb\n                          WHERE NOT EXISTS (SELECT 1 FROM ra WHERE ra.id = rb.id)), '[]'::jsonb),\n      'removed', COALESCE((SELECT jsonb_agg(ra.item ORDER BY ra.id::text) FROM ra\n                            WHERE NOT EXISTS (SELECT 1 FROM rb WHERE rb.id = ra.id)), '[]'::jsonb),\n      'changed', COALESCE((SELECT jsonb_agg(jsonb_build_object('key', ra.id,\n                                    'fields', _supatype.field_changes(ra.item, rb.item)) ORDER BY ra.id::text)\n                             FROM ra JOIN rb ON rb.id = ra.id WHERE ra.item IS DISTINCT FROM rb.item), '[]'::jsonb));\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2575,14 +2575,14 @@
         "comment": null,
         "arguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.row_visible(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    visible boolean;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)\n      INTO visible USING p_record;\n    RETURN visible;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.row_visible(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    visible boolean;\n  BEGIN\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1::%s)', p_schema, p_table, p_key, p_type)\n      INTO visible USING p_record;\n    RETURN visible;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2600,14 +2600,14 @@
         "comment": null,
         "arguments": "now_at timestamp with time zone DEFAULT now()",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamp with time zone DEFAULT now())\n RETURNS integer\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.%I AS record_id, v.%I AS version,\n                  array_agg(e.key) AS locales\n             FROM %I.%I v, jsonb_each_text(v.%I) e\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.%I, v.%I',\n          'record_id', 'version', entry.\"schema_name\", entry.\"versions_table\",\n          'scheduled_locales', 'record_id', 'version')\n          USING now_at\n      LOOP\n        BEGIN\n          PERFORM \"supatype\".publish(\n            entry.\"table_name\", due.record_id::text, due.version, due.locales);\n          published := published + 1;\n        EXCEPTION WHEN OTHERS THEN\n          RAISE WARNING 'scheduled publish failed for % version % in %: %',\n            due.record_id, due.version, entry.\"table_name\", SQLERRM;\n        END;\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamp with time zone DEFAULT now())\n RETURNS integer\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.%I AS record_id, v.%I AS version,\n                  array_agg(e.key) AS locales\n             FROM %I.%I v, jsonb_each_text(v.%I) e\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.%I, v.%I',\n          'record_id', 'version', entry.\"schema_name\", entry.\"versions_table\",\n          'scheduled_locales', 'record_id', 'version')\n          USING now_at\n      LOOP\n        BEGIN\n          PERFORM \"supatype\".publish(\n            entry.\"table_name\", due.record_id::text, due.version, due.locales);\n          published := published + 1;\n        EXCEPTION WHEN OTHERS THEN\n          RAISE WARNING 'scheduled publish failed for % version % in %: %',\n            due.record_id, due.version, entry.\"table_name\", SQLERRM;\n        END;\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -2623,14 +2623,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.sees_all_drafts()\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    caller uuid := _supatype.caller_id();\n  BEGIN\n    IF ((SELECT _supatype.jwt_claim_text('supatype_studio')) IN ('read', 'write')) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    RETURN EXISTS (\n      SELECT 1 FROM _supatype.studio_members m\n       WHERE caller IN (m.user_id, m.platform_user_id)\n         AND m.role = ANY (COALESCE(_supatype.draft_visibility_roles(), ARRAY[]::text[]))\n    );\n  EXCEPTION WHEN undefined_table THEN\n    RETURN false;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.sees_all_drafts()\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    caller uuid := _supatype.caller_id();\n  BEGIN\n    IF ((SELECT _supatype.jwt_claim_text('supatype_studio')) IN ('read', 'write')) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    RETURN EXISTS (\n      SELECT 1 FROM _supatype.studio_members m\n       WHERE caller IN (m.user_id, m.platform_user_id)\n         AND m.role = ANY (COALESCE(_supatype.draft_visibility_roles(), ARRAY[]::text[]))\n    );\n  EXCEPTION WHEN undefined_table THEN\n    RETURN false;\n  END;\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2650,14 +2650,14 @@
         "comment": null,
         "arguments": "p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.sees_draft_posts(p_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n    SELECT EXISTS (\n      SELECT 1 FROM \"public\".\"posts_versions\" v\n       WHERE v.\"record_id\"::text = p_record\n         AND (\n           (v.\"created_by\" IS NOT NULL AND v.\"created_by\" = _supatype.caller_id())\n           OR (SELECT _supatype.sees_all_drafts())\n           OR _supatype.preview_allows('posts', v.\"record_id\"::text)\n         )\n    ) OR _supatype.created_in_this_transaction('posts', p_record);\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.sees_draft_posts(p_record text)\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT EXISTS (\n      SELECT 1 FROM \"public\".\"posts_versions\" v\n       WHERE v.\"record_id\"::text = p_record\n         AND (\n           (v.\"created_by\" IS NOT NULL AND v.\"created_by\" = _supatype.caller_id())\n           OR (SELECT _supatype.sees_all_drafts())\n           OR _supatype.preview_allows('posts', v.\"record_id\"::text)\n         )\n    ) OR _supatype.created_in_this_transaction('posts', p_record);\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2677,14 +2677,14 @@
         "comment": null,
         "arguments": "p_table text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    data jsonb;\n    fingerprint text;\n    mine jsonb;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    fingerprint := _supatype.aggregate_fingerprint(entry, p_record);\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.\"record_id\" = $1::%s\n        AND v.\"taken_in\" = pg_catalog.pg_current_xact_id() ORDER BY v.\"version\" DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO mine USING p_record;\n    IF mine IS NULL THEN\n      PERFORM _supatype.insert_aggregate_version(entry, p_record, data, fingerprint);\n    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN\n      EXECUTE format('UPDATE %I.%I SET \"data\" = $3, \"children\" = $4, \"fingerprint\" = $5\n          WHERE \"record_id\" = $1::%s AND \"version\" = $2',\n        entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n        USING p_record, (mine ->> 'version')::integer, data,\n              _supatype.aggregate_children(entry, p_record), fingerprint;\n    END IF;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.take_aggregate_version(p_table text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(p_table);\n    data jsonb;\n    fingerprint text;\n    mine jsonb;\n  BEGIN\n    PERFORM _supatype.refuse_outside_trigger();\n    -- One save of a record at a time: a second waits here, then sees the first's version.\n    PERFORM pg_advisory_xact_lock(hashtextextended(p_table || ':' || p_record, 0));\n    EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n      INTO data USING p_record;\n    IF data IS NULL THEN\n      RETURN;\n    END IF;\n    fingerprint := _supatype.aggregate_fingerprint(entry, p_record);\n    EXECUTE format('SELECT to_jsonb(v) FROM %I.%I v WHERE v.\"record_id\" = $1::%s\n        AND v.\"taken_in\" = pg_catalog.pg_current_xact_id() ORDER BY v.\"version\" DESC LIMIT 1',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO mine USING p_record;\n    IF mine IS NULL THEN\n      PERFORM _supatype.insert_aggregate_version(entry, p_record, data, fingerprint);\n    ELSIF mine ->> 'fingerprint' IS DISTINCT FROM fingerprint THEN\n      EXECUTE format('UPDATE %I.%I SET \"data\" = $3, \"children\" = $4, \"fingerprint\" = $5\n          WHERE \"record_id\" = $1::%s AND \"version\" = $2',\n        entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n        USING p_record, (mine ->> 'version')::integer, data,\n              _supatype.aggregate_children(entry, p_record), fingerprint;\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -2704,14 +2704,14 @@
         "comment": null,
         "arguments": "",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_change_summary()\n RETURNS text\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    summary text := NULLIF(current_setting('supatype.change_summary', true), '');\n    encoded text;\n  BEGIN\n    IF summary IS NULL THEN\n      encoded := _supatype.version_header('supatype-change-summary');\n      BEGIN\n        summary := convert_from(decode(encoded, 'base64'), 'UTF8');\n      EXCEPTION WHEN data_exception THEN\n        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_change_summary',\n          HINT = 'The Supatype-Change-Summary header carries base64 of the summary''s UTF-8 text.';\n      END;\n    END IF;\n    IF char_length(summary) > 2000 THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'change_summary_too_long',\n        HINT = 'A change summary holds at most 2000 characters.';\n    END IF;\n    RETURN summary;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_change_summary()\n RETURNS text\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    summary text := NULLIF(current_setting('supatype.change_summary', true), '');\n    encoded text;\n  BEGIN\n    IF summary IS NULL THEN\n      encoded := _supatype.version_header('supatype-change-summary');\n      BEGIN\n        summary := convert_from(decode(encoded, 'base64'), 'UTF8');\n      EXCEPTION WHEN data_exception THEN\n        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_change_summary',\n          HINT = 'The Supatype-Change-Summary header carries base64 of the summary''s UTF-8 text.';\n      END;\n    END IF;\n    IF char_length(summary) > 2000 THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'change_summary_too_long',\n        HINT = 'A change summary holds at most 2000 characters.';\n    END IF;\n    RETURN summary;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2729,14 +2729,14 @@
         "comment": null,
         "arguments": "p_header text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_header(p_header text)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT NULLIF(NULLIF(current_setting('request.headers', true), '')::jsonb ->> p_header, '');\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_header(p_header text)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT NULLIF(NULLIF(current_setting('request.headers', true), '')::jsonb ->> p_header, '');\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2754,14 +2754,14 @@
         "comment": null,
         "arguments": "v jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)\n RETURNS text\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'\n      THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_label(v jsonb)\n RETURNS text\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT CASE WHEN jsonb_typeof(v -> 'major') = 'number'\n      THEN concat_ws('.', v ->> 'major', v ->> 'minor', v ->> 'patch') END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2779,14 +2779,14 @@
         "comment": null,
         "arguments": "p_schema text, p_table text, p_key text, p_type text, p_record text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_record(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  BEGIN\n    IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN\n      PERFORM _supatype.take_aggregate_version(p_table, p_record);\n    ELSIF _supatype.record_exists(p_table, p_record) THEN\n      PERFORM _supatype.refuse_hidden_record(p_schema, p_table, p_record);\n    END IF;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_record(p_schema text, p_table text, p_key text, p_type text, p_record text)\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  BEGIN\n    IF _supatype.row_visible(p_schema, p_table, p_key, p_type, p_record) THEN\n      PERFORM _supatype.take_aggregate_version(p_table, p_record);\n    ELSIF _supatype.record_exists(p_table, p_record) THEN\n      PERFORM _supatype.refuse_hidden_record(p_schema, p_table, p_record);\n    END IF;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2804,14 +2804,14 @@
         "comment": null,
         "arguments": "p_setting text, p_header text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_setting(p_setting text, p_header text)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT COALESCE(NULLIF(current_setting(p_setting, true), ''), _supatype.version_header(p_header));\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_setting(p_setting text, p_header text)\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT COALESCE(NULLIF(current_setting(p_setting, true), ''), _supatype.version_header(p_header));\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2829,14 +2829,14 @@
         "comment": null,
         "arguments": "v jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_summary(v jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO ''\nAS $function$\n    SELECT jsonb_build_object('version', v -> 'version', 'label', _supatype.version_label(v),\n      'status', v -> 'status', 'change_summary', v -> 'change_summary',\n      'created_at', v -> 'created_at', 'created_by', v -> 'created_by');\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.version_summary(v jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT jsonb_build_object('version', v -> 'version', 'label', _supatype.version_label(v),\n      'status', v -> 'status', 'change_summary', v -> 'change_summary',\n      'created_at', v -> 'created_at', 'created_by', v -> 'created_by');\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]
@@ -2854,14 +2854,14 @@
         "comment": null,
         "arguments": "p_table text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.versioned_model(p_table text)\n RETURNS _supatype.versioned_models\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n  BEGIN\n    SELECT * INTO entry FROM _supatype.versioned_models WHERE \"table_name\" = p_table;\n    IF entry.\"table_name\" IS NULL THEN\n      RAISE EXCEPTION 'no versioned model for table %', p_table\n        USING ERRCODE = '22023',\n              HINT = 'Add `versions` to the model in your schema and push, or check the table name.';\n    END IF;\n    RETURN entry;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.versioned_model(p_table text)\n RETURNS _supatype.versioned_models\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n  BEGIN\n    SELECT * INTO entry FROM _supatype.versioned_models WHERE \"table_name\" = p_table;\n    IF entry.\"table_name\" IS NULL THEN\n      RAISE EXCEPTION 'no versioned model for table %', p_table\n        USING ERRCODE = '22023',\n              HINT = 'Add `versions` to the model in your schema and push, or check the table name.';\n    END IF;\n    RETURN entry;\n  END;\n  $function$\n",
         "acl": [
           "authenticated=EXECUTE",
           "service_role=EXECUTE"
@@ -3341,14 +3341,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, data jsonb",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.create_draft(model_table text, record_id text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      PERFORM _supatype.refuse_studio_draft_change(entry, record_id, data);\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.create_draft(model_table text, record_id text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    base jsonb;\n    saved record;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Write to the table directly; every change is recorded as a version.';\n    END IF;\n\n    EXECUTE format(\n      'SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n      'data', entry.\"schema_name\", entry.\"versions_table\", 'record_id',\n      entry.\"primary_key_type\", 'version')\n      INTO base USING record_id;\n\n    IF base IS NULL THEN\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO base USING record_id;\n    END IF;\n\n    IF base IS NULL THEN\n      RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n    END IF;\n\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      PERFORM _supatype.refuse_studio_draft_change(entry, record_id, data);\n    END IF;\n\n    -- `version`, `created_by` and `status` are the guard trigger's to assign.\n    EXECUTE format(\n      'INSERT INTO %I.%I (%I, %I) VALUES ($1::%s, $2) RETURNING %I, %I, %I',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', 'data',\n      entry.\"primary_key_type\", 'version', 'status', 'created_at')\n      INTO saved USING record_id, base || COALESCE(data, '{}'::jsonb);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', saved.\"version\",\n      'status', saved.\"status\", 'created_at', saved.\"created_at\");\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3368,14 +3368,14 @@
         "comment": null,
         "arguments": "model_table text, data jsonb",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.create_record(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the\n    -- live row, so version 1 keeps the live row's rather than the ones sent.\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      data := COALESCE(data, '{}'::jsonb) - entry.\"studio_protected\";\n    END IF;\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.create_record(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    live jsonb := COALESCE(data, '{}'::jsonb);\n    col text;\n    columns text;\n    created text;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps history but does not withhold writes, so it has no drafts', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Insert into the table directly; every change is recorded as a version.';\n    END IF;\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      IF live ? col THEN\n        live := jsonb_set(live, ARRAY[col], '{}'::jsonb);\n      END IF;\n    END LOOP;\n\n    SELECT string_agg(format('%I', c.column_name), ', ')\n      INTO columns\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND live ? c.column_name;\n\n    -- No `RETURNING`: Postgres checks a returned row against the read rule as it is inserted, and\n    -- an unpublished row fails a rule like `published_at <= now()` (DR8). The key comes from the\n    -- note the table's `created_note` trigger wrote, which also lets this transaction see the row.\n    -- Version 1 is the caller's values, written below, so the table's baseline trigger, which\n    -- would snapshot the row holding no locale, stands aside for this insert.\n    PERFORM set_config('supatype.creating_record', 'on', true);\n    IF columns IS NULL THEN\n      EXECUTE format('INSERT INTO %I.%I DEFAULT VALUES',\n        entry.\"schema_name\", entry.\"table_name\");\n    ELSE\n      EXECUTE format(\n        'INSERT INTO %I.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::%I.%I, $1)',\n        entry.\"schema_name\", entry.\"table_name\", columns, columns,\n        entry.\"schema_name\", entry.\"table_name\")\n        USING live;\n    END IF;\n    PERFORM set_config('supatype.creating_record', '', true);\n\n    created := _supatype.newest_created_record(model_table);\n    -- The table's Studio guard replaced a Studio editor's values for the protected columns on the\n    -- live row, so version 1 keeps the live row's rather than the ones sent.\n    IF _supatype.jwt_claim_text('supatype_studio') = 'write' THEN\n      data := COALESCE(data, '{}'::jsonb) - entry.\"studio_protected\";\n    END IF;\n    RETURN \"supatype\".create_draft(model_table, created, data);\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3395,14 +3395,14 @@
         "comment": null,
         "arguments": "model_table text, data jsonb",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.create_records(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    item jsonb;\n    created jsonb := '[]'::jsonb;\n  BEGIN\n    IF jsonb_typeof(data) IS DISTINCT FROM 'array' THEN\n      RAISE EXCEPTION 'create_records takes a JSON array of records, not %', COALESCE(jsonb_typeof(data), 'null')\n        USING ERRCODE = '22023',\n              HINT = 'Send one object per record, or call create_record for a single one.';\n    END IF;\n\n    FOR item IN SELECT value FROM jsonb_array_elements(data) WITH ORDINALITY ORDER BY ordinality LOOP\n      created := created || jsonb_build_array(\"supatype\".create_record(model_table, item));\n    END LOOP;\n    RETURN created;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.create_records(model_table text, data jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    item jsonb;\n    created jsonb := '[]'::jsonb;\n  BEGIN\n    IF jsonb_typeof(data) IS DISTINCT FROM 'array' THEN\n      RAISE EXCEPTION 'create_records takes a JSON array of records, not %', COALESCE(jsonb_typeof(data), 'null')\n        USING ERRCODE = '22023',\n              HINT = 'Send one object per record, or call create_record for a single one.';\n    END IF;\n\n    FOR item IN SELECT value FROM jsonb_array_elements(data) WITH ORDINALITY ORDER BY ordinality LOOP\n      created := created || jsonb_build_array(\"supatype\".create_record(model_table, item));\n    END LOOP;\n    RETURN created;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3422,14 +3422,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.current_version(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\n    SELECT jsonb_build_object('version', h.\"version\", 'label', h.\"label\")\n      FROM _supatype.version_heads h\n     WHERE h.\"table_name\" = (_supatype.versioned_model(model_table)).\"table_name\"\n       AND h.\"record_id\" = current_version.record_id;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.current_version(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT jsonb_build_object('version', h.\"version\", 'label', h.\"label\")\n      FROM _supatype.version_heads h\n     WHERE h.\"table_name\" = (_supatype.versioned_model(model_table)).\"table_name\"\n       AND h.\"record_id\" = current_version.record_id;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3449,14 +3449,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, from_version text, to_version text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.diff_versions(model_table text, record_id text, from_version text, to_version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    a jsonb := _supatype.find_version(entry, record_id, from_version);\n    b jsonb := _supatype.find_version(entry, record_id, to_version);\n  BEGIN\n    RETURN jsonb_build_object(\n      'record_id', record_id,\n      'from', COALESCE(a ->> 'label', a ->> 'version'),\n      'to', COALESCE(b ->> 'label', b ->> 'version'),\n      'fields', _supatype.field_changes(a -> 'data', b -> 'data'),\n      'children', COALESCE((\n        SELECT jsonb_object_agg(i.inc ->> 'field', _supatype.row_changes(\n          a -> 'children' -> (i.inc ->> 'field'), b -> 'children' -> (i.inc ->> 'field'), i.inc -> 'key'))\n          FROM jsonb_array_elements(entry.\"include\") AS i(inc)), '{}'::jsonb));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.diff_versions(model_table text, record_id text, from_version text, to_version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    a jsonb := _supatype.find_version(entry, record_id, from_version);\n    b jsonb := _supatype.find_version(entry, record_id, to_version);\n  BEGIN\n    RETURN jsonb_build_object(\n      'record_id', record_id,\n      'from', COALESCE(a ->> 'label', a ->> 'version'),\n      'to', COALESCE(b ->> 'label', b ->> 'version'),\n      'fields', _supatype.field_changes(a -> 'data', b -> 'data'),\n      'children', COALESCE((\n        SELECT jsonb_object_agg(i.inc ->> 'field', _supatype.row_changes(\n          a -> 'children' -> (i.inc ->> 'field'), b -> 'children' -> (i.inc ->> 'field'), i.inc -> 'key'))\n          FROM jsonb_array_elements(entry.\"include\") AS i(inc)), '{}'::jsonb));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3476,14 +3476,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, version text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.get_version(model_table text, record_id text, version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    hit jsonb := _supatype.find_version(_supatype.versioned_model(model_table), record_id, version);\n  BEGIN\n    RETURN _supatype.version_summary(hit) || jsonb_build_object(\n      'data', hit -> 'data', 'children', COALESCE(hit -> 'children', '{}'::jsonb));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.get_version(model_table text, record_id text, version text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    hit jsonb := _supatype.find_version(_supatype.versioned_model(model_table), record_id, version);\n  BEGIN\n    RETURN _supatype.version_summary(hit) || jsonb_build_object(\n      'data', hit -> 'data', 'children', COALESCE(hit -> 'children', '{}'::jsonb));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3503,14 +3503,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.increment(model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.increment(model_table text, record_id text, deltas jsonb, \"returning\" boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.counted_models;\n    col text;\n    delta jsonb;\n    amount numeric;\n    kind text;\n    places int;\n    sets text[] := ARRAY[]::text[];\n    picks text[] := ARRAY[]::text[];\n    changed jsonb;\n    touched bigint;\n    visible boolean;\n  BEGIN\n    -- Read as the caller: the registry's policy hides a table the caller holds nothing on.\n    SELECT * INTO entry FROM _supatype.counted_models WHERE \"table_name\" = model_table;\n    IF NOT FOUND THEN\n      RAISE EXCEPTION 'no model for table %', model_table\n        USING ERRCODE = '22023',\n              HINT = 'Check the table name, that the model has a single primary key, and that the caller may use the table.';\n    END IF;\n\n    -- The key's type is spliced into statements below, so it must be one the engine writes.\n    IF entry.\"primary_key_type\" <> ALL (ARRAY['smallint', 'integer', 'bigint', 'numeric', 'double precision', 'text', 'varchar', 'bpchar', 'uuid', 'boolean', 'date', 'timestamp', 'timestamptz']) THEN\n      RAISE EXCEPTION 'the key of % is of a type increment does not use: %', model_table, entry.\"primary_key_type\"\n        USING ERRCODE = 'XX000';\n    END IF;\n\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % has drafts, so its numbers change through a draft', entry.\"model_name\"\n        USING ERRCODE = '22023',\n              HINT = 'Save a draft with supatype.create_draft, then publish it.';\n    END IF;\n\n    IF jsonb_typeof(deltas) IS DISTINCT FROM 'object' OR deltas = '{}'::jsonb THEN\n      RAISE EXCEPTION 'increment takes a JSON object of column to number'\n        USING ERRCODE = '22023',\n              HINT = 'For example {\"points\": 5}.';\n    END IF;\n\n    FOR col, delta IN SELECT d.key, d.value FROM jsonb_each(deltas) AS d ORDER BY d.key LOOP\n      IF jsonb_typeof(delta) IS DISTINCT FROM 'number' THEN\n        RAISE EXCEPTION 'increment needs a number for %', col USING ERRCODE = '22023';\n      END IF;\n      kind := entry.\"counted_columns\" ->> col;\n      IF kind IS NULL THEN\n        RAISE EXCEPTION '% is not a number column of %', col, model_table\n          USING ERRCODE = '22023',\n                HINT = 'Name a number column of the model, other than its primary key.';\n      END IF;\n      -- The type is spliced into the statement below, so it must be one the engine writes.\n      IF kind !~ '^(smallint|integer|bigint|double precision|numeric(\\(\\d+(,\\d+)?\\))?)$' THEN\n        RAISE EXCEPTION 'the column % of % is of a type increment does not add to: %', col, model_table, kind\n          USING ERRCODE = 'XX000';\n      END IF;\n      amount := (delta #>> '{}')::numeric;\n      -- The decimal places the column keeps: none for a whole number type, unlimited for the rest.\n      places := CASE WHEN kind IN ('smallint', 'integer', 'bigint') THEN 0\n                     WHEN kind LIKE 'numeric(%' THEN COALESCE((regexp_match(kind, ',(\\d+)\\)$'))[1]::int, 0) END;\n      IF places = 0 AND amount <> trunc(amount) THEN\n        RAISE EXCEPTION 'increment needs a number for %, a whole number because the column is %', col, kind\n          USING ERRCODE = '22023';\n      ELSIF places > 0 AND amount <> round(amount, places) THEN\n        RAISE EXCEPTION 'increment needs a number for %, with at most % decimal places because the column keeps %', col, places, places\n          USING ERRCODE = '22023';\n      END IF;\n      sets := sets || CASE WHEN kind = 'double precision'\n        THEN format('%I = COALESCE(%I, 0) + ($2 ->> %L)::numeric::double precision', col, col, col)\n        ELSE format('%I = (COALESCE(%I, 0)::numeric + ($2 ->> %L)::numeric)::%s', col, col, col, kind) END;\n      picks := picks || format('%L, t.%I', col, col);\n    END LOOP;\n\n    -- The row is locked in a statement of its own, so the UPDATE below takes a new snapshot and adds\n    -- to the latest committed value. A write through a view's INSTEAD OF trigger (a model with a\n    -- field rule, under tier 2) takes no lock and re-reads nothing itself, and would lose an add.\n    -- Locking as the caller keeps every answer as it was: a row the caller cannot see or change is\n    -- not locked, and the UPDATE finds nothing there either.\n    EXECUTE format('SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s FOR UPDATE',\n      entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id;\n\n    EXECUTE format(\n      'UPDATE %I.%I AS t SET %s WHERE t.%I = $1::%s RETURNING jsonb_build_object(%s)',\n      entry.\"write_schema\", entry.\"write_relation\", array_to_string(sets, ', '),\n      entry.\"primary_key\", entry.\"primary_key_type\", array_to_string(picks, ', '))\n      INTO changed USING record_id, deltas;\n    GET DIAGNOSTICS touched = ROW_COUNT;\n\n    IF touched = 0 THEN\n      EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I AS t WHERE t.%I = $1::%s)',\n        entry.\"write_schema\", entry.\"write_relation\", entry.\"primary_key\", entry.\"primary_key_type\")\n        INTO visible USING record_id;\n      IF NOT visible THEN\n        RAISE EXCEPTION 'no such record % in %', record_id, model_table USING ERRCODE = '02000';\n      END IF;\n      RAISE EXCEPTION 'not permitted to change % in %', record_id, model_table USING ERRCODE = '42501';\n    END IF;\n\n    -- The new value of an add is never NULL, so a NULL here is a column masked from this caller.\n    FOR col IN SELECT d.key FROM jsonb_each(changed) AS d WHERE d.value = 'null'::jsonb ORDER BY d.key LOOP\n      RAISE EXCEPTION 'not permitted to read % of %', col, model_table\n        USING ERRCODE = '42501',\n              HINT = 'A field read rule hides this column from the caller, so an add to it would change nothing they could see.';\n    END LOOP;\n\n    IF \"returning\" THEN\n      RETURN changed;\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -3530,14 +3530,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.list_versions(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO ''\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    hit jsonb;\n  BEGIN\n    EXECUTE format(\n      'SELECT COALESCE(jsonb_agg(_supatype.version_summary(to_jsonb(v)) ORDER BY v.%I DESC), ''[]''::jsonb)\n         FROM %I.%I v WHERE v.%I = $1::%s',\n      'version', entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\")\n      INTO hit USING record_id;\n    RETURN hit;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.list_versions(model_table text, record_id text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    hit jsonb;\n  BEGIN\n    EXECUTE format(\n      'SELECT COALESCE(jsonb_agg(_supatype.version_summary(to_jsonb(v)) ORDER BY v.%I DESC), ''[]''::jsonb)\n         FROM %I.%I v WHERE v.%I = $1::%s',\n      'version', entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\")\n      INTO hit USING record_id;\n    RETURN hit;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3557,14 +3557,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[]",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.publish(model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target record;\n    want text[];\n    pending text[];\n    assignments text[] := ARRAY[]::text[];\n    col text;\n    stamp timestamptz := now();\n    updated integer;\n  BEGIN\n    -- The version to promote: the one named, or the newest.\n    IF version IS NULL THEN\n      EXECUTE format(\n        'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v\n          WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n        'version', 'data', 'published_locales', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id;\n    ELSE\n      EXECUTE format(\n        'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v\n          WHERE v.%I = $1::%s AND v.%I = $2',\n        'version', 'data', 'published_locales', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id, version;\n    END IF;\n\n    IF target IS NULL THEN\n      RAISE EXCEPTION 'no version to publish for % in %', record_id, model_table\n        USING ERRCODE = '02000',\n              HINT = 'Save a draft first, or name a version that exists.';\n    END IF;\n\n    -- `*` stands for the whole record on a model with no localized column, so the state map has one\n    -- shape rather than two.\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    -- Only the locales this version is not already live for. That is also what makes a repeat\n    -- publish a refusal rather than a silent no-op, and it replaced an earlier check that looked for\n    -- the newest *draft* and would fall back to an older one, putting stale content live.\n    SELECT array_agg(l) INTO pending\n      FROM unnest(want) AS l\n     WHERE NOT (target.published_locales ? l);\n\n    IF pending IS NULL THEN\n      RAISE EXCEPTION 'version % of % in % is already live for %',\n        target.version, record_id, model_table, array_to_string(want, ', ')\n        USING ERRCODE = '02000',\n              HINT = 'The live row already says what this version says.';\n    END IF;\n\n    -- Shared columns, taken wholesale from the snapshot. The primary key is excluded: publishing a\n    -- draft must not be able to move a record's identity. So are the columns only the database\n    -- writes: a generated one, and a `GENERATED ALWAYS` identity one, which an `UPDATE` may set to\n    -- nothing but `DEFAULT` (it failed every publish of a model with one that was not the key).\n    SELECT array_agg(format('%I = (src.r).%I', c.column_name, c.column_name))\n      INTO assignments\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND c.column_name <> entry.\"primary_key\"\n       AND NOT (c.column_name = ANY (entry.\"localized_columns\"))\n       AND c.is_generated = 'NEVER'\n       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS');\n    assignments := COALESCE(assignments, ARRAY[]::text[]);\n\n    -- Localized columns, merged key by key for the locales being published.\n    -- `jsonb_each` raises on anything but an object, and a localized column the author has not\n    -- filled in is JSON `null` in the snapshot rather than absent. Found by running it: every\n    -- publish failed `22023` the moment the fixture gained a localized field nobody had set.\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      assignments := assignments || format(\n        '%I = COALESCE(%I, ''{}''::jsonb) || (\n           SELECT COALESCE(jsonb_object_agg(e.key, e.value), ''{}''::jsonb)\n             FROM jsonb_each(CASE WHEN jsonb_typeof($2 -> %L) = ''object''\n                                  THEN $2 -> %L ELSE ''{}''::jsonb END) e\n            WHERE e.key = ANY ($3))',\n        col, col, col, col);\n    END LOOP;\n\n    -- The live row is the publishing functions' to write: the table's `drafts_only` trigger\n    -- admits these two updates and nothing after them.\n    PERFORM set_config('supatype.publishing', 'on', true);\n    EXECUTE format(\n      'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src\n        WHERE %I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", array_to_string(assignments, ', '),\n      entry.\"schema_name\", entry.\"table_name\",\n      entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id, target.data, pending;\n    GET DIAGNOSTICS updated = ROW_COUNT;\n\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to publish % in %', record_id, model_table\n        USING ERRCODE = '42501',\n              HINT = 'Publishing a record requires the same permission as editing it.';\n    END IF;\n\n    IF entry.\"published_at_column\" IS NOT NULL THEN\n      EXECUTE format('UPDATE %I.%I SET %I = COALESCE(%I, $2) WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\",\n        entry.\"published_at_column\", entry.\"published_at_column\",\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id, stamp;\n    END IF;\n    PERFORM set_config('supatype.publishing', '', true);\n\n    -- Exactly one version claims a locale, so publishing takes it off every other version. Without\n    -- this, \"which version is live for fr\" would have several answers after a restore.\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I - $3, %I = CASE WHEN (%I - $3) = ''{}''::jsonb\n          THEN ''draft'' ELSE ''published'' END\n        WHERE %I = $1::%s AND %I <> $2 AND %I ?| $3',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status', 'published_locales',\n      'record_id', entry.\"primary_key_type\", 'version', 'published_locales')\n      USING record_id, target.version, pending;\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I || $3, %I = ''published''\n        WHERE %I = $1::%s AND %I = $2',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status',\n      'record_id', entry.\"primary_key_type\", 'version')\n      USING record_id, target.version,\n            (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', target.version,\n      'status', 'published', 'locales', to_jsonb(pending));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.publish(model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target record;\n    want text[];\n    pending text[];\n    assignments text[] := ARRAY[]::text[];\n    col text;\n    stamp timestamptz := now();\n    updated integer;\n  BEGIN\n    -- The version to promote: the one named, or the newest.\n    IF version IS NULL THEN\n      EXECUTE format(\n        'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v\n          WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n        'version', 'data', 'published_locales', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id;\n    ELSE\n      EXECUTE format(\n        'SELECT v.%I AS version, v.%I AS data, v.%I AS published_locales FROM %I.%I v\n          WHERE v.%I = $1::%s AND v.%I = $2',\n        'version', 'data', 'published_locales', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id, version;\n    END IF;\n\n    IF target IS NULL THEN\n      RAISE EXCEPTION 'no version to publish for % in %', record_id, model_table\n        USING ERRCODE = '02000',\n              HINT = 'Save a draft first, or name a version that exists.';\n    END IF;\n\n    -- `*` stands for the whole record on a model with no localized column, so the state map has one\n    -- shape rather than two.\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    -- Only the locales this version is not already live for. That is also what makes a repeat\n    -- publish a refusal rather than a silent no-op, and it replaced an earlier check that looked for\n    -- the newest *draft* and would fall back to an older one, putting stale content live.\n    SELECT array_agg(l) INTO pending\n      FROM unnest(want) AS l\n     WHERE NOT (target.published_locales ? l);\n\n    IF pending IS NULL THEN\n      RAISE EXCEPTION 'version % of % in % is already live for %',\n        target.version, record_id, model_table, array_to_string(want, ', ')\n        USING ERRCODE = '02000',\n              HINT = 'The live row already says what this version says.';\n    END IF;\n\n    -- Shared columns, taken wholesale from the snapshot. The primary key is excluded: publishing a\n    -- draft must not be able to move a record's identity. So are the columns only the database\n    -- writes: a generated one, and a `GENERATED ALWAYS` identity one, which an `UPDATE` may set to\n    -- nothing but `DEFAULT` (it failed every publish of a model with one that was not the key).\n    SELECT array_agg(format('%I = (src.r).%I', c.column_name, c.column_name))\n      INTO assignments\n      FROM information_schema.columns c\n     WHERE c.table_schema = entry.\"schema_name\"\n       AND c.table_name = entry.\"table_name\"\n       AND c.column_name <> entry.\"primary_key\"\n       AND NOT (c.column_name = ANY (entry.\"localized_columns\"))\n       AND c.is_generated = 'NEVER'\n       AND NOT (c.is_identity = 'YES' AND c.identity_generation = 'ALWAYS');\n    assignments := COALESCE(assignments, ARRAY[]::text[]);\n\n    -- Localized columns, merged key by key for the locales being published.\n    -- `jsonb_each` raises on anything but an object, and a localized column the author has not\n    -- filled in is JSON `null` in the snapshot rather than absent. Found by running it: every\n    -- publish failed `22023` the moment the fixture gained a localized field nobody had set.\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      assignments := assignments || format(\n        '%I = COALESCE(%I, ''{}''::jsonb) || (\n           SELECT COALESCE(jsonb_object_agg(e.key, e.value), ''{}''::jsonb)\n             FROM jsonb_each(CASE WHEN jsonb_typeof($2 -> %L) = ''object''\n                                  THEN $2 -> %L ELSE ''{}''::jsonb END) e\n            WHERE e.key = ANY ($3))',\n        col, col, col, col);\n    END LOOP;\n\n    -- The live row is the publishing functions' to write: the table's `drafts_only` trigger\n    -- admits these two updates and nothing after them.\n    PERFORM set_config('supatype.publishing', 'on', true);\n    EXECUTE format(\n      'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src\n        WHERE %I = $1::%s',\n      entry.\"schema_name\", entry.\"table_name\", array_to_string(assignments, ', '),\n      entry.\"schema_name\", entry.\"table_name\",\n      entry.\"primary_key\", entry.\"primary_key_type\")\n      USING record_id, target.data, pending;\n    GET DIAGNOSTICS updated = ROW_COUNT;\n\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to publish % in %', record_id, model_table\n        USING ERRCODE = '42501',\n              HINT = 'Publishing a record requires the same permission as editing it.';\n    END IF;\n\n    IF entry.\"published_at_column\" IS NOT NULL THEN\n      EXECUTE format('UPDATE %I.%I SET %I = COALESCE(%I, $2) WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\",\n        entry.\"published_at_column\", entry.\"published_at_column\",\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id, stamp;\n    END IF;\n    PERFORM set_config('supatype.publishing', '', true);\n\n    -- Exactly one version claims a locale, so publishing takes it off every other version. Without\n    -- this, \"which version is live for fr\" would have several answers after a restore.\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I - $3, %I = CASE WHEN (%I - $3) = ''{}''::jsonb\n          THEN ''draft'' ELSE ''published'' END\n        WHERE %I = $1::%s AND %I <> $2 AND %I ?| $3',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status', 'published_locales',\n      'record_id', entry.\"primary_key_type\", 'version', 'published_locales')\n      USING record_id, target.version, pending;\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I || $3, %I = ''published''\n        WHERE %I = $1::%s AND %I = $2',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status',\n      'record_id', entry.\"primary_key_type\", 'version')\n      USING record_id, target.version,\n            (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', target.version,\n      'status', 'published', 'locales', to_jsonb(pending));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3584,14 +3584,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, version text, expected_version text DEFAULT NULL::text",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_to_version(model_table text, record_id text, version text, expected_version text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    IF NOT _supatype.record_visible(model_table, record_id) THEN\n      PERFORM _supatype.refuse_hidden_record(entry.\"schema_name\", entry.\"table_name\", record_id);\n    END IF;\n    IF expected_version IS NOT NULL AND entry.\"labels\" IS NULL AND entry.\"include\" = '[]'::jsonb THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_to_version(model_table text, record_id text, version text, expected_version text DEFAULT NULL::text)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target jsonb;\n    inc jsonb;\n  BEGIN\n    IF entry.\"drafts\" THEN\n      RAISE EXCEPTION 'model % keeps drafts, so a restore is saved as a draft', entry.\"model_name\"\n        USING ERRCODE = '22023', HINT = 'Call supatype.restore_version, then publish.';\n    END IF;\n    IF NOT _supatype.record_visible(model_table, record_id) THEN\n      PERFORM _supatype.refuse_hidden_record(entry.\"schema_name\", entry.\"table_name\", record_id);\n    END IF;\n    IF expected_version IS NOT NULL AND entry.\"labels\" IS NULL AND entry.\"include\" = '[]'::jsonb THEN\n      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'invalid_expected_version',\n        HINT = 'Only a model whose versions include relations or carry labels checks an expected version.';\n    END IF;\n    target := _supatype.find_version(entry, record_id, version);\n    IF expected_version IS NOT NULL THEN\n      PERFORM set_config('supatype.expected_version', expected_version, true);\n    END IF;\n    PERFORM _supatype.restore_record_row(entry, record_id, target -> 'data');\n    FOR inc IN SELECT t.value FROM jsonb_array_elements(entry.\"include\") AS t(value) LOOP\n      CONTINUE WHEN NOT (COALESCE(target -> 'children', '{}'::jsonb) ? (inc ->> 'field'));\n      PERFORM _supatype.restore_child_rows(\n        entry, inc, record_id, target -> 'children' -> (inc ->> 'field'));\n    END LOOP;\n    RETURN jsonb_build_object('record_id', record_id, 'restored', target -> 'version',\n      'label', target -> 'label');\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3611,14 +3611,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, version integer",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_version(model_table text, record_id text, version integer)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    snapshot jsonb;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RETURN \"supatype\".restore_to_version(model_table, record_id, version::text);\n    END IF;\n    EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',\n      'data', entry.\"schema_name\", entry.\"versions_table\",\n      'record_id', entry.\"primary_key_type\", 'version')\n      INTO snapshot USING record_id, version;\n\n    IF snapshot IS NULL THEN\n      RAISE EXCEPTION 'no version % of % in %', version, record_id, model_table\n        USING ERRCODE = '02000';\n    END IF;\n\n    RETURN \"supatype\".create_draft(model_table, record_id, snapshot);\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.restore_version(model_table text, record_id text, version integer)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    snapshot jsonb;\n  BEGIN\n    IF NOT entry.\"drafts\" THEN\n      RETURN \"supatype\".restore_to_version(model_table, record_id, version::text);\n    END IF;\n    EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s AND v.%I = $2',\n      'data', entry.\"schema_name\", entry.\"versions_table\",\n      'record_id', entry.\"primary_key_type\", 'version')\n      INTO snapshot USING record_id, version;\n\n    IF snapshot IS NULL THEN\n      RAISE EXCEPTION 'no version % of % in %', version, record_id, model_table\n        USING ERRCODE = '02000';\n    END IF;\n\n    RETURN \"supatype\".create_draft(model_table, record_id, snapshot);\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3638,14 +3638,14 @@
         "comment": null,
         "arguments": "model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false",
         "config": [
-          "search_path=\"\""
+          "search_path=pg_catalog, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.save_drafts(model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO ''\nAS $function$\n  DECLARE\n    id text;\n    saved jsonb;\n    published jsonb;\n    answers jsonb := '[]'::jsonb;\n  BEGIN\n    IF jsonb_typeof(record_ids) IS DISTINCT FROM 'array' THEN\n      RAISE EXCEPTION 'save_drafts takes a JSON array of record keys, not %', COALESCE(jsonb_typeof(record_ids), 'null')\n        USING ERRCODE = '22023',\n              HINT = 'Send the keys of the records to save a draft of, or call create_draft for one.';\n    END IF;\n\n    FOR id IN SELECT value FROM jsonb_array_elements_text(record_ids) WITH ORDINALITY ORDER BY ordinality LOOP\n      saved := \"supatype\".create_draft(model_table, id, data);\n      IF publish THEN\n        published := \"supatype\".publish(model_table, id, (saved->>'version')::integer);\n        saved := saved || jsonb_build_object('status', 'published', 'locales', published->'locales');\n      END IF;\n      answers := answers || jsonb_build_array(saved);\n    END LOOP;\n    RETURN answers;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.save_drafts(model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    id text;\n    saved jsonb;\n    published jsonb;\n    answers jsonb := '[]'::jsonb;\n  BEGIN\n    IF jsonb_typeof(record_ids) IS DISTINCT FROM 'array' THEN\n      RAISE EXCEPTION 'save_drafts takes a JSON array of record keys, not %', COALESCE(jsonb_typeof(record_ids), 'null')\n        USING ERRCODE = '22023',\n              HINT = 'Send the keys of the records to save a draft of, or call create_draft for one.';\n    END IF;\n\n    FOR id IN SELECT value FROM jsonb_array_elements_text(record_ids) WITH ORDINALITY ORDER BY ordinality LOOP\n      saved := \"supatype\".create_draft(model_table, id, data);\n      IF publish THEN\n        published := \"supatype\".publish(model_table, id, (saved->>'version')::integer);\n        saved := saved || jsonb_build_object('status', 'published', 'locales', published->'locales');\n      END IF;\n      answers := answers || jsonb_build_array(saved);\n    END LOOP;\n    RETURN answers;\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3665,14 +3665,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, at timestamp with time zone, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[]",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.schedule_publish(model_table text, record_id text, at timestamp with time zone, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target integer;\n    want text[];\n    updated integer;\n  BEGIN\n    IF at IS NULL THEN\n      RAISE EXCEPTION 'schedule_publish needs a time' USING ERRCODE = '22023';\n    END IF;\n\n    target := version;\n    IF target IS NULL THEN\n      EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n        'version', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id;\n    END IF;\n\n    IF target IS NULL THEN\n      RAISE EXCEPTION 'no version to schedule for % in %', record_id, model_table\n        USING ERRCODE = '02000', HINT = 'Save a draft first.';\n    END IF;\n\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I || $3 WHERE %I = $1::%s AND %I = $2',\n      entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n      'record_id', entry.\"primary_key_type\", 'version')\n      USING record_id, target,\n            (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);\n    GET DIAGNOSTICS updated = ROW_COUNT;\n\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to schedule % in %, or no such version', record_id, model_table\n        USING ERRCODE = '42501';\n    END IF;\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', target, 'at', at, 'locales', to_jsonb(want));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.schedule_publish(model_table text, record_id text, at timestamp with time zone, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    target integer;\n    want text[];\n    updated integer;\n  BEGIN\n    IF at IS NULL THEN\n      RAISE EXCEPTION 'schedule_publish needs a time' USING ERRCODE = '22023';\n    END IF;\n\n    target := version;\n    IF target IS NULL THEN\n      EXECUTE format('SELECT v.%I FROM %I.%I v WHERE v.%I = $1::%s ORDER BY v.%I DESC LIMIT 1',\n        'version', entry.\"schema_name\", entry.\"versions_table\",\n        'record_id', entry.\"primary_key_type\", 'version')\n        INTO target USING record_id;\n    END IF;\n\n    IF target IS NULL THEN\n      RAISE EXCEPTION 'no version to schedule for % in %', record_id, model_table\n        USING ERRCODE = '02000', HINT = 'Save a draft first.';\n    END IF;\n\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I || $3 WHERE %I = $1::%s AND %I = $2',\n      entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n      'record_id', entry.\"primary_key_type\", 'version')\n      USING record_id, target,\n            (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);\n    GET DIAGNOSTICS updated = ROW_COUNT;\n\n    IF updated = 0 THEN\n      RAISE EXCEPTION 'not permitted to schedule % in %, or no such version', record_id, model_table\n        USING ERRCODE = '42501';\n    END IF;\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'version', target, 'at', at, 'locales', to_jsonb(want));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3692,14 +3692,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, locales text[] DEFAULT NULL::text[]",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.unpublish(model_table text, record_id text, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    want text[];\n    assignments text[] := ARRAY[]::text[];\n    col text;\n    remaining boolean;\n    updated integer;\n  BEGIN\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      assignments := assignments || format('%I = COALESCE(%I, ''{}''::jsonb) - $2', col, col);\n    END LOOP;\n\n    -- As in `publish`: the live row is this function's to write, until it returns.\n    PERFORM set_config('supatype.publishing', 'on', true);\n    IF cardinality(assignments) > 0 THEN\n      EXECUTE format('UPDATE %I.%I SET %s WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", array_to_string(assignments, ', '),\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id, want;\n      GET DIAGNOSTICS updated = ROW_COUNT;\n      IF updated = 0 THEN\n        RAISE EXCEPTION 'not permitted to unpublish % in %, or no such record', record_id, model_table\n          USING ERRCODE = '42501';\n      END IF;\n    END IF;\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I - $2, %I = CASE WHEN (%I - $2) = ''{}''::jsonb\n          THEN ''draft'' ELSE ''published'' END\n        WHERE %I = $1::%s AND %I ?| $2',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status', 'published_locales',\n      'record_id', entry.\"primary_key_type\", 'published_locales')\n      USING record_id, want;\n\n    EXECUTE format(\n      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v.%I = $1::%s AND v.%I <> ''{}''::jsonb)',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\",\n      'published_locales')\n      INTO remaining USING record_id;\n\n    IF entry.\"published_at_column\" IS NOT NULL AND NOT remaining THEN\n      EXECUTE format('UPDATE %I.%I SET %I = NULL WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"published_at_column\",\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id;\n      GET DIAGNOSTICS updated = ROW_COUNT;\n      IF updated = 0 THEN\n        RAISE EXCEPTION 'not permitted to unpublish % in %, or no such record', record_id, model_table\n          USING ERRCODE = '42501';\n      END IF;\n    END IF;\n    PERFORM set_config('supatype.publishing', '', true);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'status',\n      CASE WHEN remaining THEN 'partially_published' ELSE 'unpublished' END,\n      'locales', to_jsonb(want));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.unpublish(model_table text, record_id text, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    want text[];\n    assignments text[] := ARRAY[]::text[];\n    col text;\n    remaining boolean;\n    updated integer;\n  BEGIN\n    want := COALESCE(locales, _supatype.default_locales(entry));\n\n    FOREACH col IN ARRAY entry.\"localized_columns\" LOOP\n      assignments := assignments || format('%I = COALESCE(%I, ''{}''::jsonb) - $2', col, col);\n    END LOOP;\n\n    -- As in `publish`: the live row is this function's to write, until it returns.\n    PERFORM set_config('supatype.publishing', 'on', true);\n    IF cardinality(assignments) > 0 THEN\n      EXECUTE format('UPDATE %I.%I SET %s WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", array_to_string(assignments, ', '),\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id, want;\n      GET DIAGNOSTICS updated = ROW_COUNT;\n      IF updated = 0 THEN\n        RAISE EXCEPTION 'not permitted to unpublish % in %, or no such record', record_id, model_table\n          USING ERRCODE = '42501';\n      END IF;\n    END IF;\n\n    EXECUTE format(\n      'UPDATE %I.%I SET %I = %I - $2, %I = CASE WHEN (%I - $2) = ''{}''::jsonb\n          THEN ''draft'' ELSE ''published'' END\n        WHERE %I = $1::%s AND %I ?| $2',\n      entry.\"schema_name\", entry.\"versions_table\",\n      'published_locales', 'published_locales', 'status', 'published_locales',\n      'record_id', entry.\"primary_key_type\", 'published_locales')\n      USING record_id, want;\n\n    EXECUTE format(\n      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v.%I = $1::%s AND v.%I <> ''{}''::jsonb)',\n      entry.\"schema_name\", entry.\"versions_table\", 'record_id', entry.\"primary_key_type\",\n      'published_locales')\n      INTO remaining USING record_id;\n\n    IF entry.\"published_at_column\" IS NOT NULL AND NOT remaining THEN\n      EXECUTE format('UPDATE %I.%I SET %I = NULL WHERE %I = $1::%s',\n        entry.\"schema_name\", entry.\"table_name\", entry.\"published_at_column\",\n        entry.\"primary_key\", entry.\"primary_key_type\")\n        USING record_id;\n      GET DIAGNOSTICS updated = ROW_COUNT;\n      IF updated = 0 THEN\n        RAISE EXCEPTION 'not permitted to unpublish % in %, or no such record', record_id, model_table\n          USING ERRCODE = '42501';\n      END IF;\n    END IF;\n    PERFORM set_config('supatype.publishing', '', true);\n\n    RETURN jsonb_build_object(\n      'record_id', record_id, 'status',\n      CASE WHEN remaining THEN 'partially_published' ELSE 'unpublished' END,\n      'locales', to_jsonb(want));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",
@@ -3719,14 +3719,14 @@
         "comment": null,
         "arguments": "model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[]",
         "config": [
-          "search_path=pg_catalog, public, extensions"
+          "search_path=pg_catalog, public, extensions, pg_temp"
         ],
         "strict": false,
         "leakproof": false,
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION supatype.unschedule_publish(model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    want text[] := COALESCE(locales, _supatype.default_locales(entry));\n  BEGIN\n    IF version IS NULL THEN\n      EXECUTE format('UPDATE %I.%I SET %I = %I - $2 WHERE %I = $1::%s AND %I ?| $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n        'record_id', entry.\"primary_key_type\", 'scheduled_locales')\n        USING record_id, want;\n    ELSE\n      EXECUTE format(\n        'UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n        'record_id', entry.\"primary_key_type\", 'version')\n        USING record_id, version, want;\n    END IF;\n\n    RETURN jsonb_build_object('record_id', record_id, 'locales', to_jsonb(want));\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION supatype.unschedule_publish(model_table text, record_id text, version integer DEFAULT NULL::integer, locales text[] DEFAULT NULL::text[])\n RETURNS jsonb\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models := _supatype.versioned_model(model_table);\n    want text[] := COALESCE(locales, _supatype.default_locales(entry));\n  BEGIN\n    IF version IS NULL THEN\n      EXECUTE format('UPDATE %I.%I SET %I = %I - $2 WHERE %I = $1::%s AND %I ?| $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n        'record_id', entry.\"primary_key_type\", 'scheduled_locales')\n        USING record_id, want;\n    ELSE\n      EXECUTE format(\n        'UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n        entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n        'record_id', entry.\"primary_key_type\", 'version')\n        USING record_id, version, want;\n    END IF;\n\n    RETURN jsonb_build_object('record_id', record_id, 'locales', to_jsonb(want));\n  END;\n  $function$\n",
         "acl": [
           "PUBLIC=EXECUTE",
           "authenticated=EXECUTE",

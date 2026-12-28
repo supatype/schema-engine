@@ -18,6 +18,7 @@
 use super::migration::quote_ident_list;
 use super::versions::HELPER_SCHEMA;
 use crate::differ::ForeignKeyPlacement;
+use crate::function_path::PINNED_PATH;
 use crate::managed::{record_column_name, ObjectNames};
 use crate::parser::accessors::{
     column_names_for, is_localized, is_primary_key, primary_key_columns, versions_of,
@@ -492,7 +493,7 @@ pub fn sees_draft_helper_sql(
     let params_object = key_object_sql(key, param_name);
     format!(
         "CREATE OR REPLACE FUNCTION {helper}.{fn_q}({params})\n  \
-         RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS ${tag}$\n    \
+         RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$\n    \
          SELECT EXISTS (\n      \
          SELECT 1 FROM {schema_q}.{versions_q} v\n       \
          WHERE {matched}\n         \
@@ -579,7 +580,7 @@ pub fn versions_guard_trigger_sql(
         .collect();
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{guard_q}() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS ${tag}$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
   BEGIN
     IF TG_OP = 'INSERT' THEN
       -- Assigned here, not accepted from the caller: see the guard of a one-field key.
@@ -634,7 +635,7 @@ pub fn audit_trigger_sql(
         .collect();
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{audit_q}() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS ${tag}$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
   DECLARE
     next_version integer;
   BEGIN

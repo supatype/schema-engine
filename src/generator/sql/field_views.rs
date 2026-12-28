@@ -49,6 +49,7 @@
 //!   a null column) makes `NOT predicate` NULL, and `IF NULL THEN RAISE` does not raise. Measured on
 //!   a prototype: an unauthorised write succeeded silently.
 
+use crate::function_path::PINNED_PATH;
 use std::collections::BTreeMap;
 
 use crate::generator::sql::auth_functions::CLAIMS_SCHEMA;
@@ -976,7 +977,7 @@ impl WriteTrigger<'_> {
         let owner = quote_ident(&self.entry.owner);
         format!(
             "CREATE OR REPLACE FUNCTION {function}() RETURNS trigger\n\
-             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS {body};\n\
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS {body};\n\
              ALTER FUNCTION {function}() OWNER TO {owner};\n\
              REVOKE ALL ON FUNCTION {function}() FROM PUBLIC;\n\
              \n\

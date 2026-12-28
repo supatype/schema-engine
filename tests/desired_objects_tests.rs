@@ -294,8 +294,8 @@ async fn every_function_and_foreign_key_a_push_creates_matches_its_prediction() 
                     desired.iter().any(|o| o.key.kind == ObjectKind::Function
                         && o.structure
                             .get("config")
-                            .is_some_and(|c| c == "search_path=\"\"")),
-                    "no function predicted SET search_path = ''"
+                            .is_some_and(|c| c == "search_path=pg_catalog, pg_temp")),
+                    "no function predicted the pinned search_path"
                 );
             }
         })

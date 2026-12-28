@@ -7,12 +7,13 @@
 //! always pass. Every rule, and the service role's bypass, reads the caller's claims through
 //! `_supatype.jwt_role()` and `jwt_claims()` instead (the same readers `Role<>` uses on a model).
 //!
-//! **Every function pins `search_path` to empty** and every name in a body is schema-qualified (or
-//! lives in `pg_catalog`, which is always searched).
+//! **Every function pins `search_path` to `pg_catalog, pg_temp`** ([`crate::function_path`]), so
+//! temporary objects are searched last, and every name of ours in a body is schema-qualified.
 
 use super::auth_functions::for_each_api_role;
 use super::rls::{role_matches, AUTH_ROLE, AUTH_UID};
 use super::topic_validator::validator_expr;
+use crate::function_path::pinned_path;
 use crate::parser::ast::{AccessRule, TopicFieldAst};
 use crate::sql_quote::{do_block, dollar_quote, quote_ident, quote_literal, quote_qualified};
 
@@ -130,7 +131,7 @@ pub fn validator_function(
         name: validator_name(snake),
         args: "value jsonb",
         returns: "boolean",
-        attributes: "LANGUAGE sql IMMUTABLE SET search_path = ''",
+        attributes: concat!("LANGUAGE sql IMMUTABLE SET search_path = ", pinned_path!()),
         body: format!("\n  SELECT {};\n", validator_expr(fields)),
         grant: Grant::Public,
     }

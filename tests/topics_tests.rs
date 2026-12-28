@@ -3,6 +3,8 @@
 //! The database and the callers are `common::pg_topics`, which queues share.
 
 mod common;
+#[path = "common/function_paths.rs"]
+mod function_paths;
 #[path = "common/pg_topics.rs"]
 mod pg_topics;
 
@@ -815,6 +817,24 @@ async fn a_function_edited_by_hand_is_reported_and_replaced() {
             .await
             .expect_err("replaced");
         assert_eq!(sqlstate(&refused), "42501");
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Function paths
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_function_searches_temporary_objects_last() {
+    with_topics_db(|env| async move {
+        let pool = &env.pool;
+        push(pool, &document(vec![order_events(2, Some("orderId"))])).await;
+        let unpinned = function_paths::unpinned_functions(pool).await;
+        assert!(
+            unpinned.is_empty(),
+            "not searching temporary objects last: {unpinned:#?}"
+        );
     })
     .await;
 }

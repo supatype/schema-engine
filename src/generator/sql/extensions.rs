@@ -16,6 +16,7 @@
 //! path ([`OBJECT_SEARCH_PATH`]) instead.
 
 use super::auth_functions::for_each_api_role;
+use crate::function_path::pinned_path;
 use crate::introspector::extensions::InstalledExtension;
 use crate::sql_quote::quote_ident;
 
@@ -34,7 +35,7 @@ pub const SCHEMA_USAGE_TAG: &str = "extensions_schema_usage";
 
 /// The path a function body that calls an extension's function runs under: where a push installs
 /// extensions, then where an older engine did.
-pub const OBJECT_SEARCH_PATH: &str = "pg_catalog, extensions, public";
+pub const OBJECT_SEARCH_PATH: &str = pinned_path!("extensions", "public");
 
 /// [`EXTENSIONS_SCHEMA`], created when missing, and usage on it for each API role that exists: a
 /// request runs as one of them, and resolving a column's type or a filter's operator needs it.

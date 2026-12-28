@@ -30,6 +30,7 @@ use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
 use super::composite_versions::{self, KeyColumn};
 use crate::differ::ForeignKeyPlacement;
+use crate::function_path::{pinned_path, PINNED_PATH};
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::{ModelAst, PublishingAst, SchemaAst};
 use crate::sql_quote::{do_block, dollar_tag_among, quote_ident, quote_literal, quote_qualified};
@@ -327,7 +328,7 @@ REVOKE ALL ON {helper}.created_records FROM anon, authenticated, service_role;
 -- The trigger behind every drafts model's `<table>_created_note`. The first argument names the
 -- table's key column.
 CREATE OR REPLACE FUNCTION {helper}.note_created_record() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   BEGIN
     INSERT INTO {helper}.created_records ("xact", "model_table", "record_id")
     VALUES (pg_current_xact_id(), TG_TABLE_NAME, to_jsonb(NEW) ->> TG_ARGV[0]);
@@ -349,7 +350,7 @@ fn created_records_readers_sql() -> String {
         r#"
 -- Whether this transaction inserted the record. Asked by each `sees_draft_<table>`.
 CREATE OR REPLACE FUNCTION {helper}.created_in_this_transaction(p_table text, p_record text)
-  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
     SELECT EXISTS (
       SELECT 1 FROM {helper}.created_records c
        WHERE c."xact" = pg_current_xact_id_if_assigned()
@@ -361,7 +362,7 @@ CREATE OR REPLACE FUNCTION {helper}.created_in_this_transaction(p_table text, p_
 -- The key of the newest row this transaction inserted into the table, for `create_record`, which
 -- inserts without `RETURNING`. Only ever a key the caller's own insert produced.
 CREATE OR REPLACE FUNCTION {helper}.newest_created_record(p_table text)
-  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
     SELECT c."record_id" FROM {helper}.created_records c
      WHERE c."xact" = pg_current_xact_id_if_assigned() AND c."model_table" = p_table
      ORDER BY c."seq" DESC LIMIT 1;
@@ -449,12 +450,12 @@ fn visibility_helpers_sql() -> String {
 -- thought. It is not a second definition to keep in step. Not `auth.uid()`, which the auth
 -- server's own migrations replace.
 CREATE OR REPLACE FUNCTION {helper}.caller_id() RETURNS uuid
-  LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT {helper}.jwt_uid();
   $fn$;
 
 CREATE OR REPLACE FUNCTION {helper}.draft_visibility_roles() RETURNS text[]
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
     SELECT COALESCE(s."override_visibility", s."configured_visibility")
       FROM {helper}.publishing_settings s WHERE s."singleton";
   $fn$;
@@ -474,7 +475,7 @@ CREATE OR REPLACE FUNCTION {helper}.draft_visibility_roles() RETURNS text[]
 -- An absent membership table means no elevated readers rather than an error, so a deployment that
 -- has never bootstrapped Studio still has working drafts, visible to their creators.
 CREATE OR REPLACE FUNCTION {helper}.sees_all_drafts() RETURNS boolean
-  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     caller uuid := {helper}.caller_id();
   BEGIN
@@ -492,7 +493,7 @@ CREATE OR REPLACE FUNCTION {helper}.sees_all_drafts() RETURNS boolean
   $fn$;
 
 CREATE OR REPLACE FUNCTION {helper}.preview_epoch() RETURNS integer
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
     SELECT s."preview_epoch" FROM {helper}.publishing_settings s WHERE s."singleton";
   $fn$;
 
@@ -504,7 +505,7 @@ CREATE OR REPLACE FUNCTION {helper}.preview_epoch() RETURNS integer
 --
 -- The claims setting is written by PostgREST from a verified token, so it is valid JSON or absent.
 CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_record text)
-  RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $fn$
+  RETURNS boolean LANGUAGE sql STABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT CASE
       WHEN c.claim IS NULL THEN false
       -- A bumped epoch withdraws every link minted before it.
@@ -1206,7 +1207,7 @@ fn draft_aware_select_policy_sql(
     let tag = dollar_tag_among(&[&schema_q, &versions_q, &table_lit], "fn");
     format!(
         "CREATE OR REPLACE FUNCTION {helper}.{fn_q}(p_record text)\n  \
-         RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS ${tag}$\n    \
+         RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$\n    \
          SELECT EXISTS (\n      \
          SELECT 1 FROM {schema_q}.{versions_q} v\n       \
          WHERE v.\"record_id\"::text = p_record\n         \
@@ -1298,13 +1299,13 @@ fn versions_write_access_sql(
 ///
 /// It bypasses nothing else. A `BEFORE` trigger runs before the executor evaluates the insert's
 /// `WITH CHECK`, so the policy still decides whether the write happens; this only fills in fields on
-/// the row being written, and every reference is schema-qualified under an empty `search_path`.
+/// the row being written, and every reference is schema-qualified under a pinned `search_path`.
 fn versions_guard_trigger_sql(schema: &str, versions_table: &str, guard: &str) -> String {
     let (schema_q, versions_q) = (quote_ident(schema), quote_ident(versions_table));
     let tag = dollar_tag_among(&[&schema_q, &versions_q], "fn");
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{guard_q}() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS ${tag}$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
   BEGIN
     IF TG_OP = 'INSERT' THEN
       -- Assigned here, not accepted from the caller. The snapshot table is exposed like any other
@@ -1372,7 +1373,7 @@ fn audit_trigger_sql(
     let tag = dollar_tag_among(&[&schema_q, &versions_q, &pk_q], "fn");
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{audit_q}() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS ${tag}$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
   DECLARE
     next_version integer;
   BEGIN
@@ -1413,7 +1414,7 @@ CREATE TRIGGER {audit_q} AFTER INSERT OR UPDATE ON {schema_q}.{table_q}
 /// to generate these rather than write them in application code.
 /// The search path a function that writes a user's table must run under.
 ///
-/// **Not `''`, and that distinction cost a real schema.** An empty search path is right for SQL that
+/// **Not `pg_catalog` alone, and that distinction cost a real schema.** That is right for SQL that
 /// only ever names its own objects, and every reference in these functions is fully qualified, but
 /// the `UPDATE` they perform fires the *user's* triggers, and those inherit it. A generated slug
 /// trigger calling `unaccent(...)` unqualified, which is how it is written and how it works for an
@@ -1421,12 +1422,15 @@ CREATE TRIGGER {audit_q} AFTER INSERT OR UPDATE ON {schema_q}.{table_q}
 /// with it.
 ///
 /// A write made on the caller's behalf has to run in the environment their own write would, so this
-/// is what PostgREST gives an ordinary request, with the managed schema named explicitly.
+/// is what PostgREST gives an ordinary request, with the managed schema named explicitly and `pg_temp` last.
 pub(super) fn write_search_path(schema: &str) -> String {
     if schema == "public" {
-        return "pg_catalog, public, extensions".to_string();
+        return pinned_path!("public", "extensions").to_string();
     }
-    format!("pg_catalog, {}, public, extensions", quote_ident(schema))
+    format!(
+        "pg_catalog, {}, public, extensions, pg_temp",
+        quote_ident(schema)
+    )
 }
 
 /// The lines a shared function gains when the schema has a model keyed on several fields, each
@@ -1479,7 +1483,7 @@ GRANT USAGE ON SCHEMA {rpc_q} TO anon, authenticated, service_role;
 -- Every function below starts here, so a table name never reaches `format()` unchecked.
 CREATE OR REPLACE FUNCTION {helper}.versioned_model(p_table text)
   RETURNS {helper}.versioned_models LANGUAGE plpgsql STABLE SECURITY DEFINER
-  SET search_path = '' AS $fn$
+  SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     entry {helper}.versioned_models;
   BEGIN
@@ -1500,7 +1504,7 @@ CREATE OR REPLACE FUNCTION {helper}.versioned_model(p_table text)
 -- differently is not taken for a change.
 CREATE OR REPLACE FUNCTION {helper}.refuse_studio_draft_change(
   entry {helper}.versioned_models, record_id text, data jsonb)
-  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     col text;
     differs boolean;
@@ -1844,7 +1848,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.restore_version(model_table text, record_id t
 -- The locales a call means when it names none: every locale the project declares, or the single key
 -- `*` on a model with no localized column, so the state maps have one shape rather than two.
 CREATE OR REPLACE FUNCTION {helper}.default_locales(entry {helper}.versioned_models)
-  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = '' AS $fn$
+  RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = {PINNED_PATH} AS $fn$
     SELECT CASE
       WHEN cardinality(entry."localized_columns") = 0 OR cardinality(entry."locales") = 0
         THEN ARRAY['*'] ELSE entry."locales" END;
@@ -1998,7 +2002,7 @@ CREATE OR REPLACE FUNCTION {helper}.run_due_publishes(now_at timestamptz DEFAULT
 -- than any caller's act, and the API roles hold no `DELETE` on the snapshot tables at all: history
 -- is append-only to them, and this is the one thing that removes rows.
 CREATE OR REPLACE FUNCTION {helper}.prune_versions()
-  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     entry {helper}.versioned_models;
     removed integer := 0;
@@ -2037,7 +2041,7 @@ CREATE OR REPLACE FUNCTION {helper}.prune_versions()
 -- working" is asked after the fact, and a row that says `revoked_at` answers it where an absent row
 -- looks the same as a link that never existed.
 CREATE OR REPLACE FUNCTION {helper}.prune_preview_links()
-  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     removed integer;
   BEGIN
@@ -2262,7 +2266,7 @@ fn create_records_sql() -> String {
     let rpc_q = quote_ident(RPC_SCHEMA);
     format!(
         r#"CREATE OR REPLACE FUNCTION {rpc_q}.create_records(model_table text, data jsonb)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     item jsonb;
     created jsonb := '[]'::jsonb;
@@ -2314,7 +2318,7 @@ fn save_drafts_sql(composite: bool) -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {rpc_q}.save_drafts(
   model_table text, record_ids jsonb, data jsonb, publish boolean DEFAULT false)
-  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   DECLARE
     id text;
     saved jsonb;
@@ -2369,7 +2373,7 @@ fn drafts_only_function_sql() -> String {
     let helper = HELPER_SCHEMA;
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.refuse_live_edit() RETURNS trigger
-  LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   BEGIN
     IF current_user::text NOT IN ('anon', 'authenticated')
        OR current_setting({publishing}, true) = 'on'

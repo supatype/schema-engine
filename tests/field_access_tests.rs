@@ -163,7 +163,7 @@ fn the_studio_create_helper_looks_the_key_up_as_its_owner() {
     let head = head.split("$creates$;").next().unwrap();
     for wanted in [
         "VOLATILE SECURITY DEFINER",
-        "SET search_path = '' SET supatype.in_rule = 'off'",
+        "SET search_path = pg_catalog, pg_temp SET supatype.in_rule = 'off'",
         r#"stored."id" = (candidate)."id""#,
         "IS NOT TRUE THEN",
     ] {

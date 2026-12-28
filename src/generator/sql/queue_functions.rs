@@ -7,6 +7,7 @@
 //! otherwise make the name ambiguous.
 
 use super::messaging::{case_over, service_or_rules, Grant, SqlFunction, SERVICE};
+use crate::function_path::pinned_path;
 use crate::parser::ast::{QueueAst, SchemaAst};
 use crate::parser::queues::SCHEMA;
 use crate::parser::topics::snake_name;
@@ -14,7 +15,10 @@ use crate::parser::topics::snake_name;
 /// What the advisory lock that holds sends out of a rebuild is keyed by, before the queue's name.
 pub const LOCK_PREFIX: &str = "supatype.queues.";
 
-const DEFINER: &str = "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''";
+const DEFINER: &str = concat!(
+    "LANGUAGE plpgsql SECURITY DEFINER SET search_path = ",
+    pinned_path!()
+);
 
 struct Operation {
     name: &'static str,
@@ -62,7 +66,10 @@ pub fn allowed_function(ast: &SchemaAst) -> SqlFunction {
         args: "queue text, operation text",
         returns: "boolean",
         // INVOKER: a rule must never be able to borrow the owner's privileges.
-        attributes: "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''",
+        attributes: concat!(
+            "LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ",
+            pinned_path!()
+        ),
         body: case_over(ast.queues.iter().map(arm)),
         grant: Grant::Api,
     }
@@ -95,7 +102,7 @@ const MEMBER_ID: Operation = Operation {
     name: "member_id",
     args: "member text",
     returns: "text",
-    attributes: "LANGUAGE plpgsql STABLE SET search_path = ''",
+    attributes: concat!("LANGUAGE plpgsql STABLE SET search_path = ", pinned_path!()),
     grant: Grant::Owner,
     body: r#"
 DECLARE
@@ -118,7 +125,10 @@ const MESSAGE_REF: Operation = Operation {
     name: "message_ref",
     args: "id text",
     returns: "TABLE (band int, log_offset bigint)",
-    attributes: "LANGUAGE plpgsql IMMUTABLE SET search_path = ''",
+    attributes: concat!(
+        "LANGUAGE plpgsql IMMUTABLE SET search_path = ",
+        pinned_path!()
+    ),
     grant: Grant::Owner,
     body: r#"
 #variable_conflict use_column
@@ -252,6 +262,9 @@ BEGIN
   IF NOT (@SERVICE@) THEN
     RAISE EXCEPTION 'queues.requeue: only the service role may requeue' USING ERRCODE = '42501';
   END IF;
+  IF NOT queues.allowed($1, 'receive') THEN
+    RAISE EXCEPTION 'queues.requeue: % is not a declared queue', $1 USING ERRCODE = '22023';
+  END IF;
   SELECT * INTO v_ref FROM queues.message_ref($2);
   PERFORM pg_catalog.pg_advisory_xact_lock_shared(@LOCK@);
   PERFORM topic.share_requeue(@TOPIC@, @GROUP@, v_ref.band, v_ref.log_offset);
@@ -270,6 +283,9 @@ const DELETE_DEAD: Operation = Operation {
 BEGIN
   IF NOT (@SERVICE@) THEN
     RAISE EXCEPTION 'queues.delete_dead: only the service role may delete dead letters' USING ERRCODE = '42501';
+  END IF;
+  IF NOT queues.allowed($1, 'receive') THEN
+    RAISE EXCEPTION 'queues.delete_dead: % is not a declared queue', $1 USING ERRCODE = '22023';
   END IF;
   RETURN (
     SELECT COALESCE(pg_catalog.sum(topic.share_dead_delete(@TOPIC@, @GROUP@, d.band, d.offsets)), 0)::int

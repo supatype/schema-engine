@@ -13,10 +13,11 @@
 //! A helper is `SECURITY DEFINER` as the view owner, because the source table is one the API roles
 //! hold nothing on under tier 2, exactly as the owner-rights view read it inline; row-level
 //! security still applies to the owner and reads the caller's claims. `search_path` is pinned
-//! empty, and everything a helper names is qualified. Callable by the API roles only, which call it
+//! ([`crate::function_path`]), and everything a helper names is qualified. Callable by the API roles only, which call it
 //! through the views, and it tells a caller nothing they could not read: the keys of rows the app's
 //! rules show them.
 
+use crate::function_path::PINNED_PATH;
 use std::collections::BTreeMap;
 
 use crate::generator::sql::auth_functions::API_ROLES;
@@ -63,7 +64,7 @@ impl RuleSet {
         format!(
             "CREATE OR REPLACE FUNCTION {signature} RETURNS {returns}\n\
              \x20 LANGUAGE sql STABLE SECURITY DEFINER\n\
-             \x20 SET search_path = '' SET {IN_RULE_SETTING} = 'on' AS {body};\n\
+             \x20 SET search_path = {PINNED_PATH} SET {IN_RULE_SETTING} = 'on' AS {body};\n\
              ALTER FUNCTION {signature} OWNER TO {owner};\n\
              REVOKE ALL ON FUNCTION {signature} FROM PUBLIC;\n\
              GRANT EXECUTE ON FUNCTION {signature} TO {roles};\n\n",
