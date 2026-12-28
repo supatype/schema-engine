@@ -11,6 +11,8 @@
 //! * a destructive operation: its type and what it names, `drop_column:posts.m`,
 //!   `drop_table:posts`, `recreate_column:posts.n`, `reshape_versions_table:posts` (a snapshot
 //!   table holding versions, remade for a new key);
+//! * a required column that gives a table's existing rows a filler value,
+//!   `backfill:<table>.<column>`;
 //! * a rewrite or check of a large table, `rewrite:<table>.<column>`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +25,7 @@ use super::{DiffOutput, Operation, Risk};
 /// `--consent` and `--consent-none` each make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Consent {
-    /// Refuse every destructive, reshape or large-rewrite item.
+    /// Refuse every destructive, reshape, backfill or large-rewrite item.
     #[default]
     Refuse,
     /// Allow every item, including what appeared after the caller planned (`--force`).
@@ -152,6 +154,12 @@ impl DiffOutput {
         for reshape in self.versions_reshapes.iter().filter(|r| r.refuses()) {
             let key = format!("reshape_versions_table:{}", reshape.table);
             add(key, reshape.message());
+        }
+        for backfill in &self.backfills {
+            add(
+                format!("backfill:{}.{}", backfill.table, backfill.column),
+                backfill.message(),
+            );
         }
         for rewrite in self.rewrites.iter().filter(|r| r.needs_consent) {
             add(

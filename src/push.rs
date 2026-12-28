@@ -534,6 +534,7 @@ async fn sized_on(conn: &mut PgConnection, ast: &SchemaAst, schema: &str) -> Res
 
     let sizes = table_sizes(conn, schema, &diff, &reconcile).await?;
     flag_rewrites(&mut diff, &sizes);
+    crate::backfills::plan(conn, &mut diff, ast, schema, &sizes).await?;
     Ok(Sized {
         state,
         diff,
@@ -543,7 +544,7 @@ async fn sized_on(conn: &mut PgConnection, ast: &SchemaAst, schema: &str) -> Res
 }
 
 /// The diff of [`plan_on`] and nothing else: everything [`DiffOutput::consent_items`] reads (the
-/// operations, the flagged rewrites and the counted versions reshapes), without the scans of the
+/// operations, the flagged rewrites, the filled rows and the counted versions reshapes), without the scans of the
 /// flat block entries and the baseline versions, which only add warnings and which a check made
 /// under the engine's lock does not need to hold it for.
 pub async fn diff_for_consent_on(
@@ -1506,9 +1507,10 @@ struct PreApplyRefusal {
 }
 
 /// The refusals a push makes before it writes anything, in the order it makes them: an object in
-/// the way, access changed outside Supatype (plan 3.5), and a change that drops data or rewrites a
-/// large table without consent. A rename the plan no longer holds is refused too, and returned as
-/// an error rather than recorded: it is a stale plan, not a schema the database refused.
+/// the way, access changed outside Supatype (plan 3.5), and a change that drops data, fills existing
+/// rows or rewrites a large table without consent. A rename the plan no longer holds is refused too,
+/// and returned as an error rather than recorded: it is a stale plan, not a schema the database
+/// refused.
 fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<PreApplyRefusal>> {
     if let Err(error) = refuse_conflicts(plan) {
         let conflicts = plan.reconcile.conflicts().map(|a| a.key().to_string());
@@ -1537,6 +1539,8 @@ fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<P
     }
     let reason = if plan.diff.summary.is_destructive {
         RefusalReason::Destructive
+    } else if !plan.diff.backfills.is_empty() {
+        RefusalReason::Backfill
     } else {
         RefusalReason::Rewrite
     };

@@ -80,7 +80,7 @@ fn assert_forward_allowed(diff: &DiffOutput, consent: &Consent) -> Result<()> {
     assert_consent(diff, consent)
 }
 
-/// Refuse a diff that drops data or rewrites a large table unless `consent` allows it: `Refuse`
+/// Refuse a diff that drops data, fills existing rows or rewrites a large table unless `consent` allows it: `Refuse`
 /// refuses all of it, `All` none, and `Keys` any item whose key is not in the set
 /// ([`ConsentChanged`]). Public because a push asks it before it renders anything, to record the
 /// refusal with what it would have run.
@@ -102,6 +102,9 @@ fn refuse_unconsented(diff: &DiffOutput) -> Result<()> {
             "{} destructive operation(s) detected. Use --force to proceed.",
             diff.summary.destructive
         );
+    }
+    if let Some(refusal) = crate::differ::backfills::refusal(&diff.backfills) {
+        bail!(refusal);
     }
     // IN-C 3: a rewrite that stops a large table's reads and writes needs the same consent.
     if let Some(refusal) = crate::differ::rewrites::refusal(&diff.rewrites) {
@@ -1465,17 +1468,13 @@ fn add_column_sql(
             "ALTER TABLE {target} ADD COLUMN IF NOT EXISTS {definition};"
         ));
     }
-    let tenant_column = ast
-        .models
-        .iter()
-        .any(|m| m.table_name() == table && crate::parser::tenancy::is_tenant_column(m, column));
-    if tenant_column {
+    if adds_tenant_column(ast, table, column) {
         return add_tenant_column_sql(names, schema, table, column, field);
     }
     // The table's key is made by the primary key reconcile, which drops the old one first: a column
     // added with its own `PRIMARY KEY` is a second key while the old one is still there.
     let col_def = field_to_column_def_without_key(names, table, column, field)?;
-    if let Some(backfill) = add_column_backfill_default(field) {
+    if let Some(backfill) = added_column_filler(ast, table, column, field) {
         return Ok(format!(
             "ALTER TABLE {target} ADD COLUMN {col_def} DEFAULT {backfill};\n\
              ALTER TABLE {target} ALTER COLUMN {} DROP DEFAULT;",
@@ -1483,6 +1482,27 @@ fn add_column_sql(
         ));
     }
     Ok(format!("ALTER TABLE {target} ADD COLUMN {col_def};"))
+}
+
+fn adds_tenant_column(ast: &SchemaAst, table: &str, column: &str) -> bool {
+    ast.models
+        .iter()
+        .any(|m| m.table_name() == table && crate::parser::tenancy::is_tenant_column(m, column))
+}
+
+/// The value [`add_column_sql`] gives the rows `table` already holds in an added `column` that is
+/// required and has none of its own, as SQL. `None` where no value is made up: the tenant column
+/// is added empty.
+pub fn added_column_filler(
+    ast: &SchemaAst,
+    table: &str,
+    column: &str,
+    field: &FieldAst,
+) -> Option<String> {
+    if adds_tenant_column(ast, table, column) {
+        return None;
+    }
+    add_column_backfill_default(field)
 }
 
 /// The tenant column added to a table that already exists: nullable and without its default
@@ -3083,6 +3103,7 @@ mod tests {
             field_view_plan: Vec::new(),
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
+            backfills: Vec::new(),
             versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,

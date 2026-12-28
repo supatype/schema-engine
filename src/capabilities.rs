@@ -60,7 +60,7 @@ pub const FEATURES: &[&str] = &[
     // and HTTP 409 `expected_latest_mismatch`, naming `expected` and `actual`.
     "expect_latest",
     // `push` with `--consent <key>` / `--consent-none` (`consent` on the server's `/push`): approve
-    // the destructive or large-rewrite items `diff` lists under `consent` by key instead of `--force`.
+    // the destructive, backfill or large-rewrite items `diff` lists under `consent` by key instead of `--force`.
     // The plan is read again under the lock; items other than exactly those refuse with the binary's
     // `{"status":"refused","reason":"consent_changed"}` line and HTTP 409, naming `unconsented` and
     // `missing`. `diff` carries the `consent` list only from an engine that lists this.

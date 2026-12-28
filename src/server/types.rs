@@ -85,7 +85,7 @@ pub struct DbRequest {
     /// For `push`: expect no applied migration yet. Not with `expect_latest`.
     #[serde(default)]
     pub expect_no_migrations: bool,
-    /// For `push`: the destructive or large-rewrite items approved by key (listed under `consent` by
+    /// For `push`: the items that need consent approved by key (listed under `consent` by
     /// `diff`), instead of `force`. Read again under the lock, a push whose items are not exactly
     /// these is refused with 409 `consent_changed`. An empty list approves none. Not with `force`.
     #[serde(default)]

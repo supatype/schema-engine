@@ -158,7 +158,7 @@ Database commands take `--database-url`, which also reads `DATABASE_URL`. All of
 
 | Flag | Description |
 |---|---|
-| `--force` | Allow destructive operations without prompting |
+| `--force` | Allow destructive operations, filling existing rows, and rewrites of large tables |
 | `--non-interactive` | Skip rename and risk confirmation prompts, for CI |
 | `--name <name>` | Human-readable name for the migration record |
 | `--no-cache` | Bypass the schema state cache and do a full introspection |
@@ -167,7 +167,7 @@ Database commands take `--database-url`, which also reads `DATABASE_URL`. All of
 | `--schema-sources-manifest <path>` | Manifest JSON describing those sources |
 | `--expect-latest <name>` | Refuse, applying no migration, unless `<name>` is the newest applied migration once the engine holds its lock |
 | `--expect-no-migrations` | Refuse, applying no migration, unless no migration has been applied yet. Cannot be combined with `--expect-latest` |
-| `--consent <key>` | Approve one destructive or large-rewrite item by its key (repeatable). Instead of `--force`, which cannot be combined with it |
+| `--consent <key>` | Approve one item that needs consent by its key (repeatable). Instead of `--force`, which cannot be combined with it |
 | `--consent-none` | Approve no such item, and refuse if one has appeared by the time the engine holds its lock. Cannot be combined with `--force` or `--consent` |
 
 Push reads `DatabaseState` from the `_supatype` schema state cache unless `--no-cache` is given, and
@@ -206,8 +206,9 @@ items. `diff` lists them under `consent`, each with its `key`:
 ```
 
 A key is `<kind>:<target>`: a destructive operation by its type and target (`drop_column:posts.m`,
-`drop_table:posts`, `recreate_column:posts.n`, `reshape_versions_table:posts`), or a rewrite or check
-of a large table (`rewrite:<table>.<column>`). Once the engine holds its lock the plan is read
+`drop_table:posts`, `recreate_column:posts.n`, `reshape_versions_table:posts`), an added column that
+fills existing rows (`backfill:<table>.<column>`, below), or a rewrite or check of a large table
+(`rewrite:<table>.<column>`). Once the engine holds its lock the plan is read
 again. If the items it needs consent for are not exactly the ones given, the push applies no
 migration and refuses, with a non-zero exit and one line on stdout (HTTP 409 on the server):
 
@@ -219,6 +220,21 @@ migration and refuses, with a non-zero exit and one line on stdout (HTTP 409 on 
 longer needs. The server takes the same on `/push` as `consent` (a list; an empty list approves
 none), and `expect_latest`, `expect_no_migrations` on `/push` and `expect_latest` on `/rollback`.
 The capabilities document lists `consent_keys` for it.
+
+### Filling existing rows
+
+A required field with no default, added to a table with rows, needs a value in each of them. The
+engine writes a placeholder (`''`, `0`, `false`, `'{}'`, `'[]'` or the first enum value), and a push
+that would do so is refused without `--force` or the item's key. `diff` lists each such column under
+`backfills`, and warns:
+
+```json
+"backfills": [{"table": "customers", "column": "phone", "value": "''", "rows": 3, "estimated": false}]
+```
+
+An empty table asks nothing. Above 100,000 rows, or for a role that cannot read every row, `rows` is
+Postgres's estimate and `estimated` is true. To choose what the rows hold, make the field optional or
+give it a default.
 
 ## Column type migrations
 

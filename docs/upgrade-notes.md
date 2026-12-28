@@ -5,6 +5,17 @@ one-line entries say. Newest first.
 
 ## Unreleased
 
+### A push asks before it fills existing rows with a placeholder
+
+A required field with no default, added to a table with rows, gives each row a placeholder: `''`,
+`0`, `false`, `'{}'`, `'[]'` or the first enum value. That applied without a word. The engine now
+refuses it without consent, naming the column, the number of rows and the value.
+
+- **A script that runs `supatype-engine push` without `--force`** stops on such a change. Give the
+  field a default or make it optional, or pass `--force`, or `--consent backfill:<table>.<column>`.
+- An empty table, an optional field and a field with a default ask nothing, as before.
+- `diff` lists the columns under `backfills` and `consent`.
+
 ### Every project gets `supatype.increment`
 
 The next push to an existing project makes `supatype.increment(model_table, record_id, deltas,

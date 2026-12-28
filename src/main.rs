@@ -183,13 +183,13 @@ enum Command {
             long,
             value_name = "KEY",
             conflicts_with_all = ["force", "consent_none"],
-            help = "Approve this destructive or large-rewrite item by its key (repeatable; keys are listed under `consent` by diff). The plan is read again under the engine's lock, and the push is refused, applying nothing, unless it needs consent for exactly these items"
+            help = "Approve this item that needs consent (a destructive change, existing rows filled, a large rewrite) by its key (repeatable; keys are listed under `consent` by diff). The plan is read again under the engine's lock, and the push is refused, applying nothing, unless it needs consent for exactly these items"
         )]
         consent: Vec<String>,
         #[arg(
             long,
             conflicts_with = "force",
-            help = "Approve no destructive or large-rewrite item, and refuse if one has appeared by the time the engine holds its lock"
+            help = "Approve no item that needs consent, and refuse if one has appeared by the time the engine holds its lock"
         )]
         consent_none: bool,
         #[command(flatten)]
@@ -966,6 +966,7 @@ mod tests {
             field_view_plan: Vec::new(),
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
+            backfills: Vec::new(),
             versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,

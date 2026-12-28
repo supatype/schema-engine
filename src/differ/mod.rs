@@ -1,3 +1,4 @@
+pub mod backfills;
 pub mod channel_diff;
 pub mod column_diff;
 pub mod consent;
@@ -59,6 +60,10 @@ pub struct DiffOutput {
     /// database how large its tables are; a push refuses one that needs consent without `force`.
     #[serde(default)]
     pub rewrites: Vec<rewrites::TableRewrite>,
+    /// The columns added with a filler value to a table that holds rows, with how many
+    /// ([`backfills`]). Filled where the plan can count them; a push refuses one without consent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backfills: Vec<backfills::Backfill>,
     /// The snapshot tables a push makes again because their model's key changed shape, with what
     /// each holds once the plan has counted it. A table holding versions is refused without
     /// `force` ([`versions_reshape`]).
@@ -437,6 +442,7 @@ pub fn diff_with_previous(
         field_view_plan,
         warnings,
         rewrites: Vec::new(),
+        backfills: Vec::new(),
         versions_reshapes: reshapes,
         channels,
         realtime_mode,
