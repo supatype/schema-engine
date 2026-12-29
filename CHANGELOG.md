@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.0](https://github.com/supatype/schema-engine/compare/v0.19.0...v0.20.0) (2026-12-29)
+
+
+### Features
+
+* ask before a push widens access to an existing table ([#209](https://github.com/supatype/schema-engine/issues/209)) ([9f5e392](https://github.com/supatype/schema-engine/commit/9f5e392420d025f558eab442427e48166425c875))
+* **push:** ask before filling existing rows with a placeholder ([#206](https://github.com/supatype/schema-engine/issues/206)) ([5cd1951](https://github.com/supatype/schema-engine/commit/5cd1951fa5c61124f07c90f8f97f650f27d2388c))
+
+
+### Bug Fixes
+
+* store every localized field as JSONB ([#208](https://github.com/supatype/schema-engine/issues/208)) ([886805e](https://github.com/supatype/schema-engine/commit/886805ef4a01648fc2077a1a4ddc8d74e666bb49))
+
 ## [0.19.0](https://github.com/supatype/schema-engine/compare/v0.18.1...v0.19.0) (2026-12-28)
 
 
