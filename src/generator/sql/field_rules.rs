@@ -22,7 +22,8 @@
 use crate::function_path::PINNED_PATH;
 use std::collections::BTreeMap;
 
-use crate::generator::sql::migration::option_columns;
+use crate::generator::sql::membership::{groups_call, in_groups};
+use crate::generator::sql::migration::{junction_ref_for_model, option_columns};
 use crate::generator::sql::rls::{
     access_rule_to_expr, grants_on, owner_column, owner_join, rows_filter_sql, AUTH_UID,
     IN_RULE_SETTING,
@@ -34,7 +35,7 @@ use crate::parser::accessors::{
 use crate::parser::ast::{
     AccessRule, FieldAst, JunctionTableAst, MembershipSource, ModelAst, SchemaAst,
 };
-use crate::parser::membership::{column_type, field_for_column, referenced_column};
+use crate::parser::membership::{column_type, field_for_column, referenced_column, resolve};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_qualified};
 
 /// Where the set helpers live: the helper schema, which the API never serves, so no helper is
@@ -163,6 +164,11 @@ impl<'a> FieldRules<'a> {
             AccessRule::Owner { field } if owner_join(self.ast, self.model, field).is_some() => {
                 self.owned_through(field)
             }
+            AccessRule::MemberOf {
+                column,
+                min_role,
+                table,
+            } => self.in_groups(column, min_role.as_deref(), table.as_deref()),
             _ => access_rule_to_expr(self.ast, self.model, rule, self.schema),
         }
     }
@@ -224,6 +230,26 @@ impl<'a> FieldRules<'a> {
         format!("COALESCE({own} IN (SELECT {set}), false)")
     }
 
+    /// The caller belongs to the row's group. The lookup reads the members table as its own owner and
+    /// without [`IN_RULE_SETTING`], so where policies apply to that owner the Studio policies would
+    /// answer for the app's. The helper sets it around the call. It runs as the caller under either
+    /// tier: the lookup is one the API roles may call, and the view owner may not.
+    fn in_groups(&mut self, column: &str, min_role: Option<&str>, table: Option<&str>) -> String {
+        let Ok(members) = resolve(self.ast, table) else {
+            return "FALSE".to_string();
+        };
+        let Some(key) = members.group_type(self.ast) else {
+            return "FALSE".to_string();
+        };
+        let set = self.record(RuleSet::new(
+            RunsAs::Caller,
+            format!("SETOF {}", key.sql()),
+            None,
+            format!("SELECT {}", groups_call(&members, min_role)),
+        ));
+        in_groups(db_table_name(self.model), column, &set)
+    }
+
     /// The helper returning `table.key` of every row of `table` the caller may read that passes
     /// `filter`, typed as the key column is.
     fn keys(&mut self, table: &str, key: &str, filter: Option<&str>) -> String {
@@ -240,7 +266,10 @@ impl<'a> FieldRules<'a> {
 
     /// Records the helper returning `returns` from `body`, and returns its call.
     fn register(&mut self, returns: String, key_type: Option<String>, body: String) -> String {
-        let set = RuleSet::new(self.runs_as.clone(), returns, key_type, body);
+        self.record(RuleSet::new(self.runs_as.clone(), returns, key_type, body))
+    }
+
+    fn record(&mut self, set: RuleSet) -> String {
         let call = set.call();
         self.sets.entry(set.name.clone()).or_insert(set);
         call
@@ -295,9 +324,12 @@ fn junction_link_type(
         let at = junction_side_columns(junction, side)
             .iter()
             .position(|link| link == column)?;
-        let model = ast.models.iter().find(|m| m.name == *name)?;
-        let (_, key) = key_columns_with_types(model).into_iter().nth(at)?;
-        Some(key.to_lowercase())
+        let links = junction_side_columns(junction, side).len();
+        let key = junction_ref_for_model(ast, name, links)
+            .types
+            .get(at)?
+            .to_lowercase();
+        Some(key)
     })
 }
 

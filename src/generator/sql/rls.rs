@@ -1311,19 +1311,17 @@ impl FieldCans<'_> {
     /// `column`'s read function and, when it has a rule of either kind, its write function.
     fn render(&self, column: &str, rules: &FieldAccessAst) -> String {
         let expr = |rule: &AccessRule| access_rule_to_expr(self.ast, self.model, rule, self.schema);
+        let read_expr = rules.read.as_ref().map(expr);
         let reads =
             |rule: Option<&AccessRule>| rule.is_some_and(|r| reads_table(self.ast, self.model, r));
         let read_reads = reads(rules.read.as_ref());
         // No `read` rule means the column is as readable as the table, so the
         // affordance is unconditionally true rather than absent -- a UI should never
         // have to distinguish "allowed" from "no function".
-        let read_source = rules.read.as_ref().map_or_else(
-            || field_can_source(&quote_ident(self.table), "TRUE"),
-            |rule| field_read_source(self.ast, self.model, rule, self.schema),
-        );
+        let read_test = read_expr.as_deref().map_or("TRUE".to_string(), read_test);
+        let read_source = field_can_source(&quote_ident(self.table), &read_test);
         let mut out =
             render_field_can_function(&self.can("read", column, read_reads), &read_source);
-        let read_expr = rules.read.as_ref().map(expr);
         let write_expr = rules.write.as_ref().map(expr);
         if let Some(test) = stored_write_test(write_expr, read_expr.as_deref()) {
             let body = match &self.creates {

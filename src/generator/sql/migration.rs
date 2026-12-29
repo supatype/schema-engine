@@ -1624,10 +1624,10 @@ fn create_junction_table_sql(
 }
 
 /// The model a junction side references: its table, key columns and their types.
-struct JunctionRef {
+pub(crate) struct JunctionRef {
     table: String,
     key: Vec<String>,
-    types: Vec<String>,
+    pub(crate) types: Vec<String>,
 }
 
 /// The definitions one side of a junction adds: its columns and the foreign key to its model. A
@@ -3010,7 +3010,11 @@ fn fk_pg_type_for_model(ast: &SchemaAst, model_name: &str) -> String {
 
 /// The table, key columns and key types a junction side references. A side with `columns` junction
 /// columns (more than one) references every key field of its model; any other, its first.
-fn junction_ref_for_model(ast: &SchemaAst, model_name: &str, columns: usize) -> JunctionRef {
+pub(crate) fn junction_ref_for_model(
+    ast: &SchemaAst,
+    model_name: &str,
+    columns: usize,
+) -> JunctionRef {
     let Some(model) = ast.models.iter().find(|m| m.name == model_name) else {
         return JunctionRef {
             table: to_snake_case(model_name),

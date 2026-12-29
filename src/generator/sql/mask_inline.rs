@@ -160,33 +160,7 @@ fn owners_sql(companions: &BTreeMap<String, Companion<'_>>, schema: &str) -> Str
 /// Whether `rule`, read by `model`'s rows, is given a companion: it reads another table, and the
 /// expression over the set helpers is certain to answer as the read function does.
 pub fn has_companion(ast: &SchemaAst, model: &ModelAst, rule: &AccessRule) -> bool {
-    reads_table(ast, model, rule) && reads_the_same(ast, rule)
-}
-
-/// Whether every part of `rule` answers the same as a companion's expression as in the function:
-/// each set it reads can be read by a helper of its own. Operands no model rule may hold are refused
-/// rather than trusted.
-fn reads_the_same(ast: &SchemaAst, rule: &AccessRule) -> bool {
-    match rule {
-        AccessRule::Any { rules } | AccessRule::All { rules } => {
-            rules.iter().all(|r| reads_the_same(ast, r))
-        }
-        AccessRule::Not { rule } => reads_the_same(ast, rule),
-        AccessRule::In { source, .. } | AccessRule::Exists { source } => {
-            source_stands_alone(ast, source)
-        }
-        AccessRule::Compare { left, right, .. } => {
-            is_model_operand(left) && is_model_operand(right)
-        }
-        AccessRule::NullCheck { operand, .. } => is_model_operand(operand),
-        AccessRule::Matches { .. } | AccessRule::Event { .. } | AccessRule::Payload { .. } => false,
-        AccessRule::Owner { .. }
-        | AccessRule::MemberOf { .. }
-        | AccessRule::Public
-        | AccessRule::Private
-        | AccessRule::Authenticated
-        | AccessRule::Role { .. } => true,
-    }
+    reads_table(ast, model, rule) && stands_alone(ast, rule, None)
 }
 
 /// Whether `operand` is one a model's rule may hold: not a channel's or a bucket's, nor a measure
@@ -208,32 +182,37 @@ fn source_stands_alone(ast: &SchemaAst, source: &MembershipSource) -> bool {
             table,
             filter: Some(filter),
             ..
-        } => filter_stands_alone(ast, table, filter),
+        } => stands_alone(ast, filter, Some(table)),
         _ => true,
     }
 }
 
-/// Whether `filter` over `table` means in a set helper what it means inside the read function.
+/// Whether every part of `rule` answers the same in a companion or a set helper as inside the read
+/// function. `filtered` is the table whose rows `rule` filters in a helper, or `None` for the
+/// field's own rule. Operands no model rule may hold are refused rather than trusted.
 ///
-/// Two things there are not here: the masked row, which a membership in a junction's filter names
-/// ([`crate::generator::sql::rls::rows_filter_sql`]), and the caller's `search_path`, through which
-/// an extension's type finds its operators. A helper that needed the first could not be created, and
-/// one that needed the second could compare another way.
-fn filter_stands_alone(ast: &SchemaAst, table: &str, filter: &AccessRule) -> bool {
-    let is_model = || ast.models.iter().any(|m| db_table_name(m) == table);
-    let built_in = |column: &str| has_built_in_type(ast, table, column);
-    match filter {
+/// A helper lacks two things the read function has: the masked row, which a membership in a
+/// junction's filter names ([`crate::generator::sql::rls::rows_filter_sql`]), and the caller's
+/// `search_path`, through which an extension's type finds its operators. One that needed the first
+/// could not be created, and one that needed the second could compare another way.
+fn stands_alone(ast: &SchemaAst, rule: &AccessRule, filtered: Option<&str>) -> bool {
+    let built_in =
+        |column: &str| filtered.is_none_or(|table| has_built_in_type(ast, table, column));
+    let of_a_model =
+        || filtered.is_none_or(|table| ast.models.iter().any(|m| db_table_name(m) == table));
+    match rule {
         AccessRule::Any { rules } | AccessRule::All { rules } => {
-            rules.iter().all(|r| filter_stands_alone(ast, table, r))
+            rules.iter().all(|r| stands_alone(ast, r, filtered))
         }
-        AccessRule::Not { rule } => filter_stands_alone(ast, table, rule),
+        AccessRule::Not { rule } => stands_alone(ast, rule, filtered),
         AccessRule::In { column, source } => {
-            let key_built_in = !matches!(source, MembershipSource::Rows { table, column, .. }
-                if !has_built_in_type(ast, table, column));
-            is_model() && built_in(column) && key_built_in && source_stands_alone(ast, source)
+            let key_built_in = filtered.is_none()
+                || !matches!(source, MembershipSource::Rows { table, column, .. }
+                    if !has_built_in_type(ast, table, column));
+            of_a_model() && built_in(column) && key_built_in && source_stands_alone(ast, source)
         }
         AccessRule::Exists { source } => source_stands_alone(ast, source),
-        AccessRule::MemberOf { column, .. } => is_model() && built_in(column),
+        AccessRule::MemberOf { column, .. } => of_a_model() && built_in(column),
         AccessRule::Compare { left, right, .. } => [left, right].into_iter().all(|side| {
             is_model_operand(side) && !matches!(side, Operand::Column { name } if !built_in(name))
         }),

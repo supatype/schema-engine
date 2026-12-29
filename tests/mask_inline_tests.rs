@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
-use supatype_engine::differ::consent::Consent;
 use supatype_engine::introspector::fingerprint::ObjectKind;
 use supatype_engine::ledger::reconcile::Action;
 use supatype_engine::parser::{self, ast::SchemaAst};
@@ -249,9 +248,8 @@ async fn pushed(pool: &PgPool, tier: Tier, ast: &SchemaAst) {
 /// A push of `ast`, consenting to what it asks about, as a migration that drops a column must.
 async fn push_all(pool: &PgPool, ast: &SchemaAst) {
     let options = ApplyOptions {
-        consent: Consent::All,
         overwrite_drift: true,
-        ..Default::default()
+        ..common::consenting()
     };
     common::push_with(pool, ast, options)
         .await
@@ -308,6 +306,54 @@ async fn a_source_key_changes_type_tier_two() {
     a_source_key_changes_type(Tier::Views).await;
 }
 
+/// Studio shows a Studio user the members table the app's rules hide from them, and must not make
+/// them a member by it. It takes a lookup whose owner policies apply to, as a plain role's push leaves.
+async fn studio_makes_no_member(tier: Tier, staff: &'static str) {
+    common::with_integration_pool(|pool| async move {
+        let rule = json!({ "type": "memberOf", "column": "team_id" });
+        pushed(&pool, tier, &with_rules(&[("member", rule)])).await;
+        common::exec(&pool, "UPDATE public.mi_staff SET member = 7 WHERE true")
+            .await
+            .expect("fill the masked column");
+        let owner = common::ephemeral_name("plain_owner");
+        common::exec(
+            &pool,
+            &format!(
+                "CREATE ROLE {owner};
+                 GRANT authenticated TO {owner};
+                 GRANT USAGE, CREATE ON SCHEMA _supatype TO {owner};
+                 GRANT SELECT ON public.mi_member TO {owner};
+                 ALTER FUNCTION _supatype.groups_of_mi_member(text) OWNER TO {owner};"
+            ),
+        )
+        .await
+        .expect("hand the lookup to a plain role");
+        let mut conn = as_caller(&pool, &claims(Some(A), Some("read"))).await;
+        let shown: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT name FROM (SELECT name, member FROM {staff} OFFSET 0) s WHERE member IS NOT NULL"
+        ))
+        .fetch_all(&mut *conn)
+        .await
+        .expect("read the masked column");
+        conn.rollback().await.expect("roll back");
+        common::exec(&pool, &format!("REASSIGN OWNED BY {owner} TO CURRENT_USER; DROP OWNED BY {owner}; DROP ROLE {owner}"))
+            .await
+            .expect("drop the plain role");
+        assert_eq!(shown, Vec::<String>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn studio_makes_no_member_tier_one() {
+    studio_makes_no_member(Tier::Extension, "public.mi_staff").await;
+}
+
+#[tokio::test]
+async fn studio_makes_no_member_tier_two() {
+    studio_makes_no_member(Tier::Views, "api.mi_staff").await;
+}
+
 /// `field`, declared as renamed from `from`.
 fn renamed(mut field: Value, from: &str) -> Value {
     field["annotations"]["db"]["renamedFrom"] = json!(from);
@@ -342,7 +388,7 @@ fn an_in_rows_rule_is_emitted_as_a_set_helper_and_one_expression() {
     let expected = format!(
         r#"CREATE OR REPLACE FUNCTION "_supatype"."{set}"() RETURNS SETOF "public"."mi_team"."id"%TYPE
   LANGUAGE sql STABLE SECURITY INVOKER
-  SET search_path = '' SET supatype.in_rule = 'on' AS $rule$
+  SET search_path = pg_catalog, pg_temp SET supatype.in_rule = 'on' AS $rule$
     SELECT "mi_team"."id" FROM "public"."mi_team";
   $rule$;
 REVOKE ALL ON FUNCTION "_supatype"."{set}"() FROM PUBLIC;
@@ -616,25 +662,11 @@ async fn the_companions_answer_as_the_read_functions() {
 async fn a_masked_read_shows_what_the_rules_say() {
     common::with_integration_pool(|pool| async move {
         pushed(&pool, Tier::Extension, &with_rules(&staff_rules())).await;
-        let columns: Vec<&str> = expected().iter().map(|e| e.0).collect();
-        let fill: Vec<String> = columns.iter().map(|c| format!("{c} = 7")).collect();
-        common::exec(
-            &pool,
-            &format!("UPDATE public.mi_staff SET {} WHERE true", fill.join(", ")),
-        )
-        .await
-        .expect("fill the masked columns");
-        let mut conn = pool.acquire().await.expect("connect");
-        for (i, sub) in [A, B, EDITOR].into_iter().enumerate() {
-            let claims = claims(Some(sub), Some("read"))
-                .to_string()
-                .replace('\'', "''");
-            sqlx::raw_sql(&format!(
-                "SELECT set_config('request.jwt.claims', '{claims}', false); SET ROLE authenticated"
-            ))
-            .execute(&mut *conn)
+        common::exec(&pool, &fill_sql())
             .await
-            .expect("become the caller");
+            .expect("fill the masked columns");
+        for (i, sub) in [A, B, EDITOR].into_iter().enumerate() {
+            let mut conn = as_caller(&pool, &claims(Some(sub), Some("read"))).await;
             for (column, shown) in expected() {
                 let names: Vec<String> = sqlx::query_scalar(&format!(
                     "SELECT q.name FROM (SELECT name, {column} AS v FROM public.mi_staff) q
@@ -645,13 +677,18 @@ async fn a_masked_read_shows_what_the_rules_say() {
                 .expect("read the masked column");
                 assert_eq!(names, shown[i], "{column} {sub}");
             }
-            sqlx::raw_sql("RESET ROLE")
-                .execute(&mut *conn)
-                .await
-                .expect("reset");
         }
     })
     .await;
+}
+
+/// Stores something in every masked column, so that a NULL read back is the mask's.
+fn fill_sql() -> String {
+    let fill: Vec<String> = staff_rules()
+        .iter()
+        .map(|r| format!("{} = 7", r.0))
+        .collect();
+    format!("UPDATE public.mi_staff SET {} WHERE true", fill.join(", "))
 }
 
 /// Twenty thousand staff over two hundred teams, beside the few of [`SEED`]: every fourth team is
@@ -765,12 +802,7 @@ async fn shown_of_all(pool: &PgPool, column: &str, claims: &Value, inlines: bool
 async fn crowded(pool: &PgPool) {
     pushed(pool, Tier::Extension, &with_rules(&staff_rules())).await;
     let crowd = CROWD.replace("{A}", A).replace("{B}", B);
-    let fill: Vec<String> = staff_rules()
-        .iter()
-        .map(|r| format!("{} = 7", r.0))
-        .collect();
-    let fill = format!("UPDATE public.mi_staff SET {} WHERE true", fill.join(", "));
-    for sql in [crowd.as_str(), &fill, "ANALYZE"] {
+    for sql in [crowd.as_str(), &fill_sql(), "ANALYZE"] {
         common::exec(pool, sql).await.expect("fill the tables");
     }
 }
