@@ -174,7 +174,7 @@ async fn a_users_policy_under_a_name_the_schema_needs_is_a_conflict() {
 
         // Handed over with consent, the next push brings it to the schema.
         adopt_keys(&pool, &ast, &["policy:posts.posts_select"]).await;
-        push(&pool, &ast).await.expect("adopted, then replaced");
+        common::push_consenting(&pool, &ast).await.expect("adopted, then replaced");
         assert_eq!(
             using_of(&pool, "posts", "posts_select").await.as_deref(),
             Some("true")
@@ -647,7 +647,16 @@ async fn an_upgrade_with_no_snapshot_fails_closed() {
             using_of(&pool, "posts", "posts_select").await.as_deref(),
             Some("false")
         );
-        push_with(&pool, &ast, consented()).await.unwrap();
+        push_with(
+            &pool,
+            &ast,
+            ApplyOptions {
+                overwrite_drift: true,
+                ..common::consenting()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             using_of(&pool, "posts", "posts_select").await.as_deref(),
             Some("true")

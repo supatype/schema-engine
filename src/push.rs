@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{bail, Context, Result};
 use sqlx::{Executor, PgConnection, PgPool, Postgres, Transaction};
 
+use crate::access_changes;
 use crate::access_summary::{self, RoleAccess};
 use crate::baseline_versions::Baseline;
 use crate::desired::{
@@ -853,7 +854,11 @@ pub async fn read_and_decide(
 ) -> Result<(State, Decision)> {
     let state = read_state(conn, schema).await?;
     let previous = migration_history::load_previous_schema(conn).await?;
-    let decision = decide_probed(conn, ast, &state, &previous).await?;
+    let mut decision = decide_probed(conn, ast, &state, &previous).await?;
+    let changes = access_changes::changes(ast, &state, &previous, schema, &decision.diff);
+    let said = changes.iter().map(|change| change.message.clone());
+    decision.diff.warnings.extend(said);
+    decision.diff.access_changes = changes;
     Ok((state, decision))
 }
 
@@ -1508,7 +1513,7 @@ struct PreApplyRefusal {
 
 /// The refusals a push makes before it writes anything, in the order it makes them: an object in
 /// the way, access changed outside Supatype (plan 3.5), and a change that drops data, fills existing
-/// rows or rewrites a large table without consent. A rename the plan no longer holds is refused too,
+/// rows, widens access or rewrites a large table without consent. A rename the plan no longer holds is refused too,
 /// and returned as an error rather than recorded: it is a stale plan, not a schema the database
 /// refused.
 fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<PreApplyRefusal>> {
@@ -1541,6 +1546,8 @@ fn refusal_before_apply(plan: &Plan<'_>, opts: &ApplyOptions) -> Result<Option<P
         RefusalReason::Destructive
     } else if !plan.diff.backfills.is_empty() {
         RefusalReason::Backfill
+    } else if plan.diff.access_changes.iter().any(|c| c.widened) {
+        RefusalReason::WidenAccess
     } else {
         RefusalReason::Rewrite
     };

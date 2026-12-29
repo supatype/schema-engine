@@ -41,6 +41,21 @@ Also changed for localized fields:
   made from the default locale's text (`hello-world`), not from the map's JSON (`en-hello-world`).
   Slugs already stored are not changed.
 
+### A push asks before it widens access to an existing table
+
+A rule changed from `Owner` to `Public` applied like any other change. The engine now refuses a push
+that lets `anon` or `authenticated` do more on a table that exists, naming the role, the verb and the
+table.
+
+- **A script that runs `supatype-engine push` without `--force`** stops on such a change. Pass
+  `--force`, or `--consent widen_access:<table>.<role>.<verb>` for each.
+- **A caller that sends exact consent keys** (`--consent`, or `consent` on `/push`) has to send these
+  too, or gets `consent_changed`.
+- Also asked about: a verb a role did not have, `tenanted` removed, and a field's rule removed or
+  widened. Narrowing access and new tables ask nothing.
+- A rule replaced by one the engine cannot order against it warns that access changed.
+- `diff` lists the changes under `accessChanges` and `consent`.
+
 ### Every project gets `supatype.increment`
 
 The next push to an existing project makes `supatype.increment(model_table, record_id, deltas,

@@ -64,6 +64,11 @@ pub struct DiffOutput {
     /// ([`backfills`]). Filled where the plan can count them; a push refuses one without consent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backfills: Vec<backfills::Backfill>,
+    /// Who may do more, or something else, on a table that exists ([`crate::access_changes`]).
+    /// Filled where the plan can read the last push's rules; a push refuses one that widens access
+    /// without consent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access_changes: Vec<crate::access_changes::AccessChange>,
     /// The snapshot tables a push makes again because their model's key changed shape, with what
     /// each holds once the plan has counted it. A table holding versions is refused without
     /// `force` ([`versions_reshape`]).
@@ -443,6 +448,7 @@ pub fn diff_with_previous(
         warnings,
         rewrites: Vec::new(),
         backfills: Vec::new(),
+        access_changes: Vec::new(),
         versions_reshapes: reshapes,
         channels,
         realtime_mode,

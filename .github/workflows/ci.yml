@@ -244,6 +244,7 @@ jobs:
             --test consent_tests \
             --test backfill_consent_tests \
             --test localized_column_tests \
+            --test widen_access_consent_tests \
             --test expect_latest_tests \
             --test baseline_versions_tests \
             --test grants_tests \

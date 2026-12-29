@@ -34,6 +34,8 @@ pub enum RefusalReason {
     Destructive,
     /// The change gives existing rows a filler value and `force` was not given.
     Backfill,
+    /// The change lets a role do more on an existing table and `force` was not given.
+    WidenAccess,
     /// The change rewrites a large table under a lock and `force` was not given.
     Rewrite,
     /// Access Supatype manages was changed outside it and `overwrite_drift` was not given.
@@ -47,6 +49,7 @@ impl RefusalReason {
         match self {
             RefusalReason::Destructive => "destructive",
             RefusalReason::Backfill => "backfill",
+            RefusalReason::WidenAccess => "widen_access",
             RefusalReason::Rewrite => "rewrite",
             RefusalReason::SecurityDrift => "security_drift",
             RefusalReason::Conflicts => "conflicts",
@@ -61,7 +64,7 @@ impl RefusalReason {
                 hints.push("supatype push --yes".into());
                 hints
             }
-            RefusalReason::Backfill | RefusalReason::Rewrite => {
+            RefusalReason::Backfill | RefusalReason::WidenAccess | RefusalReason::Rewrite => {
                 vec!["supatype push --yes".into()]
             }
             RefusalReason::SecurityDrift => vec![
@@ -117,6 +120,12 @@ pub fn named_operations(
             .map(operation_label)
             .collect(),
         RefusalReason::Backfill => diff.backfills.iter().map(|b| b.message()).collect(),
+        RefusalReason::WidenAccess => diff
+            .access_changes
+            .iter()
+            .filter(|c| c.widened)
+            .map(|c| c.message.clone())
+            .collect(),
         RefusalReason::Rewrite => diff
             .rewrites
             .iter()

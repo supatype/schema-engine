@@ -617,7 +617,7 @@ async fn removing_a_field_rule_clears_its_label() {
                 .clear();
         }
 
-        common::push(&pool, &relaxed)
+        common::push_consenting(&pool, &relaxed)
             .await
             .expect("second push applies");
 
