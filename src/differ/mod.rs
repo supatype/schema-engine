@@ -470,6 +470,14 @@ impl DiffSummary {
 }
 
 impl DiffOutput {
+    /// Whether this push drops `versions_table` and makes it again for a new key, which leaves the
+    /// old one's rows behind.
+    pub(crate) fn remakes(&self, versions_table: &str) -> bool {
+        self.versions_reshapes
+            .iter()
+            .any(|r| r.versions_table == versions_table)
+    }
+
     /// The summary and the rename candidates again, after operations were withheld: a candidate
     /// whose drop is no longer in the push is not offered.
     fn refresh(&mut self) {

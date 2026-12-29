@@ -55,7 +55,7 @@ pub async fn plan(
 }
 
 /// The name `table` has now, where the push renames it.
-fn live_name<'a>(diff: &'a DiffOutput, table: &'a str) -> &'a str {
+pub(crate) fn live_name<'a>(diff: &'a DiffOutput, table: &'a str) -> &'a str {
     diff.operations
         .iter()
         .find_map(|op| match op {

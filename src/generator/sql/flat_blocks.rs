@@ -396,17 +396,13 @@ impl BlockColumn {
                 moved = self.moved_value(&value),
                 has = self.has_flat(&value),
             )],
-            Site::Versions => vec![
-                "SET LOCAL session_replication_role = replica;".to_string(),
-                format!(
-                    "UPDATE {relation} AS t SET \"data\" = jsonb_set(t.\"data\", ARRAY[{key}], \
+            Site::Versions => super::baseline_versions::with_triggers_off(format!(
+                "UPDATE {relation} AS t SET \"data\" = jsonb_set(t.\"data\", ARRAY[{key}], \
                      {moved}) WHERE t.\"data\" ? {key} AND {has};",
-                    key = quote_literal(&self.column),
-                    moved = self.moved_value(&value),
-                    has = self.has_flat(&value),
-                ),
-                "SET LOCAL session_replication_role = origin;".to_string(),
-            ],
+                key = quote_literal(&self.column),
+                moved = self.moved_value(&value),
+                has = self.has_flat(&value),
+            )),
         }
     }
 }

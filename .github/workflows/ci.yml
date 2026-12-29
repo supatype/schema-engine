@@ -247,6 +247,7 @@ jobs:
             --test widen_access_consent_tests \
             --test expect_latest_tests \
             --test baseline_versions_tests \
+            --test drafts_keep_rows_live_tests \
             --test grants_tests \
             --test rls_convergence_tests \
             --test auth_server_migration_tests \
