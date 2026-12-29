@@ -329,7 +329,8 @@ pub fn leaving_alone(
                 }
                 // The statement goes; a comment says why, so the stored script still reads true.
                 kept.push_str(&format!(
-                    "\n-- left as it is: {key} was released or recorded again since this push\n"
+                    "\n-- left as it is: {} was released or recorded again since this push\n",
+                    crate::sql_quote::comment_text(&key.to_string())
                 ));
             }
             None => kept.push_str(&statement.sql),

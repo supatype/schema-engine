@@ -410,12 +410,13 @@ pub fn can_edit_function_sql(
     update_rule: &str,
     name: &str,
 ) -> String {
-    let matched: Vec<String> = key
+    let matched = key
         .iter()
         .map(|k| format!("{} = {}", quote_ident(&k.column), param_name(k)))
-        .collect();
+        .collect::<Vec<_>>()
+        .join(" AND ");
     let (schema_q, table_q) = (quote_ident(schema), quote_ident(table));
-    let tag = dollar_tag_among(&[&schema_q, &table_q, update_rule], "fn");
+    let tag = dollar_tag_among(&[&schema_q, &table_q, update_rule, &matched], "fn");
     format!(
         "CREATE OR REPLACE FUNCTION {helper}.{fn_q}({params})\n  \
          RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER AS ${tag}$\n    \
@@ -428,7 +429,6 @@ pub fn can_edit_function_sql(
         helper = HELPER_SCHEMA,
         fn_q = quote_ident(name),
         params = param_list(key),
-        matched = matched.join(" AND "),
         types = param_types(key),
     )
 }
@@ -498,8 +498,20 @@ pub fn sees_draft_helper_sql(
         quote_ident(versions_table),
         quote_literal(table),
     );
-    let tag = dollar_tag_among(&[&schema_q, &versions_q, &table_lit], "fn");
     let params_object = key_object_sql(key, param_name);
+    let matched = record_equals_params(key, "v.");
+    let preview = preview_allows_row(table, key, "v.");
+    let tag = dollar_tag_among(
+        &[
+            &schema_q,
+            &versions_q,
+            &table_lit,
+            &params_object,
+            &matched,
+            &preview,
+        ],
+        "fn",
+    );
     format!(
         "CREATE OR REPLACE FUNCTION {helper}.{fn_q}({params})\n  \
          RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$\n    \
@@ -519,8 +531,6 @@ pub fn sees_draft_helper_sql(
         fn_q = quote_ident(&helper_fn),
         params = param_list(key),
         types = param_types(key),
-        matched = record_equals_params(key, "v."),
-        preview = preview_allows_row(table, key, "v."),
     )
 }
 
@@ -579,7 +589,6 @@ pub fn versions_guard_trigger_sql(
     guard: &str,
 ) -> String {
     let (schema_q, versions_q) = (quote_ident(schema), quote_ident(versions_table));
-    let tag = dollar_tag_among(&[&schema_q, &versions_q], "fn");
     let restore: String = key
         .iter()
         .map(|k| {
@@ -587,6 +596,8 @@ pub fn versions_guard_trigger_sql(
             format!("    NEW.{record} := OLD.{record};\n")
         })
         .collect();
+    let numbering = record_equals_snapshot(key, "v.", "NEW");
+    let tag = dollar_tag_among(&[&schema_q, &versions_q, &restore, &numbering], "fn");
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{guard_q}() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
@@ -619,7 +630,6 @@ CREATE TRIGGER {guard_q} BEFORE INSERT OR UPDATE ON {schema_q}.{versions_q}
 "#,
         helper = HELPER_SCHEMA,
         guard_q = quote_ident(guard),
-        numbering = record_equals_snapshot(key, "v.", "NEW"),
     )
 }
 
@@ -637,11 +647,17 @@ pub fn audit_trigger_sql(
         quote_ident(versions_table),
         quote_ident(table),
     );
-    let tag = dollar_tag_among(&[&schema_q, &versions_q], "fn");
     let new_keys: Vec<String> = key
         .iter()
         .map(|k| format!("NEW.{}", quote_ident(&k.column)))
         .collect();
+    let new_keys = new_keys.join(", ");
+    let numbering = record_equals_row(key, "v.", "NEW");
+    let records = record_columns_q(key);
+    let tag = dollar_tag_among(
+        &[&schema_q, &versions_q, &new_keys, &numbering, &records],
+        "fn",
+    );
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.{audit_q}() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = {PINNED_PATH} AS ${tag}$
@@ -667,9 +683,6 @@ CREATE TRIGGER {audit_q} AFTER INSERT OR UPDATE ON {schema_q}.{table_q}
 "#,
         helper = HELPER_SCHEMA,
         audit_q = quote_ident(audit),
-        numbering = record_equals_row(key, "v.", "NEW"),
-        records = record_columns_q(key),
-        new_keys = new_keys.join(", "),
     )
 }
 

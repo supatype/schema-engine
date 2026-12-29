@@ -553,7 +553,7 @@ fn render_forward_operation_lines(f: &Forward<'_>, after: &mut AfterCommit) -> R
         );
         lines.push(format!(
             "-- [{risk_label}] {desc}",
-            desc = op_description(op)
+            desc = comment_text(&op_description(op))
         ));
         lines.push(sql);
         lines.push(String::new());
@@ -615,7 +615,7 @@ fn reshape_lines(diff: &DiffOutput, schema: &str, ast: &SchemaAst) -> Result<Vec
         if !matches!(op, Operation::ReshapeVersionsTable { .. }) {
             continue;
         }
-        lines.push(format!("-- {}", op_description(op)));
+        lines.push(format!("-- {}", comment_text(&op_description(op))));
         lines.push(render_operation(op, schema, ast)?);
         lines.push(String::new());
     }
@@ -916,6 +916,7 @@ impl Migration {
         if statements.is_empty() {
             return self;
         }
+        let header = comment_text(header);
         self.body.push(format!("-- {header}"));
         self.body.extend(statements);
         self.body.push(String::new());
@@ -2138,7 +2139,10 @@ impl CheckInputs<'_> {
         if self.localized {
             localized_check(self.validation, name, &self.pg_type, self.rich_text)
         } else {
-            self.check.map(|c| c.replace("{name}", name))
+            // CLI templates write the placeholder inside double quotes (`"{name}"`), so escape the
+            // identifier body rather than quoting it again.
+            self.check
+                .map(|c| c.replace("{name}", &name.replace('"', "\"\"")))
         }
     }
 

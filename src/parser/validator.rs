@@ -5,6 +5,7 @@ use anyhow::{bail, Result};
 use std::collections::HashSet;
 
 pub fn validate(mut ast: SchemaAst) -> Result<SchemaAst> {
+    super::identifiers::validate(&ast)?;
     let model_names: std::collections::HashSet<String> =
         ast.models.iter().map(|m| m.name.clone()).collect();
 
