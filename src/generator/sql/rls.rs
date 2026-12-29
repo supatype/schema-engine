@@ -1230,6 +1230,18 @@ pub fn generate_can_functions(ast: &SchemaAst, schema: &str) -> String {
             // nothing has to be rewritten, which is what lets a `Custom` rule's
             // raw SQL answer definitively rather than "unknown".
             let expr = access_rule_to_expr(ast, model, rule, schema);
+            // A tenanted model's restrictive tenant policies narrow every read, so
+            // `can_read_<table>` must answer the same question as the read path.
+            // `COALESCE(..., false)` gives the policy's truth table: only TRUE is
+            // admitted, where NULL is a denied comparison on a missing claim.
+            let expr = if op == "read" {
+                match crate::generator::sql::tenancy::admission_sql(ast, model, schema, "r") {
+                    Some(admits) => format!("COALESCE(({expr}) AND ({admits}), false)"),
+                    None => expr,
+                }
+            } else {
+                expr
+            };
             out.push_str(&render_can_function(
                 schema,
                 table,
