@@ -2550,12 +2550,14 @@ pub(crate) async fn finish_writer<T>(
     }
 }
 
-/// `SET LOCAL` for the writer's timeouts, so they end with its transaction: `lock_timeout` is how
+/// `SET LOCAL` for the writer's settings, so they end with its transaction: `lock_timeout` is how
 /// long each statement waits for a lock, and [`WRITER_CLIENT_CHECK`] where the server allows it.
+/// `standard_conforming_strings` is set here too, for a pool that `db::connect` did not open.
 async fn bound_writer(tx: &mut PgConnection, lock_timeout: &str) -> Result<()> {
     sqlx::query(
         "SELECT set_config('idle_in_transaction_session_timeout', $1, true),
-                set_config('lock_timeout', $2, true)",
+                set_config('lock_timeout', $2, true),
+                set_config('standard_conforming_strings', 'on', true)",
     )
     .bind(WRITER_IDLE_TIMEOUT)
     .bind(lock_timeout)
