@@ -100,12 +100,15 @@ fn write_rule_trigger_label(kind: &str) -> String {
 /// The first 8 hex characters of the SHA-256 of `text`: what a generated name carries so that two
 /// that would otherwise match still differ, and the same text always gets the same one.
 pub fn short_hash(text: &str) -> String {
+    hash_start(text, 8)
+}
+
+/// The first `digits` hex characters of the SHA-256 of `text`.
+pub fn hash_start(text: &str, digits: usize) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .take(4)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let mut hash = hex::encode(Sha256::digest(text.as_bytes()));
+    hash.truncate(digits);
+    hash
 }
 
 /// Postgres's `makeObjectName`: `name1_name2_label`, fitted to the identifier limit the way

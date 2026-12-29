@@ -291,6 +291,7 @@ jobs:
             --test policy_loop_tests \
             --test self_table_rules_tests \
             --test member_of_tests \
+            --test mask_inline_tests \
             --test tenanted_tests \
             --test ownership_evidence_tests \
             --test owner_scalar_field_tests \

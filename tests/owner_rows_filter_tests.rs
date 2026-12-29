@@ -1,4 +1,5 @@
-//! An `Owner` rule through a relation, inside the `where` of a `Rows` membership source.
+//! An `Owner` rule through a relation, as a field's own rule and inside the `where` of a `Rows`
+//! membership source.
 //!
 //! The owner test reads the related model's table, and named it unqualified. A tier 2 set helper
 //! runs with an empty `search_path`, so the table could not be found and every read of the masked
@@ -30,25 +31,28 @@ fn model(name: &str, table: &str, fields: Value, access: Value) -> Value {
                              "platform": { "access": access } } })
 }
 
-/// A team its owner reads; a project owned through its team (`Owner<"team">`); and a task whose
+/// A team everyone reads, so only the rule under test tells its owner apart; a project owned through its team (`Owner<"team">`); and a task whose
 /// `secret` is readable where its project is one of the caller's: `In<project_id, Rows<ow_project,
-/// id, where: Owner<"team">>>`.
+/// id, where: Owner<"team">>>`. And a memo everyone reads, whose `body` is its team's owner's:
+/// `Owner<"team">` as the field rule itself.
 fn fixture() -> SchemaAst {
     let owner_id = json!({ "kind": "uuid", "required": true,
                            "annotations": { "db": { "pgType": "UUID", "unique": false,
                                                      "authUserId": true } } });
+    let team_link = json!({ "kind": "relation", "cardinality": "belongsTo", "target": "OwTeam",
+                            "annotations": { "db": { "foreignKey": "team_id" } } });
     let team = model(
         "OwTeam",
         "ow_team",
         json!({ "id": uuid_key(), "owner_id": owner_id }),
-        json!({ "read": { "type": "owner", "field": "owner_id" } }),
+        json!({ "read": { "type": "public" },
+                "update": { "type": "owner", "field": "owner_id" } }),
     );
     let project = model(
         "OwProject",
         "ow_project",
         json!({ "id": uuid_key(), "name": column("text", "TEXT"),
-                "team": { "kind": "relation", "cardinality": "belongsTo", "target": "OwTeam",
-                          "annotations": { "db": { "foreignKey": "team_id" } } } }),
+                "team": team_link }),
         json!({ "read": { "type": "owner", "field": "team" } }),
     );
     let mine = json!({ "type": "in", "column": "project_id", "source": {
@@ -61,7 +65,14 @@ fn fixture() -> SchemaAst {
                 "secret": column("text", "TEXT") }),
         json!({ "read": { "type": "public" }, "fields": { "secret": { "read": mine } } }),
     );
-    let doc = json!({ "astVersion": 2, "models": [team, project, task] }).to_string();
+    let memo = model(
+        "OwMemo",
+        "ow_memo",
+        json!({ "id": uuid_key(), "body": column("text", "TEXT"), "team": team_link }),
+        json!({ "read": { "type": "public" },
+                "fields": { "body": { "read": { "type": "owner", "field": "team" } } } }),
+    );
+    let doc = json!({ "astVersion": 2, "models": [team, project, task, memo] }).to_string();
     parser::parse(&doc).expect("the fixture parses")
 }
 
@@ -76,7 +87,10 @@ async fn pushed(pool: &sqlx::PgPool) {
          INSERT INTO public.ow_project (id, name, team_id) VALUES
            ('{A}', 'pa', '{A}'), ('{B}', 'pb', '{B}');
          INSERT INTO public.ow_task (id, project_id, secret) VALUES
-           (gen_random_uuid(), '{A}', 'sa'), (gen_random_uuid(), '{B}', 'sb');"
+           (gen_random_uuid(), '{A}', 'sa'), (gen_random_uuid(), '{B}', 'sb');
+         INSERT INTO public.ow_memo (id, team_id, body) VALUES
+           (gen_random_uuid(), '{A}', 'ma'), (gen_random_uuid(), '{B}', 'mb'),
+           (gen_random_uuid(), NULL, 'nobody');"
     ))
     .execute(pool)
     .await
@@ -130,6 +144,26 @@ async fn reads_as_owners(pool: &sqlx::PgPool, tasks: &str, projects: &str) {
     }
 }
 
+/// What A and B each read of the memos' bodies through `memos`: their own team's, and never one
+/// with no team.
+async fn reads_own_memos(pool: &sqlx::PgPool, memos: &str) {
+    let bodies = format!("SELECT body FROM {memos} ORDER BY body NULLS LAST");
+    for (sub, body) in [(A, "ma"), (B, "mb")] {
+        let read = as_caller(pool, sub, &bodies)
+            .await
+            .unwrap_or_else(|e| panic!("{sub}: the masked column could not be read: {e}"));
+        assert_eq!(
+            read,
+            [
+                json!({ "body": body }),
+                json!({ "body": null }),
+                json!({ "body": null })
+            ],
+            "{sub} reads their own team's memo only"
+        );
+    }
+}
+
 /// A second push of the fixture plans nothing: the qualified table is not read back as a change.
 async fn converged(pool: &sqlx::PgPool) {
     let ast = fixture();
@@ -162,6 +196,30 @@ async fn an_owner_through_relation_filter_masks_under_tier_one() {
         }
         pushed(&pool).await;
         reads_as_owners(&pool, "public.ow_task", "public.ow_project").await;
+        converged(&pool).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_owner_through_relation_field_rule_masks_under_tier_two() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool).await;
+        reads_own_memos(&pool, "api.ow_memo").await;
+        converged(&pool).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_owner_through_relation_field_rule_masks_under_tier_one() {
+    common::with_integration_pool(|pool| async move {
+        if !common::mask_extension_available(&pool).await {
+            eprintln!("SKIP: this image cannot load supatype_mask, so there is no tier 1");
+            return;
+        }
+        pushed(&pool).await;
+        reads_own_memos(&pool, "public.ow_memo").await;
         converged(&pool).await;
     })
     .await;

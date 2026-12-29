@@ -147,13 +147,23 @@ pub fn policy_expr(
     min_role: Option<&str>,
     table: Option<&str>,
 ) -> String {
-    let Ok(members) = membership::resolve(ast, table) else {
-        return "FALSE".to_string();
-    };
+    match membership::resolve(ast, table) {
+        Ok(members) => in_groups(row, column, &groups_call(&members, min_role)),
+        Err(_) => "FALSE".to_string(),
+    }
+}
+
+/// The call answering which groups the caller belongs to, at `min_role` or above.
+pub(crate) fn groups_call(members: &Members<'_>, min_role: Option<&str>) -> String {
+    let function = quote_qualified(CLAIMS_SCHEMA, &groups_function_name(members.table()));
+    let argument = min_role.map(quote_literal).unwrap_or_default();
+    format!("{function}({argument})")
+}
+
+/// Whether `row`'s `column` is one of the groups the call `groups` returns.
+pub(crate) fn in_groups(row: &str, column: &str, groups: &str) -> String {
     // Qualified with the row's own name, as `Rows` membership is: the column then cannot bind
     // to a same-named one inside a subquery the expression is later placed in.
     let own = format!("{}.{}", quote_ident(row), quote_ident(column));
-    let function = quote_qualified(CLAIMS_SCHEMA, &groups_function_name(members.table()));
-    let argument = min_role.map(quote_literal).unwrap_or_default();
-    format!("{own} = ANY (ARRAY(SELECT {function}({argument})))")
+    format!("{own} = ANY (ARRAY(SELECT {groups}))")
 }
