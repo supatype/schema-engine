@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.1](https://github.com/supatype/schema-engine/compare/v0.20.0...v0.20.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep rows published when a push turns drafts on ([#212](https://github.com/supatype/schema-engine/issues/212)) ([7b35c5b](https://github.com/supatype/schema-engine/commit/7b35c5bd4a6069608e8e4f984688849d859b6399))
+* preview links read only the current drafts ([#213](https://github.com/supatype/schema-engine/issues/213)) ([861141e](https://github.com/supatype/schema-engine/commit/861141e001ba988bcc50f638bd4b946d5d10ed1e))
+
+
+### Performance
+
+* **access:** read masked fields with one lookup instead of one per row ([#210](https://github.com/supatype/schema-engine/issues/210)) ([5dfb9e8](https://github.com/supatype/schema-engine/commit/5dfb9e8c70dc9540acd6642ac6443e933f966575))
+
 ## [0.20.0](https://github.com/supatype/schema-engine/compare/v0.19.0...v0.20.0) (2026-12-29)
 
 
