@@ -67,7 +67,7 @@ pub fn validate_pg_type(raw: &str) -> Result<()> {
         bail!("is not a type name");
     }
 
-    if tokens.iter().any(|t| *t == Tok::Punct('.')) {
+    if tokens.contains(&Tok::Punct('.')) {
         validate_qualified(&tokens)
     } else {
         validate_unqualified(&tokens)
