@@ -21,6 +21,8 @@ pub mod access_summary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod adopt;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod backfills;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod baseline_versions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod database_owner;

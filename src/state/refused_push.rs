@@ -32,6 +32,8 @@ pub const REFUSED: &str = "refused";
 pub enum RefusalReason {
     /// The change drops data and `force` was not given.
     Destructive,
+    /// The change gives existing rows a filler value and `force` was not given.
+    Backfill,
     /// The change rewrites a large table under a lock and `force` was not given.
     Rewrite,
     /// Access Supatype manages was changed outside it and `overwrite_drift` was not given.
@@ -44,6 +46,7 @@ impl RefusalReason {
     pub fn as_str(self) -> &'static str {
         match self {
             RefusalReason::Destructive => "destructive",
+            RefusalReason::Backfill => "backfill",
             RefusalReason::Rewrite => "rewrite",
             RefusalReason::SecurityDrift => "security_drift",
             RefusalReason::Conflicts => "conflicts",
@@ -58,7 +61,9 @@ impl RefusalReason {
                 hints.push("supatype push --yes".into());
                 hints
             }
-            RefusalReason::Rewrite => vec!["supatype push --yes".into()],
+            RefusalReason::Backfill | RefusalReason::Rewrite => {
+                vec!["supatype push --yes".into()]
+            }
             RefusalReason::SecurityDrift => vec![
                 "supatype push --overwrite-drift".into(),
                 "supatype doctor --rebaseline --accept-access-drift".into(),
@@ -111,6 +116,7 @@ pub fn named_operations(
             .filter(|op| *crate::differ::risk_of(op) == Risk::Destructive)
             .map(operation_label)
             .collect(),
+        RefusalReason::Backfill => diff.backfills.iter().map(|b| b.message()).collect(),
         RefusalReason::Rewrite => diff
             .rewrites
             .iter()

@@ -32,7 +32,7 @@ const LEDGER_KEY: &[&str] = &["kind", "schema_name", "parent", "name"];
 /// How `supatype migrate` was asked to write its file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
-    /// Allow destructive operations, and rewrites of large tables.
+    /// Allow destructive operations, filling existing rows, and rewrites of large tables.
     pub force: bool,
     /// Rehearse the push, under its locks, so the file also records the history and the ledger.
     pub record: bool,
