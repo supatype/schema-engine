@@ -90,6 +90,32 @@ fn localized_helpers() -> String {
             ));
         }
     }
+    // What a kind allows (a pattern, a set of values), asked of each locale's value.
+    for (name, arg, test) in [
+        ("matches", "pattern text", "value ~* pattern"),
+        ("in", "allowed text[]", "value = ANY (allowed)"),
+    ] {
+        out.push(format!(
+            "CREATE OR REPLACE FUNCTION {HELPER_SCHEMA}.localized_{name}(v jsonb, {arg})\n\
+             RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$\n\
+             \x20 SELECT bool_and({test}) FROM jsonb_each_text(v)\n\
+             $fn$;"
+        ));
+    }
+    // Text becoming a locale map, when a column is made localized: `v` as `locale`'s value, or `v`
+    // itself where it is a map already. A TEXT column under a localized field takes the map an API
+    // client writes and keeps its JSON text.
+    out.push(format!(
+        "CREATE OR REPLACE FUNCTION {HELPER_SCHEMA}.localized_from_text(v text, locale text)\n\
+         RETURNS jsonb LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE STRICT AS $fn$\n\
+         BEGIN\n\
+         \x20 IF jsonb_typeof(v::jsonb) = 'object' THEN RETURN v::jsonb; END IF;\n\
+         \x20 RETURN jsonb_build_object(locale, v);\n\
+         EXCEPTION WHEN data_exception THEN\n\
+         \x20 RETURN jsonb_build_object(locale, v);\n\
+         END;\n\
+         $fn$;"
+    ));
     out.join("\n\n")
 }
 
@@ -107,8 +133,9 @@ mod tests {
             "a helper that is not IMMUTABLE cannot be called from a CHECK, and one that is not \
              STRICT would treat a NULL column as out of bounds:\n{sql}"
         );
-        // richtext_text plus five measures in two directions.
-        assert_eq!(count, 11, "unexpected helper count:\n{sql}");
+        // richtext_text, five measures in two directions, the pattern and value checks, and the
+        // conversion from text.
+        assert_eq!(count, 14, "unexpected helper count:\n{sql}");
     }
 
     #[test]

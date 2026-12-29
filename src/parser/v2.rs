@@ -1099,23 +1099,17 @@ fn serialize_field(field: &FieldAst) -> Value {
                 "required": j.required,
                 "annotations": j.annotations,
             });
-            if j.localized {
-                v["localized"] = Value::Bool(true);
-            }
             if let Some(ts_type) = &j.ts_type {
                 v["tsType"] = Value::String(ts_type.clone());
             }
             v
         }
         FieldAst::Button(b) => {
-            let mut v = serde_json::json!({
+            let v = serde_json::json!({
                 "kind": "button",
                 "required": b.required,
                 "annotations": b.annotations,
             });
-            if b.localized {
-                v["localized"] = Value::Bool(true);
-            }
             v
         }
         FieldAst::Decimal(d) => serde_json::json!({
@@ -1212,7 +1206,17 @@ fn serialize_field(field: &FieldAst) -> Value {
         FieldAst::Publishable => serde_json::json!({ "kind": "publishable" }),
         FieldAst::SoftDelete => serde_json::json!({ "kind": "softDelete" }),
     };
-    with_default(v, field)
+    with_localized(with_default(v, field), field)
+}
+
+/// `v` saying whether `field` is localized, for every kind that can be. A kind that dropped it was
+/// read back from the stored schema as a plain field, so a push making the field plain did not know
+/// its column held a locale map and kept the map's JSON as the value.
+fn with_localized(mut v: Value, field: &FieldAst) -> Value {
+    if crate::parser::accessors::is_localized(field) {
+        v["localized"] = Value::Bool(true);
+    }
+    v
 }
 
 /// `v` with the default `field` declares. Every kind that renders a default round-trips it; the
@@ -1246,9 +1250,6 @@ fn scalar_to_v2(kind: &str, s: &ScalarFieldAst) -> Value {
     }
     if let Some(ref t) = s.template {
         v["template"] = Value::String(t.clone());
-    }
-    if s.localized {
-        v["localized"] = Value::Bool(true);
     }
     v
 }

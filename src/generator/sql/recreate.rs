@@ -215,6 +215,17 @@ impl ColumnSite<'_> {
             .collect()
     }
 
+    /// The drop of each of the engine's constraints on the column that the reconcile replaces or
+    /// removes in this push.
+    pub(super) fn drop_replaced_checks(&self) -> Vec<String> {
+        self.dependencies
+            .iter()
+            .filter(|dep| dep.kind == "constraint" && dep.table == self.table)
+            .filter(|dep| !self.reconciled.restores(self.schema, dep))
+            .map(|dep| drop_dependency_sql(self.schema, dep))
+            .collect()
+    }
+
     /// An error naming every view, and every dependent in another schema, in the way of `change`
     /// that is not the engine's: the push cannot drop and make those again, so it stops before it
     /// changes anything.

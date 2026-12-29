@@ -16,6 +16,31 @@ refuses it without consent, naming the column, the number of rows and the value.
 - An empty table, an optional field and a field with a default ask nothing, as before.
 - `diff` lists the columns under `backfills` and `consent`.
 
+### Localized slug, enum and decimal columns become JSONB
+
+A localized field holds one value per locale in a `JSONB` column. A localized slug, enum or decimal
+was made as `TEXT` or `NUMERIC` instead. The next push converts it:
+
+- The value goes under the default locale: `'low'` becomes `{"en": "low"}`, `12.50` becomes
+  `{"en": "12.50"}`. A slug column that already holds a locale map as text becomes that map. `NULL`
+  stays `NULL`.
+- The declared default and the check on an enum's values are written again for the new type. An
+  enum's values are checked in every locale.
+- The change is `cautious`, so a push asks, and it rewrites the table.
+- SQL, functions and rules that read such a column as text or a number need a locale:
+  `stage ->> 'en'`.
+
+A project with a localized enum could not push again after the push that made it, because this
+conversion failed. It can now.
+
+Also changed for localized fields:
+
+- An email or URL field, and any field with a default, can be pushed. The default is the default
+  locale's value.
+- A localized slug is made from its source in each locale. A plain slug of a localized source is
+  made from the default locale's text (`hello-world`), not from the map's JSON (`en-hello-world`).
+  Slugs already stored are not changed.
+
 ### Every project gets `supatype.increment`
 
 The next push to an existing project makes `supatype.increment(model_table, record_id, deltas,

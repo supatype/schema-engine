@@ -3,6 +3,7 @@ use crate::generator::sql::column_conversion::{
     self, needs_backfill_warning, plan_type_conversion, required_field_existing_table_warning,
     supports_kind_data_migration, ConversionStrategyKind,
 };
+use crate::generator::sql::migration::column_default_sql;
 use crate::introspector::constraints::{DbConstraint, DbConstraintType};
 use crate::introspector::dependents::{DbColumnDependent, DependentKind};
 use crate::introspector::tables::{DbColumn, DbTable};
@@ -460,6 +461,12 @@ fn detect_changes(
             "to_pg": pg_type,
             "safe_widening": safe
         });
+        // `udt_name` leaves out a number's size, which a rollback puts back.
+        if let ("numeric", Some(p), Some(s)) =
+            (actual, db_col.numeric_precision, db_col.numeric_scale)
+        {
+            type_change["from_pg"] = json!(format!("NUMERIC({p}, {s})"));
+        }
         if let Some(k) = to_kind {
             type_change["to_kind"] = json!(k);
         }
@@ -494,6 +501,18 @@ fn detect_changes(
             if from != to && supports_kind_data_migration(from, to) {
                 changes.insert("kind_change".into(), json!({ "from": from, "to": to }));
             }
+        }
+    }
+
+    // A default is written for the type the column had: it goes before the type changes and comes
+    // back written for the new one. Localized defaults are not otherwise compared.
+    if changes.contains_key("localization") {
+        let to = column_default_sql(field, default_locale);
+        if db_col.default.is_some() || to.is_some() {
+            changes.insert(
+                "default".into(),
+                json!({ "from": db_col.default, "to": to }),
+            );
         }
     }
 

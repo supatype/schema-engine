@@ -243,6 +243,7 @@ jobs:
             --test flat_blocks_push_tests \
             --test consent_tests \
             --test backfill_consent_tests \
+            --test localized_column_tests \
             --test expect_latest_tests \
             --test baseline_versions_tests \
             --test grants_tests \

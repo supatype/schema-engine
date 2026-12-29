@@ -342,6 +342,26 @@ RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
   SELECT bool_and(value::timestamptz >= n::timestamptz) FROM jsonb_each_text(v)
 $fn$;
 
+CREATE OR REPLACE FUNCTION _supatype.localized_matches(v jsonb, pattern text)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+  SELECT bool_and(value ~* pattern) FROM jsonb_each_text(v)
+$fn$;
+
+CREATE OR REPLACE FUNCTION _supatype.localized_in(v jsonb, allowed text[])
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+  SELECT bool_and(value = ANY (allowed)) FROM jsonb_each_text(v)
+$fn$;
+
+CREATE OR REPLACE FUNCTION _supatype.localized_from_text(v text, locale text)
+RETURNS jsonb LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+BEGIN
+  IF jsonb_typeof(v::jsonb) = 'object' THEN RETURN v::jsonb; END IF;
+  RETURN jsonb_build_object(locale, v);
+EXCEPTION WHEN data_exception THEN
+  RETURN jsonb_build_object(locale, v);
+END;
+$fn$;
+
 -- Blocks validators (idempotent)
 CREATE SCHEMA IF NOT EXISTS _supatype;
 
@@ -438,14 +458,14 @@ CREATE TABLE IF NOT EXISTS "public"."every_localised" (
     "boolean_loc" JSONB,
     "datetime_loc" JSONB,
     "uuid_loc" JSONB,
-    "email_loc" JSONB CONSTRAINT "every_localised_email_loc_check" CHECK ("email_loc" ~* '^[^@]+@[^@]+\.[^@]+$'),
+    "email_loc" JSONB CONSTRAINT "every_localised_email_loc_check" CHECK (_supatype.localized_matches("email_loc", '^[^@]+@[^@]+\.[^@]+$')),
     "bigInt_loc" JSONB,
     "bytes_loc" JSONB,
     "smallInt_loc" JSONB,
     "date_loc" JSONB,
     "timestamp_loc" JSONB,
     "money_loc" JSONB,
-    "url_loc" JSONB CONSTRAINT "every_localised_url_loc_check" CHECK ("url_loc" ~* '^https?://'),
+    "url_loc" JSONB CONSTRAINT "every_localised_url_loc_check" CHECK (_supatype.localized_matches("url_loc", '^https?://')),
     "ip_loc" JSONB,
     "cidr_loc" JSONB,
     "macaddr_loc" JSONB,
@@ -454,11 +474,11 @@ CREATE TABLE IF NOT EXISTS "public"."every_localised" (
     "tsVector_loc" TSVECTOR,
     "xml_loc" JSONB,
     "color_loc" JSONB,
-    "slug_loc" TEXT CONSTRAINT "every_localised_slug_loc_key" UNIQUE,
-    "enum_loc" TEXT CONSTRAINT "every_localised_enum_loc_check" CHECK ("enum_loc" IN ('a', 'b', 'c')),
+    "slug_loc" JSONB CONSTRAINT "every_localised_slug_loc_key" UNIQUE,
+    "enum_loc" JSONB CONSTRAINT "every_localised_enum_loc_check" CHECK (_supatype.localized_in("enum_loc", ARRAY['a', 'b', 'c']::text[])),
     "json_loc" JSONB,
     "button_loc" JSONB,
-    "decimal_loc" NUMERIC(18, 4),
+    "decimal_loc" JSONB,
     "image_loc" JSONB,
     "file_loc" JSONB,
     "blocks_loc" JSONB CONSTRAINT "every_localised_blocks_loc_bounds" CHECK ("_supatype"."blocks_every_localised_blocks_loc_valid_a53e83e3"("blocks_loc"))
@@ -1237,15 +1257,30 @@ $$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION _platform.set_every_localised_slug_loc()
 RETURNS TRIGGER AS $$
+DECLARE
+  source jsonb := jsonb_build_object('en', NEW."text_plain"::TEXT);
+  was jsonb;
+  slugs jsonb := COALESCE(NEW."slug_loc", '{}'::jsonb);
+  locale text;
 BEGIN
-  IF NEW."slug_loc" IS NULL OR BTRIM(NEW."slug_loc"::TEXT) = '' THEN
-    NEW."slug_loc" = _platform.slugify(NEW."text_plain"::TEXT);
-  ELSIF TG_OP = 'UPDATE' THEN
-    IF NEW."text_plain" IS DISTINCT FROM OLD."text_plain" THEN
-      IF OLD."slug_loc" IS NOT DISTINCT FROM _platform.slugify(OLD."text_plain"::TEXT) THEN
-        NEW."slug_loc" = _platform.slugify(NEW."text_plain"::TEXT);
-      END IF;
+  IF jsonb_typeof(source) IS DISTINCT FROM 'object' OR jsonb_typeof(slugs) <> 'object' THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    was := jsonb_build_object('en', OLD."text_plain"::TEXT);
+  END IF;
+  FOR locale IN SELECT jsonb_object_keys(source) LOOP
+    IF source ->> locale IS NOT NULL AND (
+      COALESCE(BTRIM(slugs ->> locale), '') = ''
+      OR (TG_OP = 'UPDATE'
+          AND source ->> locale IS DISTINCT FROM was ->> locale
+          AND OLD."slug_loc" ->> locale = _platform.slugify(was ->> locale))
+    ) THEN
+      slugs := slugs || jsonb_build_object(locale, _platform.slugify(source ->> locale));
     END IF;
+  END LOOP;
+  IF slugs <> '{}'::jsonb THEN
+    NEW."slug_loc" := slugs;
   END IF;
   RETURN NEW;
 END;

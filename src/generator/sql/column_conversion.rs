@@ -396,10 +396,14 @@ pub fn plan_type_conversion(
                 .and_then(|v| v.as_str())
                 .unwrap_or("en");
             let (locale, col) = (quote_literal(locale), quote_ident(column));
-            let using = if direction == "add" {
-                format!("jsonb_build_object({locale}, {col}::text)")
+            let using = if direction != "add" {
+                format!("({col}->>{locale})::{to_pg}")
+            } else if matches!(target_field, FieldAst::Slug(_)) {
+                format!("_supatype.localized_from_text({col}::text, {locale})")
             } else {
-                format!("({col}->>{locale})::text")
+                format!(
+                    "CASE WHEN {col} IS NOT NULL THEN jsonb_build_object({locale}, {col}::text) END"
+                )
             };
             return ConversionStrategy {
                 kind: ConversionStrategyKind::TransformCast,

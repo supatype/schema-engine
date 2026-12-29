@@ -1502,7 +1502,12 @@ pub fn added_column_filler(
     if adds_tenant_column(ast, table, column) {
         return None;
     }
-    add_column_backfill_default(field)
+    let filler = add_column_backfill_default(field)?;
+    if !crate::parser::accessors::is_localized(field) {
+        return Some(filler);
+    }
+    let locale = ast.effective_default_locale();
+    Some(super::localized::filler_sql(field, &filler, locale))
 }
 
 /// The tenant column added to a table that already exists: nullable and without its default
@@ -1893,11 +1898,7 @@ fn column_def(
         }
         FieldAst::Email(f) => {
             let mut def = scalar_col(names, table, name, inline_key, "TEXT", f, false);
-            def.push_str(&format!(
-                " CONSTRAINT {} CHECK ({})",
-                quote_ident(&names.type_check(table, name)),
-                super::type_checks::email_check_expr(name)
-            ));
+            def.push_str(&render_type_check(names, table, name, field));
             Ok(def)
         }
         FieldAst::Integer(f) => Ok(scalar_col(
@@ -1963,11 +1964,7 @@ fn column_def(
         )),
         FieldAst::Url(f) => {
             let mut def = scalar_col(names, table, name, inline_key, "TEXT", f, false);
-            def.push_str(&format!(
-                " CONSTRAINT {} CHECK ({})",
-                quote_ident(&names.type_check(table, name)),
-                super::type_checks::url_check_expr(name)
-            ));
+            def.push_str(&render_type_check(names, table, name, field));
             Ok(def)
         }
         FieldAst::Ip(f) => Ok(scalar_col(names, table, name, inline_key, "INET", f, false)),
@@ -2000,21 +1997,18 @@ fn column_def(
             let unique = unique_clause(names, table, name, f.unique);
             let req = if f.required { " NOT NULL" } else { "" };
             let check = render_check(names, table, name, field);
-            Ok(format!("{qname} TEXT{req}{unique}{check}"))
+            let pg = field_pg_type(field);
+            Ok(format!("{qname} {pg}{req}{unique}{check}"))
         }
         FieldAst::Enum(f) => {
             let req = if f.required { " NOT NULL" } else { "" };
             let uniq = unique_clause(names, table, name, f.unique);
-            let default = f
-                .default
-                .as_ref()
-                .map(|d| format!(" DEFAULT {}", quote_literal(d)))
+            let default = column_default_sql(field, &names.default_locale)
+                .map(|d| format!(" DEFAULT {d}"))
                 .unwrap_or_default();
-            let check_name = quote_ident(&names.type_check(table, name));
-            let check = super::type_checks::enum_check_expr(name, &f.values);
-            Ok(format!(
-                "{qname} TEXT{req}{uniq} CONSTRAINT {check_name} CHECK ({check}){default}"
-            ))
+            let check = render_type_check(names, table, name, field);
+            let pg = field_pg_type(field);
+            Ok(format!("{qname} {pg}{req}{uniq}{check}{default}"))
         }
         FieldAst::Json(f) | FieldAst::Button(f) => {
             let req = if f.required { " NOT NULL" } else { "" };
@@ -2023,13 +2017,11 @@ fn column_def(
             Ok(format!("{qname} JSONB{req}{default}{check}"))
         }
         FieldAst::Decimal(f) => {
-            let pg = match (f.precision, f.scale) {
-                (Some(p), Some(s)) => format!("NUMERIC({p}, {s})"),
-                (Some(p), None) => format!("NUMERIC({p})"),
-                _ => "NUMERIC".into(),
-            };
+            let pg = field_pg_type(field);
             let req = if f.required { " NOT NULL" } else { "" };
-            let default = default_clause(field);
+            let default = column_default_sql(field, &names.default_locale)
+                .map(|d| format!(" DEFAULT {d}"))
+                .unwrap_or_default();
             let check = render_check(names, table, name, field);
             Ok(format!("{qname} {pg}{req}{default}{check}"))
         }
@@ -2224,6 +2216,18 @@ fn render_check(names: &ObjectNames, table: &str, name: &str, field: &FieldAst) 
         .unwrap_or_default()
 }
 
+/// The named `CONSTRAINT ... CHECK (...)` clause a column's type carries, or empty.
+fn render_type_check(names: &ObjectNames, table: &str, name: &str, field: &FieldAst) -> String {
+    super::type_checks::type_check_expr(name, field)
+        .map(|expr| {
+            format!(
+                " CONSTRAINT {} CHECK ({expr})",
+                quote_ident(&names.type_check(table, name))
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// Which `_supatype.localized_*` family bounds this column.
 ///
 /// Read from the bounds themselves rather than from the field variant: the CLI has already decided
@@ -2332,6 +2336,9 @@ fn scalar_col(
         .map(|d| {
             let expr = if rich_text {
                 rich_text_default_sql(d).unwrap_or_else(|| render_default(d))
+            } else if f.localized {
+                let exact = pg_type.starts_with("NUMERIC");
+                super::localized::default_sql(d, &names.default_locale, exact)
             } else {
                 render_default(d)
             };
@@ -2412,6 +2419,35 @@ pub(crate) fn declared_default_sql(field: &FieldAst) -> Option<String> {
         FieldAst::Geo(_) => render_geo_default(default),
         _ => render_default(default),
     })
+}
+
+/// The default a column of `field` is created with, or given when it is made localized or plain
+/// again, in a schema whose default locale is `locale`.
+pub(crate) fn column_default_sql(field: &FieldAst, locale: &str) -> Option<String> {
+    if let FieldAst::Enum(f) = field {
+        let default = DefaultValueAst::Value {
+            value: serde_json::Value::String(f.default.clone()?),
+        };
+        return Some(if f.localized {
+            super::localized::default_sql(&default, locale, false)
+        } else {
+            render_default(&default)
+        });
+    }
+    if !crate::parser::accessors::is_localized(field) {
+        return declared_default_sql(field);
+    }
+    let default = crate::parser::ast::declared_default(field)?;
+    match field {
+        // Declared as the column holds them: a document, and the JSON text of the whole map.
+        FieldAst::RichText(_) => {
+            return rich_text_default_sql(default).or_else(|| Some(render_default(default)))
+        }
+        FieldAst::Json(_) | FieldAst::Button(_) => return declared_default_sql(field),
+        _ => {}
+    }
+    let exact = matches!(field, FieldAst::Decimal(_) | FieldAst::Money(_));
+    Some(super::localized::default_sql(default, locale, exact))
 }
 
 /// A geography column's default: its text through `ST_GeogFromText`, not as a `geography` literal.
@@ -2498,6 +2534,9 @@ pub(super) fn alter_column_sql(
     stmts.extend(kind_change_pre_update(
         schema, table, column, field, changes,
     ));
+    if changes.get("localization").is_some() {
+        stmts.extend(before_localization_changes(site, changes));
+    }
     if let Some(retype) = retype_sql(schema, table, column, &strategy, changes) {
         stmts.push(retype_column_sql(site, retype)?);
     }
@@ -2516,6 +2555,20 @@ pub(super) fn alter_column_sql(
         stmts.push(default_sql(schema, table, column, default.get("to")));
     }
     Ok(stmts.join("\n"))
+}
+
+/// What is dropped before a column is made localized or plain again, because it is written for the
+/// type the column is leaving and Postgres refuses the change over it: the default, which
+/// `changes` sets again after, and the engine's checks that this push replaces.
+fn before_localization_changes(site: &ColumnSite<'_>, changes: &serde_json::Value) -> Vec<String> {
+    let had_default = changes
+        .get("default")
+        .is_some_and(|d| d.get("from").is_some_and(|from| !from.is_null()));
+    let default = had_default.then(|| default_sql(site.schema, site.table, site.column, None));
+    default
+        .into_iter()
+        .chain(site.drop_replaced_checks())
+        .collect()
 }
 
 /// The data fix a change of field kind needs before the column changes, if any.
