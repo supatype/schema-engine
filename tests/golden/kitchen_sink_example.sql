@@ -1198,6 +1198,32 @@ CREATE OR REPLACE FUNCTION _supatype.preview_allows(target_model text, target_re
     ) c;
   $fn$;
 
+CREATE OR REPLACE FUNCTION _supatype.preview_reads_version(p_table text, p_record text, p_version integer)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    entry record;
+    newer boolean;
+  BEGIN
+    IF _supatype.preview_allows(p_table, p_record) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+    SELECT m."schema_name", m."versions_table", m."primary_key_type" INTO entry
+      FROM _supatype.versioned_models m WHERE m."table_name" = p_table AND m."drafts";
+    IF NOT FOUND THEN
+      RETURN false;
+    END IF;
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v."record_id" = $1::%s AND v."version" > $2)',
+      entry."schema_name", entry."versions_table", entry."primary_key_type")
+      INTO newer USING p_record, p_version;
+    RETURN NOT newer;
+  END;
+  $fn$;
+
+REVOKE ALL ON FUNCTION _supatype.preview_reads_version(text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.preview_reads_version(text, text, integer)
+  TO anon, authenticated, service_role;
+
 CREATE TABLE IF NOT EXISTS _supatype.versioned_models (
     "table_name" TEXT PRIMARY KEY,
     "schema_name" TEXT NOT NULL,
@@ -2654,7 +2680,7 @@ CREATE POLICY "page_versions_select" ON "public"."page_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows('page', "record_id"::text)
+    OR (_supatype.preview_allows('page', "record_id"::text) AND _supatype.preview_reads_version('page', "record_id"::text, "version"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."page_versions" FROM anon;
@@ -2798,7 +2824,7 @@ CREATE POLICY "speaker_versions_select" ON "public"."speaker_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows('speaker', "record_id"::text)
+    OR (_supatype.preview_allows('speaker', "record_id"::text) AND _supatype.preview_reads_version('speaker', "record_id"::text, "version"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."speaker_versions" FROM anon;
@@ -2942,7 +2968,7 @@ CREATE POLICY "talk_versions_select" ON "public"."talk_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows('talk', "record_id"::text)
+    OR (_supatype.preview_allows('talk', "record_id"::text) AND _supatype.preview_reads_version('talk', "record_id"::text, "version"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."talk_versions" FROM anon;

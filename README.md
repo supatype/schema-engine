@@ -331,7 +331,8 @@ keys, indexes, access rules and realtime on the model's table are therefore unto
 lets a published version stay live while an unpublished newer one exists.
 
 Draft visibility is not the model's `read` rule and not its `update` rule. It is the record's
-creator, plus the Studio roles the project nominates, plus the bearer of a signed preview link. See
+creator, plus the Studio roles the project nominates, plus the bearer of a signed preview link, who
+reads the newest version only and nothing of a model without drafts. See
 `src/generator/sql/versions.rs`.
 
 On a model with drafts the live row changes only by publishing. An edit is saved as a draft with

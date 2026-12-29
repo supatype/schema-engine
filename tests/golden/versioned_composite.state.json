@@ -950,7 +950,7 @@
         "name": "bookings_versions_select",
         "command": "r",
         "permissive": true,
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows_key('bookings'::text, jsonb_build_object('venue', record_venue, 'slot', record_slot)))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts))",
         "checkExpr": null,
         "managed": false
       },
@@ -1031,7 +1031,7 @@
         "name": "memberships_versions_select",
         "command": "r",
         "permissive": true,
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat)))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR (_supatype.preview_allows_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat)) AND _supatype.preview_reads_version_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat), version)))",
         "checkExpr": null,
         "managed": false
       },
@@ -1121,7 +1121,7 @@
         "name": "posts_versions_select",
         "command": "r",
         "permissive": true,
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('posts'::text, (record_id)::text))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR (_supatype.preview_allows('posts'::text, (record_id)::text) AND _supatype.preview_reads_version('posts'::text, (record_id)::text, version)))",
         "checkExpr": null,
         "managed": false
       },
@@ -2974,6 +2974,60 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_epoch()\n RETURNS integer\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT s.\"preview_epoch\" FROM _supatype.publishing_settings s WHERE s.\"singleton\";\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "preview_reads_version",
+        "identityArguments": "p_table text, p_record text, p_version integer",
+        "identityTypes": "text, text, integer",
+        "returnType": "boolean",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    entry record;\n    newer boolean;\n  BEGIN\n    IF _supatype.preview_allows(p_table, p_record) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    SELECT m.\"schema_name\", m.\"versions_table\", m.\"primary_key_type\" INTO entry\n      FROM _supatype.versioned_models m WHERE m.\"table_name\" = p_table AND m.\"drafts\";\n    IF NOT FOUND THEN\n      RETURN false;\n    END IF;\n    EXECUTE format(\n      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v.\"record_id\" = $1::%s AND v.\"version\" > $2)',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO newer USING p_record, p_version;\n    RETURN NOT newer;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_table text, p_record text, p_version integer",
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_reads_version(p_table text, p_record text, p_version integer)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry record;\n    newer boolean;\n  BEGIN\n    IF _supatype.preview_allows(p_table, p_record) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    SELECT m.\"schema_name\", m.\"versions_table\", m.\"primary_key_type\" INTO entry\n      FROM _supatype.versioned_models m WHERE m.\"table_name\" = p_table AND m.\"drafts\";\n    IF NOT FOUND THEN\n      RETURN false;\n    END IF;\n    EXECUTE format(\n      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v.\"record_id\" = $1::%s AND v.\"version\" > $2)',\n      entry.\"schema_name\", entry.\"versions_table\", entry.\"primary_key_type\")\n      INTO newer USING p_record, p_version;\n    RETURN NOT newer;\n  END;\n  $function$\n",
+        "acl": [
+          "anon=EXECUTE",
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "preview_reads_version_key",
+        "identityArguments": "p_table text, p_record jsonb, p_version integer",
+        "identityTypes": "text, jsonb, integer",
+        "returnType": "boolean",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    entry _supatype.versioned_composite_models;\n    newer boolean;\n  BEGIN\n    IF _supatype.preview_allows_key(p_table, p_record) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    SELECT * INTO entry FROM _supatype.versioned_composite_models m WHERE m.\"table_name\" = p_table AND m.\"drafts\";\n    IF NOT FOUND THEN\n      RETURN false;\n    END IF;\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v.\"version\" > $2)',\n      entry.\"schema_name\", entry.\"versions_table\", _supatype.key_match(entry, 'v', 'record_'))\n      INTO newer USING p_record, p_version;\n    RETURN NOT newer;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_table text, p_record jsonb, p_version integer",
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.preview_reads_version_key(p_table text, p_record jsonb, p_version integer)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_composite_models;\n    newer boolean;\n  BEGIN\n    IF _supatype.preview_allows_key(p_table, p_record) IS NOT TRUE THEN\n      RETURN false;\n    END IF;\n    SELECT * INTO entry FROM _supatype.versioned_composite_models m WHERE m.\"table_name\" = p_table AND m.\"drafts\";\n    IF NOT FOUND THEN\n      RETURN false;\n    END IF;\n    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v.\"version\" > $2)',\n      entry.\"schema_name\", entry.\"versions_table\", _supatype.key_match(entry, 'v', 'record_'))\n      INTO newer USING p_record, p_version;\n    RETURN NOT newer;\n  END;\n  $function$\n",
         "acl": [
           "anon=EXECUTE",
           "authenticated=EXECUTE",
@@ -5865,7 +5919,7 @@
         "roles": [
           "public"
         ],
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows_key('bookings'::text, jsonb_build_object('venue', record_venue, 'slot', record_slot)))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts))",
         "checkExpr": null,
         "comment": null
       },
@@ -5982,7 +6036,7 @@
         "roles": [
           "public"
         ],
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat)))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR (_supatype.preview_allows_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat)) AND _supatype.preview_reads_version_key('memberships'::text, jsonb_build_object('org', record_org, 'seat', record_seat), version)))",
         "checkExpr": null,
         "comment": null
       },
@@ -6112,7 +6166,7 @@
         "roles": [
           "public"
         ],
-        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR _supatype.preview_allows('posts'::text, (record_id)::text))",
+        "usingExpr": "(((created_by IS NOT NULL) AND (created_by = _supatype.caller_id())) OR ( SELECT _supatype.sees_all_drafts() AS sees_all_drafts) OR (_supatype.preview_allows('posts'::text, (record_id)::text) AND _supatype.preview_reads_version('posts'::text, (record_id)::text, version)))",
         "checkExpr": null,
         "comment": null
       },
