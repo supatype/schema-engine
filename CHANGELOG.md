@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.2](https://github.com/supatype/schema-engine/compare/v0.20.1...v0.20.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **security:** block identifier and type SQL injection in schema engine ([#214](https://github.com/supatype/schema-engine/issues/214)) ([a2a302b](https://github.com/supatype/schema-engine/commit/a2a302bb7c6eb1b7827e513a92b9d94a07480bed))
+* **tenancy:** enforce tenant policy in can_read row predicate ([#215](https://github.com/supatype/schema-engine/issues/215)) ([c10cd30](https://github.com/supatype/schema-engine/commit/c10cd30238574d21754dbd99659b85df7e2e9dc5))
+
 ## [0.20.1](https://github.com/supatype/schema-engine/compare/v0.20.0...v0.20.1) (2026-12-29)
 
 
