@@ -146,6 +146,38 @@ async fn read_as(
     rows
 }
 
+/// `label` and the `can_read_*` answer for rows selected as the database owner with `claims` set.
+///
+/// The owner bypasses row security, so the query can hand rows of every tenant to the
+/// `can_read_*` predicate, as realtime does with rows it reads outside the querying role.
+async fn can_read_as(
+    pool: &PgPool,
+    claims: &Value,
+    sql: &str,
+    setting: Option<(&str, &str)>,
+) -> Vec<(String, Option<bool>)> {
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SELECT set_config('request.jwt.claims', $1, true)")
+        .bind(claims.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("claims");
+    if let Some((name, value)) = setting {
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(name)
+            .bind(value)
+            .execute(&mut *tx)
+            .await
+            .expect("setting");
+    }
+    let rows = sqlx::query_as::<_, (String, Option<bool>)>(sql)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("can_read query");
+    let _ = tx.rollback().await;
+    rows
+}
+
 /// How many rows the write `sql` touched for the signed-in `user` of `shop`, rolled back after.
 async fn written_as(pool: &PgPool, user: &str, shop: &str, sql: &str) -> Result<u64, String> {
     let caller = claims("authenticated", Some(user), Some(shop));
@@ -226,6 +258,207 @@ async fn a_model_with_no_rules_is_open_to_its_own_tenant_only() {
         );
     })
     .await;
+}
+
+const ORDERS_CAN_READ: &str =
+    "SELECT title, public.can_read_orders(o) FROM public.orders o ORDER BY title";
+const NOTES_CAN_READ: &str =
+    "SELECT body, public.can_read_notes(n) FROM public.notes n ORDER BY body";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn can_read_refuses_another_shops_row_and_admits_the_callers_own() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool, &tenanted()).await;
+        seed(&pool).await;
+        let a = member(USER_A, SHOP_A);
+        assert_eq!(
+            can_read_as(&pool, &a, ORDERS_CAN_READ, None).await,
+            vec![
+                ("a-order".to_string(), Some(true)),
+                ("b-order".to_string(), Some(false)),
+            ]
+        );
+        assert_eq!(
+            can_read_as(&pool, &a, NOTES_CAN_READ, None).await,
+            vec![
+                ("a-note".to_string(), Some(true)),
+                ("b-note".to_string(), Some(false)),
+            ]
+        );
+        // The read path itself still hides the other shop's rows.
+        assert_eq!(
+            read_as(&pool, "authenticated", &a, ORDERS).await,
+            Ok(vec!["a-order".into()])
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn can_read_denies_without_a_tenant_claim_and_still_applies_the_read_rule() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool, &tenanted()).await;
+        seed(&pool).await;
+        let nobody = claims("authenticated", Some(NOBODY), None);
+        assert_eq!(
+            can_read_as(&pool, &nobody, ORDERS_CAN_READ, None).await,
+            vec![
+                ("a-order".to_string(), Some(false)),
+                ("b-order".to_string(), Some(false)),
+            ]
+        );
+        assert_eq!(
+            can_read_as(&pool, &nobody, NOTES_CAN_READ, None).await,
+            vec![
+                ("a-note".to_string(), Some(false)),
+                ("b-note".to_string(), Some(false)),
+            ]
+        );
+        // The tenant matches an order, but an anonymous caller still fails `Authenticated`.
+        let anon = claims("anon", None, Some(SHOP_A));
+        assert_eq!(
+            can_read_as(&pool, &anon, ORDERS_CAN_READ, None).await,
+            vec![
+                ("a-order".to_string(), Some(false)),
+                ("b-order".to_string(), Some(false)),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn can_read_follows_the_service_role_and_studio_tenant_exemptions() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool, &tenanted()).await;
+        seed(&pool).await;
+        let service = claims("service_role", Some(USER_A), None);
+        assert_eq!(
+            can_read_as(&pool, &service, ORDERS_CAN_READ, None).await,
+            vec![
+                ("a-order".to_string(), Some(true)),
+                ("b-order".to_string(), Some(true)),
+            ]
+        );
+        assert_eq!(
+            can_read_as(&pool, &service, NOTES_CAN_READ, None).await,
+            vec![
+                ("a-note".to_string(), Some(true)),
+                ("b-note".to_string(), Some(true)),
+            ]
+        );
+
+        let mut studio = claims("authenticated", Some(NOBODY), None);
+        studio["supatype_studio"] = json!("read");
+        assert_eq!(
+            can_read_as(&pool, &studio, ORDERS_CAN_READ, None).await,
+            vec![
+                ("a-order".to_string(), Some(true)),
+                ("b-order".to_string(), Some(true)),
+            ]
+        );
+        studio["supatype_studio"] = json!("write");
+        assert_eq!(
+            can_read_as(&pool, &studio, NOTES_CAN_READ, None).await,
+            vec![
+                ("a-note".to_string(), Some(true)),
+                ("b-note".to_string(), Some(true)),
+            ]
+        );
+
+        // The Studio exemption stands aside while a field rule is evaluated.
+        assert_eq!(
+            can_read_as(
+                &pool,
+                &studio,
+                ORDERS_CAN_READ,
+                Some(("supatype.in_rule", "on"))
+            )
+            .await,
+            vec![
+                ("a-order".to_string(), Some(false)),
+                ("b-order".to_string(), Some(false)),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn can_read_uses_a_declared_tenant_column_and_claim() {
+    common::with_integration_pool(|pool| async move {
+        pushed(&pool, &schema(vec![shops()])).await;
+        common::exec(
+            &pool,
+            &format!(
+                "INSERT INTO public.reviews (shop_id, body) VALUES
+                   ('{SHOP_ID_A}', 'a-review'), ('{SHOP_ID_B}', 'b-review');"
+            ),
+        )
+        .await
+        .expect("seed");
+        let a = json!({ "role": "authenticated", "sub": USER_A,
+                        "app_metadata": { "shop_id": SHOP_ID_A } });
+        let reviews = "SELECT body, public.can_read_reviews(r) FROM public.reviews r ORDER BY body";
+        assert_eq!(
+            can_read_as(&pool, &a, reviews, None).await,
+            vec![
+                ("a-review".to_string(), Some(true)),
+                ("b-review".to_string(), Some(false)),
+            ]
+        );
+    })
+    .await;
+}
+
+fn function_sql<'a>(sql: &'a str, name: &str) -> &'a str {
+    let header = format!("FUNCTION \"public\".\"{name}\"");
+    let start = sql.find(&header).unwrap_or_else(|| panic!("no {name}"));
+    let end = sql[start..].find("$can$;").expect("function body end") + start;
+    &sql[start..end]
+}
+
+#[test]
+fn generated_can_read_combines_the_read_rule_with_the_tenant_admission() {
+    let sql = supatype_engine::generator::sql::rls::generate_can_functions(&tenanted(), "public");
+    for name in ["can_read_orders", "can_read_notes"] {
+        let body = function_sql(&sql, name);
+        assert!(
+            body.contains("\"tenant\" = _supatype.jwt_claim_text('app_metadata.tenant')"),
+            "{name} lacks the tenant comparison: {body}"
+        );
+        assert!(
+            body.contains("(SELECT _supatype.jwt_uid()) IS NOT NULL"),
+            "{name} lacks the read rule: {body}"
+        );
+        assert!(
+            body.contains("'service_role'") && body.contains("'supatype_studio'"),
+            "{name} lacks the tenant policy exemptions: {body}"
+        );
+    }
+
+    let custom = supatype_engine::generator::sql::rls::generate_can_functions(
+        &schema(vec![shops()]),
+        "public",
+    );
+    let body = function_sql(&custom, "can_read_reviews");
+    assert!(
+        body.contains("\"shop_id\"")
+            && body.contains("_supatype.jwt_claim('app_metadata.shop_id')")
+            && body.contains("(SELECT _supatype.jwt_uid()) IS NOT NULL"),
+        "can_read_reviews lacks the declared tenant and read rule: {body}"
+    );
+
+    let plain = supatype_engine::generator::sql::rls::generate_can_functions(
+        &schema(vec![orders(json!({}))]),
+        "public",
+    );
+    let body = function_sql(&plain, "can_read_orders");
+    assert!(
+        !body.contains("jwt_claim_text('app_metadata.tenant')")
+            && !body.contains("'supatype_studio'"),
+        "an untenanted model gained a tenant predicate: {body}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

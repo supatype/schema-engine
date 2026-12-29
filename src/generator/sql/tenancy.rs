@@ -27,13 +27,18 @@ pub const TENANT_POLICIES: [(&str, &str); 4] = [
     ("tenant_delete", "d"),
 ];
 
-/// The `CREATE POLICY` for one of [`TENANT_POLICIES`], given as its `(suffix, command)`, on a
-/// tenanted `model`, or `None` when the model is not tenanted.
-pub fn policy_sql(
+/// The tenant admission expression for `command` (`r`, `a`, `w` or `d`) on a tenanted `model`:
+/// the caller's tenant matches the row, or the caller is the service role, or a Studio request
+/// outside a field rule admits it. `None` when the model is not tenanted.
+///
+/// One helper for the restrictive policies and the row read predicate, so `can_read` answers
+/// what the policy enforces. A missing claim makes the comparison NULL, which admits nothing
+/// unless an exemption holds, exactly as in the policy.
+pub(crate) fn admission_sql(
     ast: &SchemaAst,
     model: &ModelAst,
     schema: &str,
-    (suffix, command): (&str, &str),
+    command: &str,
 ) -> Option<String> {
     let tenancy = tenancy::of(model)?;
     let same = access_rule_to_expr(ast, model, &tenancy::same_tenant_rule(tenancy), schema);
@@ -42,10 +47,21 @@ pub fn policy_sql(
     } else {
         studio_writer_sql()
     };
-    let admits = format!(
+    Some(format!(
         "({same})\n    OR {AUTH_ROLE} = 'service_role'\n    OR ({studio} AND {})",
         outside_rule_sql()
-    );
+    ))
+}
+
+/// The `CREATE POLICY` for one of [`TENANT_POLICIES`], given as its `(suffix, command)`, on a
+/// tenanted `model`, or `None` when the model is not tenanted.
+pub fn policy_sql(
+    ast: &SchemaAst,
+    model: &ModelAst,
+    schema: &str,
+    (suffix, command): (&str, &str),
+) -> Option<String> {
+    let admits = admission_sql(ast, model, schema, command)?;
     let clauses = match command {
         "r" => format!("FOR SELECT USING (\n    {admits}\n  )"),
         "a" => format!("FOR INSERT WITH CHECK (\n    {admits}\n  )"),
