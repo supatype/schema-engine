@@ -2189,7 +2189,10 @@ fn with_notes(sql_up: String, notes: &[String]) -> String {
     if notes.is_empty() {
         return sql_up;
     }
-    let lines: Vec<String> = notes.iter().map(|n| format!("-- {n}")).collect();
+    let lines: Vec<String> = notes
+        .iter()
+        .map(|n| format!("-- {}", crate::sql_quote::comment_text(n)))
+        .collect();
     format!("{sql_up}\n\n{}", lines.join("\n"))
 }
 

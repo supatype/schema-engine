@@ -16,7 +16,11 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
                     format!("{}{}", pascal_case(model.name.as_str()), pascal_case(fname));
                 out.push_str(&format!("enum {}: String, Codable {{\n", enum_name));
                 for v in &e.values {
-                    out.push_str(&format!("    case {} = \"{}\"\n", to_swift_case(v), v));
+                    out.push_str(&format!(
+                        "    case {} = {}\n",
+                        to_swift_case(v),
+                        swift_string(v)
+                    ));
                 }
                 out.push_str("}\n\n");
             }
@@ -76,7 +80,11 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
             }
             let prop_name = camel_case(name);
             if prop_name != *name {
-                out.push_str(&format!("        case {} = \"{}\"\n", prop_name, name));
+                out.push_str(&format!(
+                    "        case {} = {}\n",
+                    prop_name,
+                    swift_string(name)
+                ));
             } else {
                 out.push_str(&format!("        case {}\n", prop_name));
             }
@@ -185,4 +193,22 @@ fn pascal_case(s: &str) -> String {
 fn to_swift_case(s: &str) -> String {
     // Convert "some-value" or "some_value" to camelCase Swift identifier
     camel_case(&s.replace('-', "_"))
+}
+
+/// A Swift string literal with its quotes, backslashes and control characters escaped.
+fn swift_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

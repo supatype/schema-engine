@@ -136,7 +136,7 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
             }
             let prop_name = camel_case(name);
             let to = dart_to_json(&prop_name, fld);
-            out.push_str(&format!("        '{}': {},\n", name, to));
+            out.push_str(&format!("        {}: {},\n", dart_string(name), to));
         }
         out.push_str("      };\n");
 
@@ -190,39 +190,37 @@ fn dart_type_of(field: &FieldAst) -> (String, bool) {
 }
 
 fn dart_from_json(name: &str, field: &FieldAst) -> String {
+    let key = dart_string(name);
     match field {
         FieldAst::Datetime(f) | FieldAst::Timestamp(f) | FieldAst::Date(f) => {
             if f.required {
-                format!("DateTime.parse(json['{}'])", name)
+                format!("DateTime.parse(json[{key}])")
             } else {
-                format!(
-                    "json['{}'] != null ? DateTime.parse(json['{}']) : null",
-                    name, name
-                )
+                format!("json[{key}] != null ? DateTime.parse(json[{key}]) : null")
             }
         }
         // Declared String, but the column is NUMERIC and the wire may still send a JSON number,
         // where `as String` throws. toString() is correct for either shape.
-        FieldAst::Money(f) => exact_from_json(name, f.required),
-        FieldAst::Decimal(f) => exact_from_json(name, f.required),
-        FieldAst::Array(a) => dart_array_from_json(name, &a.element_type, a.required),
+        FieldAst::Money(f) => exact_from_json(&key, f.required),
+        FieldAst::Decimal(f) => exact_from_json(&key, f.required),
+        FieldAst::Array(a) => dart_array_from_json(&key, &a.element_type, a.required),
         _ => {
             let (dart_type, nullable) = dart_type_of(field);
             if nullable {
-                format!("json['{}'] as {}?", name, dart_type)
+                format!("json[{key}] as {dart_type}?")
             } else {
-                format!("json['{}'] as {}", name, dart_type)
+                format!("json[{key}] as {dart_type}")
             }
         }
     }
 }
 
 /// Decode for a kind declared String over a NUMERIC column.
-fn exact_from_json(name: &str, required: bool) -> String {
+fn exact_from_json(key: &str, required: bool) -> String {
     if required {
-        format!("json['{}'].toString()", name)
+        format!("json[{key}].toString()")
     } else {
-        format!("json['{}']?.toString()", name)
+        format!("json[{key}]?.toString()")
     }
 }
 
@@ -257,8 +255,8 @@ fn dart_array_elem(element_type: &str) -> &'static str {
 /// `as List<int>` cast throws on every real payload. Exact elements are converted one by one, as a
 /// single decimal is: `toString()` is exact whichever form the wire sends. A null element throws
 /// rather than becoming the text "null".
-fn dart_array_from_json(name: &str, element_type: &str, required: bool) -> String {
-    let list = format!("(json['{name}'] as List<dynamic>)");
+fn dart_array_from_json(key: &str, element_type: &str, required: bool) -> String {
+    let list = format!("(json[{key}] as List<dynamic>)");
     let converted = match array_element(element_type) {
         ArrayElement::Int32 | ArrayElement::BigInt => format!("{list}.cast<int>()"),
         ArrayElement::Float => format!("{list}.map((e) => (e as num).toDouble()).toList()"),
@@ -269,8 +267,27 @@ fn dart_array_from_json(name: &str, element_type: &str, required: bool) -> Strin
     if required {
         converted
     } else {
-        format!("json['{name}'] == null ? null : {converted}")
+        format!("json[{key}] == null ? null : {converted}")
     }
+}
+
+/// A Dart string literal with its quotes, backslashes, `$` and control characters escaped.
+fn dart_string(value: &str) -> String {
+    let mut out = String::from("'");
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn ts_to_dart(ts: &str) -> String {

@@ -26,7 +26,7 @@ use serde::Serialize;
 
 use crate::desired::{never_removed, DesiredObject, ObjectKey};
 use crate::introspector::fingerprint::{ObjectFingerprint, ObjectKind};
-use crate::sql_quote::{quote_ident, quote_qualified};
+use crate::sql_quote::{comment_text, quote_ident, quote_qualified};
 
 use super::{LedgerRow, Status};
 
@@ -431,9 +431,12 @@ impl Action {
             // Said in the migration itself, so whoever reads it sees why a key that did not
             // change is dropped.
             Action::Rebuild { key, because, .. } => Some(format!(
-                "-- {key} depends on {because}, which this push drops and makes again: \
-                 dropped first and made again after it, unchanged\n{}",
-                drop_for(key)
+                "-- {why}\n{}",
+                drop_for(key),
+                why = comment_text(&format!(
+                    "{key} depends on {because}, which this push drops and makes again: \
+                     dropped first and made again after it, unchanged"
+                ))
             )),
             Action::Create { .. }
             | Action::Adopt { .. }

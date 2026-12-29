@@ -459,7 +459,7 @@ pub(crate) fn ts_type_of(field: &FieldAst) -> (String, bool) {
             let union = f
                 .values
                 .iter()
-                .map(|v| format!("\"{v}\""))
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| format!("{v:?}")))
                 .collect::<Vec<_>>()
                 .join(" | ");
             (union, !f.required)

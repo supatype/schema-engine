@@ -79,6 +79,7 @@ jobs:
             --test owner_validation_tests \
             --test owner_relation_rules_tests \
             --test schema_name_boundary_tests \
+            --test schema_identifier_injection_tests \
             --test column_type_match_tests \
             --test field_default_tests \
             --test standup_regression_tests \

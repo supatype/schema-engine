@@ -20,7 +20,7 @@ pub fn generate(ast: &SchemaAst) -> Result<String> {
                 let variants = e
                     .values
                     .iter()
-                    .map(|v| format!("\"{}\"", v))
+                    .map(|v| serde_json::to_string(v).unwrap_or_else(|_| format!("{v:?}")))
                     .collect::<Vec<_>>()
                     .join(", ");
                 out.push_str(&format!("{} = Literal[{}]\n", type_name, variants));
