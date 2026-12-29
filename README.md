@@ -207,7 +207,8 @@ items. `diff` lists them under `consent`, each with its `key`:
 
 A key is `<kind>:<target>`: a destructive operation by its type and target (`drop_column:posts.m`,
 `drop_table:posts`, `recreate_column:posts.n`, `reshape_versions_table:posts`), an added column that
-fills existing rows (`backfill:<table>.<column>`, below), or a rewrite or check of a large table
+fills existing rows (`backfill:<table>.<column>`, below), a role that may do more on an existing
+table (`widen_access:<table>.<role>.<verb>`, below), or a rewrite or check of a large table
 (`rewrite:<table>.<column>`). Once the engine holds its lock the plan is read
 again. If the items it needs consent for are not exactly the ones given, the push applies no
 migration and refuses, with a non-zero exit and one line on stdout (HTTP 409 on the server):
@@ -235,6 +236,30 @@ that would do so is refused without `--force` or the item's key. `diff` lists ea
 An empty table asks nothing. Above 100,000 rows, or for a role that cannot read every row, `rows` is
 Postgres's estimate and `estimated` is true. To choose what the rows hold, make the field optional or
 give it a default.
+
+### Widening access
+
+A push that lets `anon` or `authenticated` do more on a table that exists is refused without `--force`
+or the item's key. The engine compares the rules with those of the last push, per role and verb:
+
+| Change | The push |
+|---|---|
+| A role gains a verb, or goes from rows a rule decides to all rows | Asks |
+| A rule lets more through: a branch added to an `any`, a condition taken from an `all`, a role added | Asks |
+| `tenanted` is removed | Asks, for each verb |
+| A field's `read` or `write` rule is removed or lets more through | Asks, under `widen_access:<table>.<column>.<role>.<verb>` |
+| A rule is replaced by one that cannot be ordered against it (`owner` by a role) | Warns that access changed |
+| Access narrows, or the table or column is new | Neither (`access` in the plan shows it) |
+
+`diff` lists each under `accessChanges`, with `widened` false for a rule that only changed, and says
+each in a warning, so a push with `--force` still prints them:
+
+```json
+"accessChanges": [{"table": "notes", "role": "anon", "verb": "read", "widened": true, "message": "anon can now read notes: all rows"}]
+```
+
+When no schema of a last push can be read, the rules are compared with the grants and policies the
+database has. That finds a verb gained and a table opened to all rows, and nothing finer.
 
 ## Column type migrations
 

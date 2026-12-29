@@ -13,6 +13,8 @@
 //!   table holding versions, remade for a new key);
 //! * a required column that gives a table's existing rows a filler value,
 //!   `backfill:<table>.<column>`;
+//! * a role that may do more on a table that exists, `widen_access:<table>.<role>.<verb>`, or on one
+//!   of its columns, `widen_access:<table>.<column>.<role>.<verb>`;
 //! * a rewrite or check of a large table, `rewrite:<table>.<column>`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +27,7 @@ use super::{DiffOutput, Operation, Risk};
 /// `--consent` and `--consent-none` each make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Consent {
-    /// Refuse every destructive, reshape, backfill or large-rewrite item.
+    /// Refuse every destructive, reshape, backfill, wider-access or large-rewrite item.
     #[default]
     Refuse,
     /// Allow every item, including what appeared after the caller planned (`--force`).
@@ -160,6 +162,9 @@ impl DiffOutput {
                 format!("backfill:{}.{}", backfill.table, backfill.column),
                 backfill.message(),
             );
+        }
+        for change in self.access_changes.iter().filter(|c| c.widened) {
+            add(change.key(), change.message.clone());
         }
         for rewrite in self.rewrites.iter().filter(|r| r.needs_consent) {
             add(

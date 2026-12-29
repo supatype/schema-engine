@@ -908,7 +908,9 @@ async fn removing_membership_drops_both_functions_and_the_index() {
             org_members(json!(null), json!({ "read": { "type": "authenticated" } })),
             docs(json!({ "read": { "type": "authenticated" } })),
         ]);
-        pushed(&pool, &plain).await;
+        common::push_consenting(&pool, &plain)
+            .await
+            .expect("the plain schema pushes");
         assert!(!function_exists(&pool, GROUPS).await, "the lookup stayed");
         assert!(!function_exists(&pool, CHECK).await, "the check stayed");
         assert!(!index_exists(&pool, LOOKUP_INDEX).await, "the index stayed");

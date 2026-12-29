@@ -80,8 +80,8 @@ fn assert_forward_allowed(diff: &DiffOutput, consent: &Consent) -> Result<()> {
     assert_consent(diff, consent)
 }
 
-/// Refuse a diff that drops data, fills existing rows or rewrites a large table unless `consent` allows it: `Refuse`
-/// refuses all of it, `All` none, and `Keys` any item whose key is not in the set
+/// Refuse a diff that drops data, fills existing rows, widens access or rewrites a large table
+/// unless `consent` allows it: `Refuse` refuses all of it, `All` none, and `Keys` any item whose key is not in the set
 /// ([`ConsentChanged`]). Public because a push asks it before it renders anything, to record the
 /// refusal with what it would have run.
 pub fn assert_consent(diff: &DiffOutput, consent: &Consent) -> Result<()> {
@@ -104,6 +104,9 @@ fn refuse_unconsented(diff: &DiffOutput) -> Result<()> {
         );
     }
     if let Some(refusal) = crate::differ::backfills::refusal(&diff.backfills) {
+        bail!(refusal);
+    }
+    if let Some(refusal) = crate::access_changes::refusal(&diff.access_changes) {
         bail!(refusal);
     }
     // IN-C 3: a rewrite that stops a large table's reads and writes needs the same consent.
@@ -3157,6 +3160,7 @@ mod tests {
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
             backfills: Vec::new(),
+            access_changes: Vec::new(),
             versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,

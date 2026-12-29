@@ -234,7 +234,7 @@ async fn a_field_write_rule_narrows_the_write_privilege_to_columns() {
         assert!(up_to_date(&push(&pool, &narrowed).await.unwrap()));
 
         // The rule goes: the table privilege comes back whole.
-        push(&pool, &readable()).await.unwrap();
+        common::push_consenting(&pool, &readable()).await.unwrap();
         assert_eq!(
             held(&pool, "authenticated").await,
             ["INSERT", "SELECT", "UPDATE"]

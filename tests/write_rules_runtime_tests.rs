@@ -1452,7 +1452,7 @@ async fn a_caller_with_no_user_cannot_name_who_wrote_a_row() {
                 m["annotations"]["platform"]["access"]["update"] = public.clone();
             }
         }
-        common::push(&pool, &ast_of(&open)).await.expect("push the open interfaces");
+        common::push_consenting(&pool, &ast_of(&open)).await.expect("push the open interfaces");
         ok(&mut db, &as_caller("anon", None)).await;
         ok(
             &mut db,

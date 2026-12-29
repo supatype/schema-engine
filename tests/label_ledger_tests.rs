@@ -129,7 +129,9 @@ async fn a_label_is_recorded_replaced_when_its_rule_changes_and_taken_off_when_i
         let again = push(&pool, &read).await.unwrap();
         assert!(up_to_date(&again), "{again:?}");
 
-        let outcome = push(&pool, &employees(SalaryRule::Write)).await.unwrap();
+        let outcome = common::push_consenting(&pool, &employees(SalaryRule::Write))
+            .await
+            .unwrap();
         assert!(applied(&outcome), "{outcome:?}");
         let label = live_label(&pool, "salary").await.unwrap_or_default();
         assert!(
@@ -137,7 +139,9 @@ async fn a_label_is_recorded_replaced_when_its_rule_changes_and_taken_off_when_i
             "the label kept its old rule: {label}"
         );
 
-        let outcome = push(&pool, &employees(SalaryRule::None)).await.unwrap();
+        let outcome = common::push_consenting(&pool, &employees(SalaryRule::None))
+            .await
+            .unwrap();
         assert!(applied(&outcome), "{outcome:?}");
         assert_eq!(
             live_label(&pool, "salary").await,
@@ -258,7 +262,7 @@ async fn labels_under_our_provider_with_no_row_are_ours_only_where_a_push_set_th
                 .any(|a| is_label(a) && a.key().parent == "employees.user_id"),
             "the label set by hand is not Supatype's"
         );
-        push::apply(&pool, plan, push::ApplyOptions::default())
+        push::apply(&pool, plan, common::consenting())
             .await
             .unwrap();
         assert_eq!(live_label(&pool, "salary").await, None);
@@ -288,7 +292,9 @@ async fn the_studio_creates_helper_goes_with_the_field_rules_and_the_model() {
         push(&pool, &read).await.unwrap();
         assert!(studio_creates_exists(&pool).await, "a field rule's helper");
 
-        push(&pool, &employees(SalaryRule::None)).await.unwrap();
+        common::push_consenting(&pool, &employees(SalaryRule::None))
+            .await
+            .unwrap();
         assert!(
             !studio_creates_exists(&pool).await,
             "the helper outlived the model's field rules"

@@ -728,7 +728,7 @@ async fn tier_two_rule_helpers_follow_their_rules() {
         assert_eq!(churn(&pool, &team_fixture()).await, Vec::<String>::new());
 
         let without = team_fixture_with(false);
-        common::push(&pool, &without)
+        common::push_consenting(&pool, &without)
             .await
             .expect("the push dropping bonus's rule applies");
         let (names, _) = staff_helpers(&pool).await;

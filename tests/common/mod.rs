@@ -494,6 +494,25 @@ pub async fn push_with(
     supatype_engine::push::apply(pool, plan, options).await
 }
 
+/// [`push`] with consent to everything it asks about, for a test whose push widens access (or drops
+/// or rewrites something) on the way to what it checks.
+#[allow(dead_code)]
+pub async fn push_consenting(
+    pool: &sqlx::PgPool,
+    ast: &supatype_engine::parser::ast::SchemaAst,
+) -> anyhow::Result<supatype_engine::push::Outcome> {
+    push_with(pool, ast, consenting()).await
+}
+
+/// The options [`push_consenting`] applies with.
+#[allow(dead_code)]
+pub fn consenting() -> supatype_engine::push::ApplyOptions {
+    supatype_engine::push::ApplyOptions {
+        consent: supatype_engine::differ::consent::Consent::All,
+        ..Default::default()
+    }
+}
+
 /// What a push reads of `public` before it decides: the live state under the pinned
 /// `search_path`, its fingerprints and the ledger. A test that compares fingerprints, or hands a
 /// state to the doctor, reads through here; the differ's unpinned `introspector::introspect`

@@ -170,10 +170,10 @@ async fn a_hand_edit_is_not_overwritten_without_consent_when_the_schema_changes_
             "the schema's rule was not applied: {using}"
         );
 
-        // A change made only in the schema needs no consent.
-        push(&pool, &public_read())
+        // A change made only in the schema is not drift, so consent to drift is not asked for.
+        common::push_consenting(&pool, &public_read())
             .await
-            .expect("a schema-only change is applied without asking");
+            .expect("a schema-only change overwrites no hand edit");
     })
     .await;
 }
@@ -245,7 +245,7 @@ async fn an_older_engines_policies_are_brought_up_to_date() {
         let delete = actions.iter().find(|a| a.key().name == "posts_delete");
         assert!(matches!(delete, Some(Action::Drop { .. })), "{actions:?}");
 
-        push::apply(&pool, plan, push::ApplyOptions::default())
+        push::apply(&pool, plan, common::consenting())
             .await
             .unwrap();
         assert_eq!(

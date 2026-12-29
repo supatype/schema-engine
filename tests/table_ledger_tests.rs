@@ -189,7 +189,9 @@ async fn a_table_an_older_engine_stamped_is_recorded_by_the_next_push() {
         )
         .await
         .unwrap();
-        push(&pool, &schema(false, false)).await.unwrap();
+        common::push_consenting(&pool, &schema(false, false))
+            .await
+            .unwrap();
         assert_eq!(recorded(&pool, ObjectKind::Table).await, ["posts managed"]);
     })
     .await;

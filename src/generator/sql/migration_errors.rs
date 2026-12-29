@@ -251,6 +251,7 @@ mod tests {
             rename_candidates: Vec::new(),
             rewrites: Vec::new(),
             backfills: Vec::new(),
+            access_changes: Vec::new(),
             versions_reshapes: Vec::new(),
             channels: Vec::new(),
             realtime_mode: None,
