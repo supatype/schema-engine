@@ -13,6 +13,7 @@
 use crate::generator::sql::extensions::EXTENSIONS_SCHEMA;
 use crate::generator::sql::migration::declared_default_sql;
 use crate::introspector::tables::DbColumn;
+use crate::parser::accessors::is_localized;
 use crate::parser::ast::{scalar_of, FieldAst};
 use crate::sql_quote::quote_literal;
 use serde_json::{json, Value};
@@ -39,6 +40,7 @@ pub(crate) fn default_change(field: &FieldAst, db_col: &DbColumn) -> Option<Valu
 /// `None` for a field whose default is the database's or not comparable.
 fn declared_default(field: &FieldAst) -> Option<Option<String>> {
     match field {
+        FieldAst::Enum(_) | FieldAst::Decimal(_) if is_localized(field) => None,
         FieldAst::Enum(f) => Some(f.default.as_deref().map(quote_literal)),
         FieldAst::Serial(_) | FieldAst::BigSerial(_) | FieldAst::RichText(_) => None,
         FieldAst::Json(f) | FieldAst::Button(f) if f.localized => None,

@@ -17,6 +17,7 @@ use super::studio_guard::{self, StudioGuard};
 use crate::desired::identity::{function_key, quote_if_needed};
 use crate::function_path::PINNED_PATH;
 use crate::managed::ObjectNames;
+use crate::parser::accessors::is_localized;
 use crate::parser::ast::{FieldAst, ModelAst, SchemaAst};
 use crate::parser::normaliser::{caller_owned_fields, CALLER_ID_DEFAULT};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
@@ -210,11 +211,57 @@ fn needs_updated_at(model: &ModelAst) -> bool {
         || model.fields.contains_key("updated_at")
 }
 
+/// The body of the function that fills a localized slug from its source, a locale at a time by the
+/// same rules a plain slug is filled by. A source in one language is the default locale's.
+fn localized_slug_body(slug: &str, source: &str, source_localized: bool, locale: &str) -> String {
+    let map = |row: &str| {
+        if source_localized {
+            format!("{row}.{source}")
+        } else {
+            format!(
+                "jsonb_build_object({}, {row}.{source}::TEXT)",
+                quote_literal(locale)
+            )
+        }
+    };
+    let (new_source, old_source) = (map("NEW"), map("OLD"));
+    format!(
+        "\nDECLARE\n  source jsonb := {new_source};\n  was jsonb;\n  slugs jsonb := COALESCE(NEW.{slug}, '{{}}'::jsonb);\n  locale text;\nBEGIN\n  IF jsonb_typeof(source) IS DISTINCT FROM 'object' OR jsonb_typeof(slugs) <> 'object' THEN\n    RETURN NEW;\n  END IF;\n  IF TG_OP = 'UPDATE' THEN\n    was := {old_source};\n  END IF;\n  FOR locale IN SELECT jsonb_object_keys(source) LOOP\n    IF source ->> locale IS NOT NULL AND (\n      COALESCE(BTRIM(slugs ->> locale), '') = ''\n      OR (TG_OP = 'UPDATE'\n          AND source ->> locale IS DISTINCT FROM was ->> locale\n          AND OLD.{slug} ->> locale = {PLATFORM_SCHEMA}.slugify(was ->> locale))\n    ) THEN\n      slugs := slugs || jsonb_build_object(locale, {PLATFORM_SCHEMA}.slugify(source ->> locale));\n    END IF;\n  END LOOP;\n  IF slugs <> '{{}}'::jsonb THEN\n    NEW.{slug} := slugs;\n  END IF;\n  RETURN NEW;\nEND;\n"
+    )
+}
+
 pub(crate) fn slug_fields(model: &ModelAst) -> impl Iterator<Item = (&String, &str)> {
     model.fields.iter().filter_map(|(name, field)| match field {
         FieldAst::Slug(slug) => Some((name, slug.from.as_str())),
         _ => None,
     })
+}
+
+/// The body of the function that fills `slug` from `source`.
+fn slug_body(ast: &SchemaAst, model: &ModelAst, slug: &str, source: &str) -> String {
+    let localized = |field: &str| model.fields.get(field).is_some_and(is_localized);
+    let locale = ast.effective_default_locale();
+    let (slug_column, source_column) = (quote_ident(slug), quote_ident(source));
+    if localized(slug) {
+        return localized_slug_body(&slug_column, &source_column, localized(source), locale);
+    }
+    // A plain slug of a localized source is made from its text in one language, not from the
+    // locale map's JSON.
+    let text = |row: &str| {
+        let column = format!("{row}.{source_column}");
+        if localized(source) {
+            super::localized::text_in_one_locale(&column, locale)
+        } else {
+            format!("{column}::TEXT")
+        }
+    };
+    format!(
+        "\nBEGIN\n  IF NEW.{slug} IS NULL OR BTRIM(NEW.{slug}::TEXT) = '' THEN\n    NEW.{slug} = {PLATFORM_SCHEMA}.slugify({new_text});\n  ELSIF TG_OP = 'UPDATE' THEN\n    IF NEW.{source} IS DISTINCT FROM OLD.{source} THEN\n      IF OLD.{slug} IS NOT DISTINCT FROM {PLATFORM_SCHEMA}.slugify({old_text}) THEN\n        NEW.{slug} = {PLATFORM_SCHEMA}.slugify({new_text});\n      END IF;\n    END IF;\n  END IF;\n  RETURN NEW;\nEND;\n",
+        slug = slug_column,
+        source = source_column,
+        new_text = text("NEW"),
+        old_text = text("OLD"),
+    )
 }
 
 /// The rich text columns, with the localized flag: a localized column holds one document per
@@ -252,11 +299,7 @@ pub fn model_functions(
             args: "",
             returns: "trigger",
             volatility: 'v',
-            body: format!(
-                "\nBEGIN\n  IF NEW.{slug} IS NULL OR BTRIM(NEW.{slug}::TEXT) = '' THEN\n    NEW.{slug} = {PLATFORM_SCHEMA}.slugify(NEW.{source}::TEXT);\n  ELSIF TG_OP = 'UPDATE' THEN\n    IF NEW.{source} IS DISTINCT FROM OLD.{source} THEN\n      IF OLD.{slug} IS NOT DISTINCT FROM {PLATFORM_SCHEMA}.slugify(OLD.{source}::TEXT) THEN\n        NEW.{slug} = {PLATFORM_SCHEMA}.slugify(NEW.{source}::TEXT);\n      END IF;\n    END IF;\n  END IF;\n  RETURN NEW;\nEND;\n",
-                slug = quote_ident(slug_field),
-                source = quote_ident(source_field),
-            ),
+            body: slug_body(ast, model, slug_field, source_field),
             search_path: None,
             security_definer: false,
         })

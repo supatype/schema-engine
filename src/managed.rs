@@ -677,6 +677,9 @@ type NameOwner = (String, &'static str, String);
 #[derive(Debug, Default, Clone)]
 pub struct ObjectNames {
     chosen: HashMap<NameOwner, String>,
+    /// The schema's default locale, the one thing besides names that a column's definition takes
+    /// from outside its field: a localized column's default is this locale's value.
+    pub(crate) default_locale: String,
 }
 
 /// The schema's models in order of their tables' names; models on one table keep their declared
@@ -801,7 +804,10 @@ pub(crate) fn unique_columns(model: &ModelAst) -> Vec<String> {
 
 impl ObjectNames {
     pub fn for_schema(ast: &SchemaAst) -> Self {
-        let mut names = ObjectNames::default();
+        let mut names = ObjectNames {
+            default_locale: ast.effective_default_locale().to_string(),
+            ..Default::default()
+        };
         // Declaration order decides nothing: the tables are named in order of their names, and
         // each table's columns and indexes in order of theirs, so reordering models or fields
         // renames nothing. A model added with a clashing name moves no name the ledger records

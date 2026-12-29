@@ -342,6 +342,26 @@ RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
   SELECT bool_and(value::timestamptz >= n::timestamptz) FROM jsonb_each_text(v)
 $fn$;
 
+CREATE OR REPLACE FUNCTION _supatype.localized_matches(v jsonb, pattern text)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+  SELECT bool_and(value ~* pattern) FROM jsonb_each_text(v)
+$fn$;
+
+CREATE OR REPLACE FUNCTION _supatype.localized_in(v jsonb, allowed text[])
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+  SELECT bool_and(value = ANY (allowed)) FROM jsonb_each_text(v)
+$fn$;
+
+CREATE OR REPLACE FUNCTION _supatype.localized_from_text(v text, locale text)
+RETURNS jsonb LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE STRICT AS $fn$
+BEGIN
+  IF jsonb_typeof(v::jsonb) = 'object' THEN RETURN v::jsonb; END IF;
+  RETURN jsonb_build_object(locale, v);
+EXCEPTION WHEN data_exception THEN
+  RETURN jsonb_build_object(locale, v);
+END;
+$fn$;
+
 -- Drop draft views before column changes; recreated at the end of this migration.
 DO $$
 BEGIN
@@ -3303,11 +3323,11 @@ CREATE OR REPLACE FUNCTION _platform.set_page_slug()
 RETURNS TRIGGER AS $$
 BEGIN
   IF NEW."slug" IS NULL OR BTRIM(NEW."slug"::TEXT) = '' THEN
-    NEW."slug" = _platform.slugify(NEW."title"::TEXT);
+    NEW."slug" = _platform.slugify(COALESCE(NEW."title" ->> 'en', jsonb_path_query_first(NEW."title", '$.* ? (@ != null)') #>> '{}'));
   ELSIF TG_OP = 'UPDATE' THEN
     IF NEW."title" IS DISTINCT FROM OLD."title" THEN
-      IF OLD."slug" IS NOT DISTINCT FROM _platform.slugify(OLD."title"::TEXT) THEN
-        NEW."slug" = _platform.slugify(NEW."title"::TEXT);
+      IF OLD."slug" IS NOT DISTINCT FROM _platform.slugify(COALESCE(OLD."title" ->> 'en', jsonb_path_query_first(OLD."title", '$.* ? (@ != null)') #>> '{}')) THEN
+        NEW."slug" = _platform.slugify(COALESCE(NEW."title" ->> 'en', jsonb_path_query_first(NEW."title", '$.* ? (@ != null)') #>> '{}'));
       END IF;
     END IF;
   END IF;

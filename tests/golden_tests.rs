@@ -72,8 +72,8 @@ const NOT_PUSHABLE: &[(&str, &str)] = &[
     ("cms_content", "ArticleTag declares no primary key"),
     (
         "conformance_matrix",
-        "EveryLocalised.email_loc is a localized Email: a JSONB column, and the generator still \
-         writes the text regex CHECK against it (operator does not exist: jsonb ~* unknown)",
+        "every field declares 'x' as its default, a datetime included (invalid input syntax for \
+         type timestamp with time zone)",
     ),
     (
         "kitchen_sink",

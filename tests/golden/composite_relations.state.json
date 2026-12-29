@@ -893,6 +893,52 @@
       },
       {
         "schema": "_supatype",
+        "name": "localized_from_text",
+        "identityArguments": "v text, locale text",
+        "identityTypes": "text, text",
+        "returnType": "jsonb",
+        "language": "plpgsql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\nBEGIN\n  IF jsonb_typeof(v::jsonb) = 'object' THEN RETURN v::jsonb; END IF;\n  RETURN jsonb_build_object(locale, v);\nEXCEPTION WHEN data_exception THEN\n  RETURN jsonb_build_object(locale, v);\nEND;\n",
+        "comment": null,
+        "arguments": "v text, locale text",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_from_text(v text, locale text)\n RETURNS jsonb\n LANGUAGE plpgsql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\nBEGIN\n  IF jsonb_typeof(v::jsonb) = 'object' THEN RETURN v::jsonb; END IF;\n  RETURN jsonb_build_object(locale, v);\nEXCEPTION WHEN data_exception THEN\n  RETURN jsonb_build_object(locale, v);\nEND;\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_in",
+        "identityArguments": "v jsonb, allowed text[]",
+        "identityTypes": "jsonb, text[]",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value = ANY (allowed)) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, allowed text[]",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_in(v jsonb, allowed text[])\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value = ANY (allowed)) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "localized_items_max",
         "identityArguments": "v jsonb, n integer",
         "identityTypes": "jsonb, integer",
@@ -979,6 +1025,29 @@
         "cost": "100",
         "rows": "0",
         "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_length_min(v jsonb, n integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(char_length(value) >= n) FROM jsonb_each_text(v)\n$function$\n",
+        "acl": [
+          "PUBLIC=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
+        "name": "localized_matches",
+        "identityArguments": "v jsonb, pattern text",
+        "identityTypes": "jsonb, text",
+        "returnType": "boolean",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n  SELECT bool_and(value ~* pattern) FROM jsonb_each_text(v)\n",
+        "comment": null,
+        "arguments": "v jsonb, pattern text",
+        "config": [],
+        "strict": true,
+        "leakproof": false,
+        "parallel": "s",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.localized_matches(v jsonb, pattern text)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE STRICT\nAS $function$\n  SELECT bool_and(value ~* pattern) FROM jsonb_each_text(v)\n$function$\n",
         "acl": [
           "PUBLIC=EXECUTE"
         ]

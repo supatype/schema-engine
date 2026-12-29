@@ -769,29 +769,11 @@ impl<'a> Builder<'a> {
             );
             self.check(table, &exp.constraint, create);
         }
-        // The checks a field type carries, which the generator writes inline on the column. These
-        // follow the generator exactly, including a localized Email, where the regex is written
-        // against a JSONB column and the migration fails: the set describes what a push emits.
+        // The checks a field type carries, which the generator writes inline on the column.
         for (field_name, field) in &model.fields {
             for column in column_names_for(field_name, field) {
-                match field {
-                    FieldAst::Email(_) => {
-                        self.type_check(table, &column, &type_checks::email_check_expr(&column))
-                    }
-                    FieldAst::Url(_) => {
-                        self.type_check(table, &column, &type_checks::url_check_expr(&column))
-                    }
-                    FieldAst::Enum(f) => self.type_check(
-                        table,
-                        &column,
-                        &type_checks::enum_check_expr(&column, &f.values),
-                    ),
-                    FieldAst::Publishable if column == "status" => self.type_check(
-                        table,
-                        &column,
-                        type_checks::publishable_status_check_expr(),
-                    ),
-                    _ => {}
+                if let Some(expression) = type_checks::type_check_expr(&column, field) {
+                    self.type_check(table, &column, &expression);
                 }
             }
         }

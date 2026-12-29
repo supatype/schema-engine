@@ -329,11 +329,17 @@ fn rollback_alter_column(
     changes: &serde_json::Value,
     schema: &str,
 ) -> String {
-    // The type back first, from `from_udt`; last, the default the column had, or none.
-    let mut stmts: Vec<String> = changes
-        .get("type")
-        .map(|type_change| type_back(schema, table, column, changes, type_change))
-        .unwrap_or_default();
+    // The type back first, from `from_udt`; last, the default the column had, or none. A locale
+    // map's default does not cast to the plain type, nor the other way, so it goes first.
+    let new_default = changes.get("default").and_then(|d| d.get("to"));
+    let localization = changes.get("localization");
+    let mut stmts: Vec<String> = Vec::new();
+    if localization.is_some() && new_default.is_some_and(|to| !to.is_null()) {
+        stmts.push(default_sql(schema, table, column, None));
+    }
+    if let Some(type_change) = changes.get("type") {
+        stmts.extend(type_back(schema, table, column, changes, type_change));
+    }
     stmts.extend(nullability_and_identity_back(
         schema, table, column, changes,
     ));
@@ -380,6 +386,15 @@ fn nullability_and_identity_back(
     )
 }
 
+/// For a push that changed whether the column is localized: whether it made it so, and the default
+/// locale as a literal.
+fn localized_back(changes: &serde_json::Value) -> Option<(bool, String)> {
+    let change = changes.get("localization")?;
+    let locale = change.get("default_locale")?.as_str()?;
+    let added = change.get("direction")?.as_str()? == "add";
+    Some((added, quote_literal(locale)))
+}
+
 /// The column's type changed back to the one it had, from `from_udt`.
 fn type_back(
     schema: &str,
@@ -405,10 +420,22 @@ fn type_back(
         .and_then(|v| v.as_str())
         .unwrap_or("text");
     // Map udt_name back to a castable type keyword
-    let restore_type = udt_to_pg_type(from_udt);
+    let restore_type = type_change
+        .get("from_pg")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| udt_to_pg_type(from_udt));
     let col = quote_ident(column);
+    let using = match localized_back(changes) {
+        Some((true, locale)) => format!("({col}->>{locale})::{restore_type}"),
+        Some((false, locale)) => {
+            format!(
+                "CASE WHEN {col} IS NOT NULL THEN jsonb_build_object({locale}, {col}::text) END"
+            )
+        }
+        None => format!("{col}::{restore_type}"),
+    };
     stmts.push(format!(
-        "ALTER TABLE {} ALTER COLUMN {col} TYPE {restore_type} USING {col}::{restore_type}; \
+        "ALTER TABLE {} ALTER COLUMN {col} TYPE {restore_type} USING {using}; \
          -- restoring from {}",
         quote_qualified(schema, table),
         comment_text(from_udt)
@@ -466,6 +493,7 @@ fn udt_to_pg_type(udt: &str) -> &'static str {
         "float4" => "REAL",
         "float8" => "DOUBLE PRECISION",
         "bool" => "BOOLEAN",
+        "numeric" => "NUMERIC",
         "uuid" => "UUID",
         "timestamptz" => "TIMESTAMPTZ",
         "timestamp" => "TIMESTAMP",
