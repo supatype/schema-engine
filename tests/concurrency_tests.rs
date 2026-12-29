@@ -442,6 +442,54 @@ async fn a_writer_checks_its_client_where_the_server_can_and_begins_where_it_can
     .await;
 }
 
+/// The engine writes its string literals for `standard_conforming_strings = on`, so a database
+/// that defaults it off must not change how the preview or the writer reads them.
+#[tokio::test]
+async fn every_engine_session_reads_string_literals_the_standard_way() {
+    common::with_integration_url(|url| async move {
+        let plain = PgPool::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET standard_conforming_strings = off', \
+             current_database()); END $$",
+        )
+        .execute(&plain)
+        .await
+        .unwrap();
+        plain.close().await;
+
+        let literal = supatype_engine::sql_quote::quote_literal(r"ends in \");
+        let select = format!("SELECT {literal}::text");
+        let apply = supatype_engine::db::connect(&url).await.unwrap();
+        let preview = supatype_engine::db::connect_for_preview(&url)
+            .await
+            .unwrap();
+        for pool in [&apply, &preview] {
+            let read: String = sqlx::query_scalar(&select).fetch_one(pool).await.unwrap();
+            assert_eq!(read, r"ends in \");
+            pool.close().await;
+        }
+
+        // The writer's own transaction, on a pool `db::connect` did not open.
+        let plain = PgPool::connect(&url).await.unwrap();
+        let mut session = supatype_engine::online::EngineSession::open(&plain)
+            .await
+            .unwrap();
+        let mut tx = session
+            .begin(supatype_engine::online::PUSH_LOCK_TIMEOUT)
+            .await
+            .unwrap();
+        let read: String = sqlx::query_scalar(&select)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(read, r"ends in \");
+        tx.rollback().await.unwrap();
+        session.close().await;
+        plain.close().await;
+    })
+    .await;
+}
+
 /// Refused with `engine_busy`, and within a second: a writer that queues instead holds up everyone
 /// who comes after it (A4-N1).
 async fn refused_at_once<T: std::fmt::Debug>(

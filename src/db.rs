@@ -19,22 +19,33 @@ const KEEPALIVES: &str = "SELECT set_config('tcp_keepalives_idle', '30', false),
                                  set_config('tcp_keepalives_interval', '10', false), \
                                  set_config('tcp_keepalives_count', '3', false)";
 
+/// `sql_quote::quote_literal` leaves a backslash as it is, so every session reads a `'...'`
+/// literal the standard way, whatever the database or the role defaults to.
+const STRING_SYNTAX: &str = "set_config('standard_conforming_strings', 'on', false)";
+
 /// How long a preview's read (`diff`, `doctor`) waits for a lock. A preview takes none
 /// of the engine's locks, so a lock it meets is a writer's: better to say so in seconds than to
 /// wait as long as the writer runs (A4-N1). A writer's own transaction sets its own, longer,
 /// timeout with `SET LOCAL`, which wins over this one.
 const PREVIEW_LOCK_TIMEOUT: &str = "5s";
 
-/// A pool on `url` whose every connection runs with `KEEPALIVES`.
+/// A pool on `url` whose every connection runs with `KEEPALIVES` and `STRING_SYNTAX`.
 pub async fn connect(url: &str) -> Result<PgPool> {
-    pool(url, KEEPALIVES.to_string()).await
+    pool(url, session_settings()).await
 }
 
 /// [`connect`], with `PREVIEW_LOCK_TIMEOUT` on every connection.
 pub async fn connect_for_preview(url: &str) -> Result<PgPool> {
-    let session =
-        format!("{KEEPALIVES}, set_config('lock_timeout', '{PREVIEW_LOCK_TIMEOUT}', false)");
+    let session = format!(
+        "{}, set_config('lock_timeout', '{PREVIEW_LOCK_TIMEOUT}', false)",
+        session_settings()
+    );
     pool(url, session).await
+}
+
+/// What every connection sets when it opens.
+fn session_settings() -> String {
+    format!("{KEEPALIVES}, {STRING_SYNTAX}")
 }
 
 /// A pool on `url` that runs `session` on each connection as it opens.
