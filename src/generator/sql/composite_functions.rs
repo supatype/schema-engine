@@ -367,6 +367,29 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows_key(target_model text, target
     ) c;
   $fn$;
 
+-- `preview_reads_version` for a record named by its key object: a link covers the record and no
+-- newer version exists. Definer, and `false` to anyone without such a link.
+CREATE OR REPLACE FUNCTION {helper}.preview_reads_version_key(
+  p_table text, p_record jsonb, p_version integer)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
+  DECLARE
+    entry {helper}.{REGISTRY};
+    newer boolean;
+  BEGIN
+    IF {helper}.preview_allows_key(p_table, p_record) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+    SELECT * INTO entry FROM {helper}.{REGISTRY} m WHERE m."table_name" = p_table AND m."drafts";
+    IF NOT FOUND THEN
+      RETURN false;
+    END IF;
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v."version" > $2)',
+      entry."schema_name", entry."versions_table", {helper}.key_match(entry, 'v', 'record_'))
+      INTO newer USING p_record, p_version;
+    RETURN NOT newer;
+  END;
+  $fn$;
+
 -- Refuse a Studio editor's draft that changes a column the table's Studio guard keeps as stored.
 -- As the one-field function, with the record named by its key object.
 CREATE OR REPLACE FUNCTION {helper}.refuse_studio_draft_change(
@@ -431,7 +454,9 @@ fn helper_grants_sql() -> String {
          GRANT EXECUTE ON FUNCTION {helper}.normalised_key({helper}.{REGISTRY}, jsonb) TO authenticated, service_role;\n\
          GRANT EXECUTE ON FUNCTION {helper}.check_record_key({helper}.{REGISTRY}, jsonb) TO authenticated, service_role;\n\
          GRANT EXECUTE ON FUNCTION {helper}.refuse_studio_draft_change({helper}.{REGISTRY}, jsonb, jsonb) TO authenticated, service_role;\n\
-         GRANT EXECUTE ON FUNCTION {helper}.preview_allows_key(text, jsonb) TO anon, authenticated, service_role;\n\n",
+         GRANT EXECUTE ON FUNCTION {helper}.preview_allows_key(text, jsonb) TO anon, authenticated, service_role;\n\
+         REVOKE ALL ON FUNCTION {helper}.preview_reads_version_key(text, jsonb, integer) FROM PUBLIC;\n\
+         GRANT EXECUTE ON FUNCTION {helper}.preview_reads_version_key(text, jsonb, integer) TO anon, authenticated, service_role;\n\n",
     )
 }
 

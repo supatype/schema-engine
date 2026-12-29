@@ -5,6 +5,17 @@ one-line entries say. Newest first.
 
 ## Unreleased
 
+### A preview link reads current drafts only
+
+A preview link reads the newest version of each record it covers on a model that keeps drafts, which
+is what `draft.<table>` shows. It no longer reads earlier versions from `<table>_versions`, and it
+reads none of a model with `drafts: false`.
+
+- **Push once to get this.** The next `push` replaces the policies, with no change to the schema and
+  nothing to confirm. Until then an existing database behaves as before.
+- Links already sent keep working for the drafts they cover.
+- Studio members and whoever wrote a version read the same history as before.
+
 ### A push asks before it fills existing rows with a placeholder
 
 A required field with no default, added to a table with rows, gives each row a placeholder: `''`,

@@ -283,6 +283,7 @@ jobs:
             --test field_bounds_enforcement_tests \
             --test versions_runtime_tests \
             --test composite_versions_runtime_tests \
+            --test preview_history_tests \
             --test composite_versions_migration_tests \
             --test drafts_edit_tests \
             --test increment_runtime_tests \

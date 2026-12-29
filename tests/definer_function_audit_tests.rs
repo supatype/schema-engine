@@ -47,6 +47,14 @@ const API_ROLE_DEFINERS: &[(&str, &str)] = &[
         "`preview_allows`, which every draft policy reaches, reads it as the querying role. An integer that only says whether a preview link was revoked.",
     ),
     (
+        "_supatype.preview_reads_version(text,text,integer)",
+        "The policy of each drafts model's snapshot table calls it as the querying role. It reads that table as its owner and answers only a caller holding a preview link for the record: whether a version is the newest.",
+    ),
+    (
+        "_supatype.preview_reads_version_key(text,jsonb,integer)",
+        "`preview_reads_version` for a model keyed on several fields, with the same answer to the same callers.",
+    ),
+    (
         "_supatype.sees_draft_*",
         "The draft policy of each versioned model is `USING (sees_draft_<table>(id))`, evaluated as the querying role. It reads the model's snapshot table as its owner, and answers whether the caller may see one record.",
     ),

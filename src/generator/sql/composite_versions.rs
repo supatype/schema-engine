@@ -446,6 +446,15 @@ pub fn preview_allows_row(table: &str, key: &[KeyColumn], alias: &str) -> String
     )
 }
 
+/// `preview_reads_version_key`'s call for a snapshot row, as [`preview_allows_row`]'s.
+pub fn preview_reads_version_row(table: &str, key: &[KeyColumn]) -> String {
+    format!(
+        "{HELPER_SCHEMA}.preview_reads_version_key({}, {}, \"version\")",
+        quote_literal(table),
+        key_object_sql(key, |k| quote_ident(&record_column_name(&k.column))),
+    )
+}
+
 /// The policy on the model's own table that lets the right people read an unpublished row, and the
 /// `sees_draft_<table>` helper it asks, for a record named by several columns.
 pub fn draft_aware_select_policy_sql(

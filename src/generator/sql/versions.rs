@@ -519,19 +519,73 @@ CREATE OR REPLACE FUNCTION {helper}.preview_allows(target_model text, target_rec
       SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'preview') AS claim
     ) c;
   $fn$;
-"#,
+{newest}"#,
+        newest = preview_reads_version_sql(),
         held_by_caller = studio_member_held_by_sql("m", "caller"),
         through_studio = super::rls::studio_reader_sql(),
     )
 }
 
+/// Whether a preview link reads one version of a record: the link covers the record and no newer
+/// version exists. A function because the snapshot table's own policy cannot read that table, and
+/// `SECURITY DEFINER` for the same reason. It answers `false` to anyone without a link covering the
+/// record, so it tells nobody else how many versions there are.
+fn preview_reads_version_sql() -> String {
+    let helper = HELPER_SCHEMA;
+    format!(
+        r#"
+CREATE OR REPLACE FUNCTION {helper}.preview_reads_version(p_table text, p_record text, p_version integer)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
+  DECLARE
+    entry record;
+    newer boolean;
+  BEGIN
+    IF {helper}.preview_allows(p_table, p_record) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+    SELECT m."schema_name", m."versions_table", m."primary_key_type" INTO entry
+      FROM {helper}.versioned_models m WHERE m."table_name" = p_table AND m."drafts";
+    IF NOT FOUND THEN
+      RETURN false;
+    END IF;
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v."record_id" = $1::%s AND v."version" > $2)',
+      entry."schema_name", entry."versions_table", entry."primary_key_type")
+      INTO newer USING p_record, p_version;
+    RETURN NOT newer;
+  END;
+  $fn$;
+
+REVOKE ALL ON FUNCTION {helper}.preview_reads_version(text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {helper}.preview_reads_version(text, text, integer)
+  TO anon, authenticated, service_role;
+"#
+    )
+}
+
 // ─── The versions table's own access ──────────────────────────────────────────
+
+/// Who reads a model's snapshot rows besides Studio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryReaders {
+    /// A model keeping drafts: whoever made a version, and a preview link for the newest one.
+    Drafts,
+    /// Whoever may read the record reads its published versions (`aggregate_versions`).
+    Record,
+    /// Whoever made the version.
+    Author,
+}
 
 /// RLS and grants on one model's snapshot table.
 ///
 /// **One SELECT policy and no write policies.** Drafts are written through the generated functions,
 /// never by a direct `POST /posts_versions`, so `anon` and `authenticated` are granted `SELECT` and
 /// nothing else: a privilege that is not held cannot be reasoned around.
+///
+/// **A preview link opens drafts and nothing else.** It reads the newest version of a record on a
+/// model keeping drafts, which is what `draft.<table>` shows, and no earlier one: a sentence taken
+/// out before the link was sent stays out. A model keeping no drafts has nothing unpublished to
+/// show, so its policy does not mention preview links at all.
 ///
 /// On a model keeping drafts the policy references no other table, deliberately. The obvious
 /// phrasing, "whoever can see the record", would join the model's table, whose own draft-aware
@@ -557,21 +611,17 @@ fn versions_table_access_sql(
     model_table: &str,
     versions_table: &str,
     key: &[KeyColumn],
-    record_readers: bool,
+    history: HistoryReaders,
 ) -> String {
     let policy = crate::managed::policy_name(versions_table, "select");
-    // Which preview link covers a version row: by the one id, or by the object of key columns.
-    let preview = if key.is_empty() {
-        format!(
-            "{HELPER_SCHEMA}.preview_allows({}, \"record_id\"::text)",
-            quote_literal(model_table)
-        )
+    let preview = if history == HistoryReaders::Drafts {
+        format!("\n    OR {}", preview_version_sql(model_table, key))
     } else {
-        composite_versions::preview_allows_row(model_table, key, "")
+        String::new()
     };
     // Who reads a version besides Studio and a preview link: the record's readers, its published
     // versions only and only while they may read the record; else whoever made the version.
-    let readers = if record_readers {
+    let readers = if history == HistoryReaders::Record {
         format!(
             "(\"status\" = 'published' AND {HELPER_SCHEMA}.record_visible({}, \"record_id\"::text))",
             quote_literal(model_table)
@@ -586,8 +636,7 @@ fn versions_table_access_sql(
          FOR SELECT USING (\n    \
          {readers}\n    \
          -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.\n    \
-         OR (SELECT {helper}.sees_all_drafts())\n    \
-         OR {preview}\n  \
+         OR (SELECT {helper}.sees_all_drafts()){preview}\n  \
          );\n\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM anon;\n\
          REVOKE ALL PRIVILEGES ON {schema_q}.{versions_q} FROM authenticated;\n\
@@ -599,6 +648,27 @@ fn versions_table_access_sql(
         helper = HELPER_SCHEMA,
         rls_on = rls_on_sql(schema, versions_table),
     )
+}
+
+/// Whether a preview link reads a version row of a drafts model: the link covers the record, asked
+/// by the one id or by the object of key columns, and the version is the record's newest. The first
+/// test is inlined and fails for every other caller, so only a link holder pays for the second.
+fn preview_version_sql(model_table: &str, key: &[KeyColumn]) -> String {
+    let table = quote_literal(model_table);
+    let (covers, newest) = if key.is_empty() {
+        (
+            format!("{HELPER_SCHEMA}.preview_allows({table}, \"record_id\"::text)"),
+            format!(
+                "{HELPER_SCHEMA}.preview_reads_version({table}, \"record_id\"::text, \"version\")"
+            ),
+        )
+    } else {
+        (
+            composite_versions::preview_allows_row(model_table, key, ""),
+            composite_versions::preview_reads_version_row(model_table, key),
+        )
+    };
+    format!("({covers} AND {newest})")
 }
 
 /// `ENABLE ROW LEVEL SECURITY` on `schema.table` only where it is off (LK7): the statement takes
@@ -789,9 +859,15 @@ fn render_model_layer(
     let key = if composite { key } else { Vec::new() };
     let drafts = versions_of(model).is_some_and(|v| v.drafts);
 
-    // Reading history is the same question for every kind of versioned model.
-    let record_readers = !drafts && key.is_empty() && aggregate_versions::readers_fixed(ast, model);
-    let mut out = versions_table_access_sql(schema, table, &versions_table, &key, record_readers);
+    // Every versioned model gets a read policy. Whom it admits depends on what the model keeps.
+    let history = if drafts {
+        HistoryReaders::Drafts
+    } else if key.is_empty() && aggregate_versions::readers_fixed(ast, model) {
+        HistoryReaders::Record
+    } else {
+        HistoryReaders::Author
+    };
+    let mut out = versions_table_access_sql(schema, table, &versions_table, &key, history);
     if drafts {
         out.push_str(&drafts_model_layer(ast, schema, model, names, &key));
     } else if aggregate_versions::is_aggregate(model) {

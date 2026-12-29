@@ -904,6 +904,32 @@ CREATE OR REPLACE FUNCTION _supatype.preview_allows(target_model text, target_re
     ) c;
   $fn$;
 
+CREATE OR REPLACE FUNCTION _supatype.preview_reads_version(p_table text, p_record text, p_version integer)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    entry record;
+    newer boolean;
+  BEGIN
+    IF _supatype.preview_allows(p_table, p_record) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+    SELECT m."schema_name", m."versions_table", m."primary_key_type" INTO entry
+      FROM _supatype.versioned_models m WHERE m."table_name" = p_table AND m."drafts";
+    IF NOT FOUND THEN
+      RETURN false;
+    END IF;
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE v."record_id" = $1::%s AND v."version" > $2)',
+      entry."schema_name", entry."versions_table", entry."primary_key_type")
+      INTO newer USING p_record, p_version;
+    RETURN NOT newer;
+  END;
+  $fn$;
+
+REVOKE ALL ON FUNCTION _supatype.preview_reads_version(text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.preview_reads_version(text, text, integer)
+  TO anon, authenticated, service_role;
+
 CREATE TABLE IF NOT EXISTS _supatype.versioned_models (
     "table_name" TEXT PRIMARY KEY,
     "schema_name" TEXT NOT NULL,
@@ -1181,6 +1207,29 @@ CREATE OR REPLACE FUNCTION _supatype.preview_allows_key(target_model text, targe
     ) c;
   $fn$;
 
+-- `preview_reads_version` for a record named by its key object: a link covers the record and no
+-- newer version exists. Definer, and `false` to anyone without such a link.
+CREATE OR REPLACE FUNCTION _supatype.preview_reads_version_key(
+  p_table text, p_record jsonb, p_version integer)
+  RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    entry _supatype.versioned_composite_models;
+    newer boolean;
+  BEGIN
+    IF _supatype.preview_allows_key(p_table, p_record) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+    SELECT * INTO entry FROM _supatype.versioned_composite_models m WHERE m."table_name" = p_table AND m."drafts";
+    IF NOT FOUND THEN
+      RETURN false;
+    END IF;
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I v WHERE %s AND v."version" > $2)',
+      entry."schema_name", entry."versions_table", _supatype.key_match(entry, 'v', 'record_'))
+      INTO newer USING p_record, p_version;
+    RETURN NOT newer;
+  END;
+  $fn$;
+
 -- Refuse a Studio editor's draft that changes a column the table's Studio guard keeps as stored.
 -- As the one-field function, with the record named by its key object.
 CREATE OR REPLACE FUNCTION _supatype.refuse_studio_draft_change(
@@ -1238,6 +1287,8 @@ GRANT EXECUTE ON FUNCTION _supatype.normalised_key(_supatype.versioned_composite
 GRANT EXECUTE ON FUNCTION _supatype.check_record_key(_supatype.versioned_composite_models, jsonb) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION _supatype.refuse_studio_draft_change(_supatype.versioned_composite_models, jsonb, jsonb) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION _supatype.preview_allows_key(text, jsonb) TO anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION _supatype.preview_reads_version_key(text, jsonb, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.preview_reads_version_key(text, jsonb, integer) TO anon, authenticated, service_role;
 
 -- Save a draft of a record named by its key object. See the one-field `create_draft`.
 CREATE OR REPLACE FUNCTION "supatype".create_draft(model_table text, record_key jsonb, data jsonb)
@@ -3187,7 +3238,7 @@ CREATE POLICY "memberships_versions_select" ON "public"."memberships_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows_key('memberships', jsonb_build_object('org', "record_org", 'seat', "record_seat"))
+    OR (_supatype.preview_allows_key('memberships', jsonb_build_object('org', "record_org", 'seat', "record_seat")) AND _supatype.preview_reads_version_key('memberships', jsonb_build_object('org', "record_org", 'seat', "record_seat"), "version"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."memberships_versions" FROM anon;
@@ -3326,7 +3377,6 @@ CREATE POLICY "bookings_versions_select" ON "public"."bookings_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows_key('bookings', jsonb_build_object('venue', "record_venue", 'slot', "record_slot"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."bookings_versions" FROM anon;
@@ -3371,7 +3421,7 @@ CREATE POLICY "posts_versions_select" ON "public"."posts_versions"
     ("created_by" IS NOT NULL AND "created_by" = _supatype.caller_id())
     -- Wrapped in a SELECT so it is evaluated once per statement, not once per row.
     OR (SELECT _supatype.sees_all_drafts())
-    OR _supatype.preview_allows('posts', "record_id"::text)
+    OR (_supatype.preview_allows('posts', "record_id"::text) AND _supatype.preview_reads_version('posts', "record_id"::text, "version"))
   );
 
 REVOKE ALL PRIVILEGES ON "public"."posts_versions" FROM anon;
