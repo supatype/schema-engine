@@ -103,10 +103,7 @@ pub async fn plan(
         if table_moves(diff, &model.table) {
             continue;
         }
-        let remade = diff
-            .versions_reshapes
-            .iter()
-            .any(|r| r.versions_table == model.versions_table);
+        let remade = diff.remakes(&model.versions_table);
         let pending = count_with(conn, &model, schema, remade).await?.unwrap_or(0);
         if pending > 0 {
             out.push(Baseline {

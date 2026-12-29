@@ -33,6 +33,7 @@ use crate::desired::{
 use crate::differ::consent::{Consent, ConsentChanged};
 use crate::differ::rewrites::{self, TableRewrite};
 use crate::differ::{self, DiffOutput, FieldMaskingTier, Operation};
+use crate::drafts_on::DraftsOn;
 use crate::flat_blocks::BlockMove;
 use crate::generator::sql::migration::{self, Migration};
 use crate::generator::sql::migration_errors::{self, CheckSite};
@@ -144,6 +145,8 @@ pub struct Plan<'a> {
     /// The drafts models with records lacking a version, which the migration gives version 1
     /// after the block moves, so a version holds the moved shape.
     pub baselines: Vec<Baseline>,
+    /// Models this push turns drafts on for, whose rows it keeps published.
+    pub drafts_on: Vec<DraftsOn>,
     /// What each API role may do on each model's table now and once this plan applies: what
     /// `diff` shows, so a rule meant to be public that gives `anon` nothing is seen (issue 16).
     pub access: Vec<RoleAccess>,
@@ -152,6 +155,9 @@ pub struct Plan<'a> {
 /// The heading of the migration's section that moves flat block entries.
 const BLOCK_MOVES_HEADER: &str =
     "block entries kept in the flat shape, moved to { type, data, meta? } (0.7.0)";
+
+/// The heading of the migration's section that keeps rows published as drafts are turned on.
+const DRAFTS_ON_HEADER: &str = "drafts turned on: rows already there stay published";
 
 /// The heading of the migration's section that writes version 1 of records that have none.
 const BASELINES_HEADER: &str =
@@ -245,6 +251,7 @@ impl Plan<'_> {
             || self.reconcile.has_changes()
             || !self.block_moves.is_empty()
             || !self.baselines.is_empty()
+            || !self.drafts_on.is_empty()
     }
 
     /// The one migration this plan is: what `supatype migrate` prints, what `apply` runs and what
@@ -276,12 +283,18 @@ impl Plan<'_> {
         Ok(self.with_data_sections(migration))
     }
 
-    /// `migration` with the block moves and then the baseline versions last in its transaction.
+    /// `migration` with the block moves, the rows kept published and then the baseline versions
+    /// last in its transaction.
     fn with_data_sections(&self, migration: Migration) -> Migration {
         let moves = self
             .block_moves
             .iter()
             .flat_map(|m| m.statements(&self.schema))
+            .collect();
+        let kept = self
+            .drafts_on
+            .iter()
+            .flat_map(|d| d.statements(&self.schema))
             .collect();
         let baselines = self
             .baselines
@@ -290,6 +303,7 @@ impl Plan<'_> {
             .collect();
         migration
             .with_data_section(BLOCK_MOVES_HEADER, moves)
+            .with_data_section(DRAFTS_ON_HEADER, kept)
             .with_data_section(BASELINES_HEADER, baselines)
     }
 }
@@ -494,12 +508,14 @@ pub(crate) async fn plan_on<'a>(
     let online = online_tables(&state, &reconcile, &sizes, schema);
     let block_moves = crate::flat_blocks::plan(conn, ast, (&state, &mut diff), schema).await?;
     crate::versions_reshape::plan(conn, &mut diff, schema).await?;
+    let drafts_on = crate::drafts_on::plan(conn, ast, &mut diff, schema).await?;
     let baselines = crate::baseline_versions::plan(conn, ast, &mut diff, schema).await?;
 
     Ok(Plan {
         online,
         block_moves,
         baselines,
+        drafts_on,
         access: access_summary::summarize(ast, &state.catalog, schema),
         // Rendered with the names the ledger records, as the decision was (F2d).
         ast: with_recorded_names(ast, &state.ledger, schema),
@@ -1987,7 +2003,8 @@ fn applied_outcome(plan: Plan<'_>, rendered: Rendered, applied: Applied) -> Outc
     let operations = plan.diff.operations.len()
         + rendered.migration.reconciled
         + plan.block_moves.len()
-        + plan.baselines.len();
+        + plan.baselines.len()
+        + plan.drafts_on.len();
     let mut warnings = plan.diff.warnings;
     warnings.extend(applied.drift_warnings);
     warnings.extend(applied.converted);

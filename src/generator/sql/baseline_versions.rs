@@ -43,6 +43,15 @@ fn composite_key_columns(model: &ModelAst) -> Vec<String> {
 /// The setting `create_record` turns on around its insert, so the trigger leaves version 1 to it.
 pub const CREATING_RECORD_SETTING: &str = "supatype.creating_record";
 
+/// `statement` with the session's triggers off, and on again before the next statement.
+pub(super) fn with_triggers_off(statement: String) -> Vec<String> {
+    vec![
+        "SET LOCAL session_replication_role = replica;".to_string(),
+        statement,
+        "SET LOCAL session_replication_role = origin;".to_string(),
+    ]
+}
+
 /// A drafts model, as its version 1 is written from its live rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaselineModel {
@@ -179,11 +188,7 @@ impl BaselineModel {
 
     /// True for a row `t` of the live table with no version row.
     fn unversioned(&self, schema: &str) -> String {
-        let (_, versions) = self.relations(schema);
-        format!(
-            "NOT EXISTS (SELECT 1 FROM {versions} AS v WHERE {})",
-            self.matches("v", "t"),
-        )
+        format!("NOT {}", self.has_version(schema))
     }
 
     /// Counts the live rows with no version row. With `versions_exist` false, the snapshot table
@@ -199,31 +204,88 @@ impl BaselineModel {
         )
     }
 
+    /// This model under `table`, the name the database holds until the push renames it.
+    pub fn under(&self, table: &str) -> BaselineModel {
+        BaselineModel {
+            table: table.to_string(),
+            versions_table: versions_table_name(table),
+            ..self.clone()
+        }
+    }
+
+    /// Counts the live rows that have a version row already.
+    pub fn versioned_count_sql(&self, schema: &str) -> String {
+        let (live, _) = self.relations(schema);
+        format!(
+            "SELECT count(*) FROM ONLY {live} AS t WHERE {}",
+            self.has_version(schema)
+        )
+    }
+
+    /// True for a row `t` of the live table with a version row.
+    fn has_version(&self, schema: &str) -> String {
+        let (_, versions) = self.relations(schema);
+        format!(
+            "EXISTS (SELECT 1 FROM {versions} AS v WHERE {})",
+            self.matches("v", "t"),
+        )
+    }
+
+    /// The statement giving every row already in the live table a `published_at` of now, for a
+    /// push that adds the column as it turns drafts on: null would hide a row the public reads.
+    /// Triggers are off, so `updated_at` stays what it was.
+    pub fn keep_live_sql(&self, schema: &str) -> Vec<String> {
+        let (live, _) = self.relations(schema);
+        let column = quote_ident(PUBLISHED_AT_COLUMN);
+        with_triggers_off(format!(
+            "UPDATE ONLY {live} SET {column} = now() WHERE {column} IS NULL;"
+        ))
+    }
+
     /// The statements that write version 1 for every live row with no version row. The guard
     /// trigger would number it, stamp the pushing session as its author and make it a draft, so
-    /// the insert runs with the session's triggers off and they are back on before the next
-    /// statement, as the flat-block move does.
+    /// the insert runs with the session's triggers off.
     pub fn backfill_sql(&self, schema: &str) -> Vec<String> {
+        let filter = self.unversioned(schema);
+        with_triggers_off(self.version_rows_sql(schema, ("1", String::new()), &filter))
+    }
+
+    /// The statements that write the live row as the newest version of each record that has
+    /// history already, for a push that turns drafts on: history kept without drafts says nothing
+    /// of publication, so every record would read as never published.
+    pub fn history_sql(&self, schema: &str) -> Vec<String> {
+        let (_, versions) = self.relations(schema);
+        let next = format!(
+            ", (SELECT max(v.\"version\") + 1 FROM {versions} AS v WHERE {}) AS next",
+            self.matches("v", "t"),
+        );
+        let filter = self.has_version(schema);
+        with_triggers_off(self.version_rows_sql(schema, ("b.next", next), &filter))
+    }
+
+    /// An insert of one version, numbered `number`, from each live row `t` that `filter` picks,
+    /// published as that row reads. `extra` is what `number` needs selected beside the row.
+    fn version_rows_sql(
+        &self,
+        schema: &str,
+        (number, extra): (&str, String),
+        filter: &str,
+    ) -> String {
         let (live, versions) = self.relations(schema);
         let at = self.live_at("p.r");
         let (published, scheduled) = self.publication("p.r", "w.at");
         let (aliased_keys, read_keys) = self.backfill_keys();
-        vec![
-            "SET LOCAL session_replication_role = replica;".to_string(),
-            format!(
-                "INSERT INTO {versions} ({records}, \"version\", \"status\", \"data\", \
-                 \"created_by\", \"published_locales\", \"scheduled_locales\") \
-                 SELECT {read_keys}, 1, CASE WHEN b.published = '{{}}'::jsonb THEN 'draft' \
-                 ELSE 'published' END, b.data, NULL, b.published, b.scheduled \
-                 FROM (SELECT {aliased_keys}, p.r AS data, {published} AS published, \
-                 {scheduled} AS scheduled FROM ONLY {live} AS t \
-                 CROSS JOIN LATERAL (SELECT to_jsonb(t) AS r) AS p \
-                 CROSS JOIN LATERAL (SELECT {at} AS at) AS w WHERE {unversioned}) AS b;",
-                records = self.record_columns().join(", "),
-                unversioned = self.unversioned(schema),
-            ),
-            "SET LOCAL session_replication_role = origin;".to_string(),
-        ]
+        format!(
+            "INSERT INTO {versions} ({records}, \"version\", \"status\", \"data\", \
+             \"created_by\", \"published_locales\", \"scheduled_locales\") \
+             SELECT {read_keys}, {number}, CASE WHEN b.published = '{{}}'::jsonb THEN 'draft' \
+             ELSE 'published' END, b.data, NULL, b.published, b.scheduled \
+             FROM (SELECT {aliased_keys}, p.r AS data, {published} AS published, \
+             {scheduled} AS scheduled{extra} FROM ONLY {live} AS t \
+             CROSS JOIN LATERAL (SELECT to_jsonb(t) AS r) AS p \
+             CROSS JOIN LATERAL (SELECT {at} AS at) AS w WHERE {filter}) AS b;",
+            records = self.record_columns().join(", "),
+        )
     }
 
     /// The trigger giving each row inserted into the live table its version 1, and its function.

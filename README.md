@@ -341,6 +341,11 @@ in the same call), and goes live through `supatype.publish`. A direct `UPDATE` o
 by the table's `<table>_drafts_only` trigger with `42501`. The publishing functions, the service
 role, the table's owner and a Studio editor still write it.
 
+Turning drafts on over a table that holds rows keeps them public. When the same push adds
+`published_at`, those rows get the time of the push, and the plan says how many. A column that was
+there already, or one with a default of its own, is left as it is. A model that kept history without
+drafts gets each live row as its newest version.
+
 ## Adding to a number in one step
 
 Every project, versioned model or not, gets `supatype.increment(model_table, record_id, deltas,

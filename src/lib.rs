@@ -34,6 +34,9 @@ pub mod db;
 pub mod desired;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod differ;
+/// Keeping rows published when a push turns drafts on.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drafts_on;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod flat_blocks;
 #[cfg(not(target_arch = "wasm32"))]
