@@ -612,6 +612,7 @@ pub fn versions_guard_trigger_sql(
     END IF;
 
     -- Only the publishing state may move; history is not rewritten.
+    NEW."id" := OLD."id";
     NEW."data" := OLD."data";
     NEW."created_by" := OLD."created_by";
     NEW."created_at" := OLD."created_at";

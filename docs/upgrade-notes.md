@@ -5,6 +5,18 @@ one-line entries say. Newest first.
 
 ## Unreleased
 
+### Scheduling a publish makes the checks publishing makes
+
+`supatype.schedule_publish` tries the publish as its caller and undoes it, so a version that could not
+be published by hand now is refused when it is scheduled, with the same error.
+
+- **Push once to get this.** The next `push` replaces the functions, with no change to the schema.
+- A publish that is only possible later is refused too: a slug another record still holds, a rule
+  that opens on a date, a required field that is still empty. Schedule it once it would pass.
+- Schedules already pending are kept.
+- For the API roles, `scheduled_locales`, `published_locales` and `status` on `<table>_versions` are
+  written by the scheduling and publishing functions only. A direct update of them is refused.
+
 ### A preview link reads current drafts only
 
 A preview link reads the newest version of each record it covers on a model that keeps drafts, which

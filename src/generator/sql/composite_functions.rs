@@ -10,6 +10,7 @@
 //! becomes `key_match(entry, 'v', 'record_')`, and `$1` is now the key object.
 
 use super::composite_versions::{composite_key, composite_models, COMPOSITE_KEY_TYPES};
+use super::schedule_checks;
 use super::versions::{write_search_path, HELPER_SCHEMA, PUBLISHING_SETTING, RPC_SCHEMA};
 use crate::function_path::PINNED_PATH;
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
@@ -638,7 +639,6 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
         live_match)
         USING record_key, stamp;
     END IF;
-    PERFORM set_config({publishing}, '', true);
 
     -- Exactly one version claims a locale, so publishing takes it off every other version.
     EXECUTE format(
@@ -658,6 +658,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.publish(
       snapshot_match, 'version')
       USING record_key, target.version,
             (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);
+    PERFORM set_config({publishing}, '', true);
 
     RETURN jsonb_build_object(
       'record_key', normal, 'version', target.version,
@@ -778,8 +779,42 @@ CREATE OR REPLACE FUNCTION {rpc_q}.restore_version(model_table text, record_key 
     )
 }
 
+/// Takes the locales off the version being tried, so the trial covers one it is already live for.
+const CLEAR_PUBLICATION: &str = r#"EXECUTE format(
+        'UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
+        entry."schema_name", entry."versions_table", 'published_locales', 'published_locales',
+        snapshot_match, 'version')
+        USING record_key, target, want;"#;
+
+/// The composite `schedule_publish`'s write, kept out of the template below.
+const SET_SCHEDULE: &str = r#"EXECUTE format(
+      'UPDATE %I.%I v SET %I = %I || $3 WHERE %s AND v.%I = $2',
+      entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
+      snapshot_match, 'version')
+      USING record_key, target,
+            (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
+    GET DIAGNOSTICS updated = ROW_COUNT;"#;
+
+/// The composite `unschedule_publish`'s write.
+const CLEAR_SCHEDULE: &str = r#"IF version IS NULL THEN
+      EXECUTE format('UPDATE %I.%I v SET %I = %I - $2 WHERE %s AND v.%I ?| $2',
+        entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
+        {helper}.key_match(entry, 'v', 'record_'), 'scheduled_locales')
+        USING record_key, want;
+    ELSE
+      EXECUTE format(
+        'UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
+        entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
+        {helper}.key_match(entry, 'v', 'record_'), 'version')
+        USING record_key, version, want;
+    END IF;"#;
+
 fn schedule_sql(write_path: &str) -> String {
     let (helper, rpc_q) = (HELPER_SCHEMA, quote_ident(RPC_SCHEMA));
+    let trial_publish = schedule_checks::trial_publish_sql(&rpc_q, "record_key", CLEAR_PUBLICATION);
+    let write_schedule = schedule_checks::as_scheduling(SET_SCHEDULE);
+    let withdraw_schedule =
+        schedule_checks::as_scheduling(&CLEAR_SCHEDULE.replace("{helper}", helper));
     format!(
         r#"-- Schedule some or all of a version's locales to go live later. See the one-field function.
 CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
@@ -793,6 +828,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
     target integer;
     want text[];
     updated integer;
+    passed boolean := false;
   BEGIN
     PERFORM {helper}.check_record_key(entry, record_key);
     normal := {helper}.normalised_key(entry, record_key);
@@ -815,13 +851,10 @@ CREATE OR REPLACE FUNCTION {rpc_q}.schedule_publish(
 
     want := COALESCE(locales, {helper}.default_locales(entry));
 
-    EXECUTE format(
-      'UPDATE %I.%I v SET %I = %I || $3 WHERE %s AND v.%I = $2',
-      entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
-      snapshot_match, 'version')
-      USING record_key, target,
-            (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
-    GET DIAGNOSTICS updated = ROW_COUNT;
+    -- Answered as publishing by hand is. See the one-field function.
+    {trial_publish}
+
+    {write_schedule}
 
     IF updated = 0 THEN
       RAISE EXCEPTION 'not permitted to schedule % in %, or no such version', normal::text, model_table
@@ -842,18 +875,7 @@ CREATE OR REPLACE FUNCTION {rpc_q}.unschedule_publish(
     want text[] := COALESCE(locales, {helper}.default_locales(entry));
   BEGIN
     PERFORM {helper}.check_record_key(entry, record_key);
-    IF version IS NULL THEN
-      EXECUTE format('UPDATE %I.%I v SET %I = %I - $2 WHERE %s AND v.%I ?| $2',
-        entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
-        {helper}.key_match(entry, 'v', 'record_'), 'scheduled_locales')
-        USING record_key, want;
-    ELSE
-      EXECUTE format(
-        'UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
-        entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
-        {helper}.key_match(entry, 'v', 'record_'), 'version')
-        USING record_key, version, want;
-    END IF;
+    {withdraw_schedule}
 
     RETURN jsonb_build_object(
       'record_key', {helper}.normalised_key(entry, record_key), 'locales', to_jsonb(want));
@@ -1014,6 +1036,9 @@ GRANT EXECUTE ON FUNCTION {helper}.save_composite_drafts(text, jsonb, jsonb, boo
 /// `run_due_publishes` for the composite registry: what the shared function adds to its count.
 fn due_publishes_sql(write_path: &str) -> String {
     let (helper, rpc_q) = (HELPER_SCHEMA, quote_ident(RPC_SCHEMA));
+    let author_join = schedule_checks::author_join_sql();
+    let claim_author = schedule_checks::claim_author_sql();
+    let restore_claims = schedule_checks::restore_claims_sql();
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.run_due_composite_publishes(now_at timestamptz)
   RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = {write_path} AS $fn$
@@ -1021,25 +1046,31 @@ fn due_publishes_sql(write_path: &str) -> String {
     entry {helper}.{REGISTRY};
     due record;
     published integer := 0;
+    previous text := COALESCE(current_setting('request.jwt.claims', true), '');
   BEGIN
     FOR entry IN SELECT * FROM {helper}.{REGISTRY} WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT %s AS record_key, v.%I AS version, array_agg(e.key) AS locales
-             FROM %I.%I v, jsonb_each_text(v.%I) e
+          'SELECT %s AS record_key, v.version, a.user_id AS author, array_agg(e.key) AS locales
+             FROM %I.%I v
+             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
+             {author_join}
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY %s, v.%I',
-          {helper}.key_object(entry, 'v'), 'version', entry."schema_name", entry."versions_table",
-          'scheduled_locales', {helper}.key_columns(entry, 'record_'), 'version')
+            GROUP BY %s, v.version, a.user_id',
+          {helper}.key_object(entry, 'v'), entry."schema_name", entry."versions_table",
+          format('%I.%I', entry."schema_name", entry."versions_table"),
+          {helper}.key_columns(entry, 'record_'))
           USING now_at
       LOOP
         BEGIN
+          {claim_author}
           PERFORM {rpc_q}.publish(entry."table_name", due.record_key, due.version, due.locales);
           published := published + 1;
         EXCEPTION WHEN OTHERS THEN
           RAISE WARNING 'scheduled publish failed for % version % in %: %',
             due.record_key, due.version, entry."table_name", SQLERRM;
         END;
+        {restore_claims}
 
         EXECUTE format('UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -1075,10 +1106,12 @@ fn prune_composite_sql() -> String {
             SELECT id FROM (
               SELECT k.%I AS id,
                      row_number() OVER (PARTITION BY %s ORDER BY k.%I DESC) AS rank,
-                     k.%I AS live
+                     k.%I AS live,
+                     k.scheduled_locales AS due
                 FROM %I.%I k
             ) ranked
             WHERE ranked.rank > $1 AND ranked.live = ''{{}}''::jsonb
+              AND ranked.due = ''{{}}''::jsonb
           )',
         entry."schema_name", entry."versions_table",
         'id', 'id', {helper}.key_columns(entry, 'record_'), 'version', 'published_locales',
