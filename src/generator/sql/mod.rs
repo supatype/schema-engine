@@ -32,6 +32,7 @@ pub mod realtime;
 pub mod recreate;
 pub mod rls;
 pub mod rollback;
+mod schedule_checks;
 pub mod settled;
 pub mod sso;
 pub mod storage;

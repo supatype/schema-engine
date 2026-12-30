@@ -1441,7 +1441,6 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         live_match)
         USING record_key, stamp;
     END IF;
-    PERFORM set_config('supatype.publishing', '', true);
 
     -- Exactly one version claims a locale, so publishing takes it off every other version.
     EXECUTE format(
@@ -1461,6 +1460,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
       snapshot_match, 'version')
       USING record_key, target.version,
             (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);
+    PERFORM set_config('supatype.publishing', '', true);
 
     RETURN jsonb_build_object(
       'record_key', normal, 'version', target.version,
@@ -1574,6 +1574,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
     target integer;
     want text[];
     updated integer;
+    passed boolean := false;
   BEGIN
     PERFORM _supatype.check_record_key(entry, record_key);
     normal := _supatype.normalised_key(entry, record_key);
@@ -1596,6 +1597,25 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
 
     want := COALESCE(locales, _supatype.default_locales(entry));
 
+    -- Answered as publishing by hand is. See the one-field function.
+    BEGIN
+      PERFORM set_config('supatype.publishing', 'on', true);
+      EXECUTE format(
+        'UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
+        entry."schema_name", entry."versions_table", 'published_locales', 'published_locales',
+        snapshot_match, 'version')
+        USING record_key, target, want;
+      PERFORM "supatype".publish(model_table, record_key, target, want);
+      SET CONSTRAINTS ALL IMMEDIATE;
+      passed := true;
+      RAISE EXCEPTION 'undo the trial publish';
+    EXCEPTION WHEN OTHERS THEN
+      IF NOT passed THEN
+        RAISE;
+      END IF;
+    END;
+
+    PERFORM set_config('supatype.scheduling', 'on', true);
     EXECUTE format(
       'UPDATE %I.%I v SET %I = %I || $3 WHERE %s AND v.%I = $2',
       entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -1603,6 +1623,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
       USING record_key, target,
             (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
     GET DIAGNOSTICS updated = ROW_COUNT;
+    PERFORM set_config('supatype.scheduling', '', true);
 
     IF updated = 0 THEN
       RAISE EXCEPTION 'not permitted to schedule % in %, or no such version', normal::text, model_table
@@ -1623,6 +1644,7 @@ CREATE OR REPLACE FUNCTION "supatype".unschedule_publish(
     want text[] := COALESCE(locales, _supatype.default_locales(entry));
   BEGIN
     PERFORM _supatype.check_record_key(entry, record_key);
+    PERFORM set_config('supatype.scheduling', 'on', true);
     IF version IS NULL THEN
       EXECUTE format('UPDATE %I.%I v SET %I = %I - $2 WHERE %s AND v.%I ?| $2',
         entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -1635,6 +1657,7 @@ CREATE OR REPLACE FUNCTION "supatype".unschedule_publish(
         _supatype.key_match(entry, 'v', 'record_'), 'version')
         USING record_key, version, want;
     END IF;
+    PERFORM set_config('supatype.scheduling', '', true);
 
     RETURN jsonb_build_object(
       'record_key', _supatype.normalised_key(entry, record_key), 'locales', to_jsonb(want));
@@ -1747,25 +1770,34 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_composite_publishes(now_at timestam
     entry _supatype.versioned_composite_models;
     due record;
     published integer := 0;
+    previous text := COALESCE(current_setting('request.jwt.claims', true), '');
   BEGIN
     FOR entry IN SELECT * FROM _supatype.versioned_composite_models WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT %s AS record_key, v.%I AS version, array_agg(e.key) AS locales
-             FROM %I.%I v, jsonb_each_text(v.%I) e
+          'SELECT %s AS record_key, v.version, a.user_id AS author, array_agg(e.key) AS locales
+             FROM %I.%I v
+             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
+             LEFT JOIN _supatype.schedule_authors a
+               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY %s, v.%I',
-          _supatype.key_object(entry, 'v'), 'version', entry."schema_name", entry."versions_table",
-          'scheduled_locales', _supatype.key_columns(entry, 'record_'), 'version')
+            GROUP BY %s, v.version, a.user_id',
+          _supatype.key_object(entry, 'v'), entry."schema_name", entry."versions_table",
+          format('%I.%I', entry."schema_name", entry."versions_table"),
+          _supatype.key_columns(entry, 'record_'))
           USING now_at
       LOOP
         BEGIN
+          IF due.author IS NOT NULL THEN
+            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);
+          END IF;
           PERFORM "supatype".publish(entry."table_name", due.record_key, due.version, due.locales);
           published := published + 1;
         EXCEPTION WHEN OTHERS THEN
           RAISE WARNING 'scheduled publish failed for % version % in %: %',
             due.record_key, due.version, entry."table_name", SQLERRM;
         END;
+        PERFORM set_config('request.jwt.claims', previous, true);
 
         EXECUTE format('UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -1793,10 +1825,12 @@ CREATE OR REPLACE FUNCTION _supatype.prune_composite_versions()
             SELECT id FROM (
               SELECT k.%I AS id,
                      row_number() OVER (PARTITION BY %s ORDER BY k.%I DESC) AS rank,
-                     k.%I AS live
+                     k.%I AS live,
+                     k.scheduled_locales AS due
                 FROM %I.%I k
             ) ranked
             WHERE ranked.rank > $1 AND ranked.live = ''{}''::jsonb
+              AND ranked.due = ''{}''::jsonb
           )',
         entry."schema_name", entry."versions_table",
         'id', 'id', _supatype.key_columns(entry, 'record_'), 'version', 'published_locales',
@@ -1810,6 +1844,75 @@ CREATE OR REPLACE FUNCTION _supatype.prune_composite_versions()
   $fn$;
 
 REVOKE ALL ON FUNCTION _supatype.prune_composite_versions() FROM PUBLIC;
+
+CREATE TABLE IF NOT EXISTS _supatype.schedule_authors (
+  "versions_table" regclass NOT NULL,
+  "version_id" uuid NOT NULL,
+  "locale" text NOT NULL,
+  "user_id" uuid,
+  PRIMARY KEY ("versions_table", "version_id", "locale")
+);
+REVOKE ALL ON _supatype.schedule_authors FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION _supatype.note_schedule_author() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    had jsonb := '{}';
+    has jsonb := '{}';
+    row_id uuid;
+  BEGIN
+    IF TG_OP <> 'INSERT' THEN
+      had := OLD."scheduled_locales";
+      row_id := OLD."id";
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+      has := NEW."scheduled_locales";
+      row_id := NEW."id";
+    END IF;
+    DELETE FROM _supatype.schedule_authors a
+     WHERE a."versions_table" = TG_RELID AND a."version_id" = row_id AND NOT (has ? a."locale");
+    INSERT INTO _supatype.schedule_authors ("versions_table", "version_id", "locale", "user_id")
+    SELECT TG_RELID, row_id, e.key, _supatype.caller_id()
+      FROM jsonb_each(has) e
+     WHERE had -> e.key IS DISTINCT FROM e.value
+    ON CONFLICT ("versions_table", "version_id", "locale")
+      DO UPDATE SET "user_id" = EXCLUDED."user_id";
+    RETURN NULL;
+  END;
+  $fn$;
+REVOKE ALL ON FUNCTION _supatype.note_schedule_author() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION _supatype.guard_schedule_write() RETURNS trigger
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    had_schedule jsonb := '{}';
+    had_live jsonb := '{}';
+    -- An insert's status is assigned by the table's other trigger, not taken from the caller.
+    had_status text := NEW."status";
+  BEGIN
+    IF current_user NOT IN ('anon', 'authenticated') THEN
+      RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+      had_schedule := OLD."scheduled_locales";
+      had_live := OLD."published_locales";
+      had_status := OLD."status";
+    END IF;
+    IF NEW."scheduled_locales" IS DISTINCT FROM had_schedule
+       AND current_setting('supatype.scheduling', true) IS DISTINCT FROM 'on' THEN
+      RAISE EXCEPTION 'scheduled_locales is written by schedule_publish and unschedule_publish'
+        USING ERRCODE = '42501';
+    END IF;
+    IF (NEW."published_locales" IS DISTINCT FROM had_live
+        OR NEW."status" IS DISTINCT FROM had_status)
+       AND current_setting('supatype.publishing', true) IS DISTINCT FROM 'on' THEN
+      RAISE EXCEPTION 'published_locales and status are written by publish and unpublish'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END;
+  $fn$;
+REVOKE ALL ON FUNCTION _supatype.guard_schedule_write() FROM PUBLIC;
 
 CREATE SCHEMA IF NOT EXISTS "supatype";
 GRANT USAGE ON SCHEMA "supatype" TO anon, authenticated, service_role;
@@ -2024,8 +2127,8 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         col, col, col, col);
     END LOOP;
 
-    -- The live row is the publishing functions' to write: the table's `drafts_only` trigger
-    -- admits these two updates and nothing after them.
+    -- The live row and the versions' publishing state are the publishing functions' to write: the
+    -- tables' triggers admit these updates and nothing after them.
     PERFORM set_config('supatype.publishing', 'on', true);
     EXECUTE format(
       'UPDATE %I.%I SET %s FROM (SELECT jsonb_populate_record(NULL::%I.%I, $2) AS r) src
@@ -2049,7 +2152,6 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
         entry."primary_key", entry."primary_key_type")
         USING record_id, stamp;
     END IF;
-    PERFORM set_config('supatype.publishing', '', true);
 
     -- Exactly one version claims a locale, so publishing takes it off every other version. Without
     -- this, "which version is live for fr" would have several answers after a restore.
@@ -2070,6 +2172,7 @@ CREATE OR REPLACE FUNCTION "supatype".publish(
       'record_id', entry."primary_key_type", 'version')
       USING record_id, target.version,
             (SELECT jsonb_object_agg(l, stamp) FROM unnest(pending) AS l);
+    PERFORM set_config('supatype.publishing', '', true);
 
     RETURN jsonb_build_object(
       'record_id', record_id, 'version', target.version,
@@ -2211,6 +2314,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
     target integer;
     want text[];
     updated integer;
+    passed boolean := false;
   BEGIN
     IF at IS NULL THEN
       RAISE EXCEPTION 'schedule_publish needs a time' USING ERRCODE = '22023';
@@ -2231,6 +2335,25 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
 
     want := COALESCE(locales, _supatype.default_locales(entry));
 
+    -- Answered as publishing by hand is, so a problem is reported now and not to the job log.
+    BEGIN
+      PERFORM set_config('supatype.publishing', 'on', true);
+      EXECUTE format(
+        'UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
+        entry."schema_name", entry."versions_table", 'published_locales', 'published_locales',
+        'record_id', entry."primary_key_type", 'version')
+        USING record_id, target, want;
+      PERFORM "supatype".publish(model_table, record_id, target, want);
+      SET CONSTRAINTS ALL IMMEDIATE;
+      passed := true;
+      RAISE EXCEPTION 'undo the trial publish';
+    EXCEPTION WHEN OTHERS THEN
+      IF NOT passed THEN
+        RAISE;
+      END IF;
+    END;
+
+    PERFORM set_config('supatype.scheduling', 'on', true);
     EXECUTE format(
       'UPDATE %I.%I SET %I = %I || $3 WHERE %I = $1::%s AND %I = $2',
       entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -2238,6 +2361,7 @@ CREATE OR REPLACE FUNCTION "supatype".schedule_publish(
       USING record_id, target,
             (SELECT jsonb_object_agg(l, at) FROM unnest(want) AS l);
     GET DIAGNOSTICS updated = ROW_COUNT;
+    PERFORM set_config('supatype.scheduling', '', true);
 
     IF updated = 0 THEN
       RAISE EXCEPTION 'not permitted to schedule % in %, or no such version', record_id, model_table
@@ -2257,6 +2381,7 @@ CREATE OR REPLACE FUNCTION "supatype".unschedule_publish(
     entry _supatype.versioned_models := _supatype.versioned_model(model_table);
     want text[] := COALESCE(locales, _supatype.default_locales(entry));
   BEGIN
+    PERFORM set_config('supatype.scheduling', 'on', true);
     IF version IS NULL THEN
       EXECUTE format('UPDATE %I.%I SET %I = %I - $2 WHERE %I = $1::%s AND %I ?| $2',
         entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -2269,6 +2394,7 @@ CREATE OR REPLACE FUNCTION "supatype".unschedule_publish(
         'record_id', entry."primary_key_type", 'version')
         USING record_id, version, want;
     END IF;
+    PERFORM set_config('supatype.scheduling', '', true);
 
     RETURN jsonb_build_object('record_id', record_id, 'locales', to_jsonb(want));
   END;
@@ -2281,11 +2407,9 @@ GRANT EXECUTE ON FUNCTION "supatype".unschedule_publish(text, text, integer, tex
 
 -- Publish everything whose scheduled time has arrived.
 --
--- **`SECURITY INVOKER`, and that is what makes it correct in two places at once.** Run by the
--- scheduler it executes as the job's owner, which bypasses row level security, so a schedule set
--- last week still fires when its author is nowhere near. Called by an ordinary caller it executes as
--- them, so they can only publish what they could have published by hand. One implementation, no
--- second permission model, and no privilege to escalate through.
+-- `SECURITY INVOKER`: the scheduler runs it as the job's owner, so a schedule still fires when its
+-- author is away. `schedule_publish` has already tried the publish as its caller. The claims name
+-- whoever scheduled it, so `updatedBy` is stamped as their own publish would stamp it.
 --
 -- Each record is published in its own block so one failure (a constraint the draft violates, a
 -- record deleted since) does not strand every other schedule behind it. The failure is reported as
@@ -2297,20 +2421,26 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAUL
     entry _supatype.versioned_models;
     due record;
     published integer := 0;
+    previous text := COALESCE(current_setting('request.jwt.claims', true), '');
   BEGIN
     FOR entry IN SELECT * FROM _supatype.versioned_models WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT v.%I AS record_id, v.%I AS version,
-                  array_agg(e.key) AS locales
-             FROM %I.%I v, jsonb_each_text(v.%I) e
+          'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales
+             FROM %I.%I v
+             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
+             LEFT JOIN _supatype.schedule_authors a
+               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY v.%I, v.%I',
-          'record_id', 'version', entry."schema_name", entry."versions_table",
-          'scheduled_locales', 'record_id', 'version')
+            GROUP BY v.record_id, v.version, a.user_id',
+          entry."schema_name", entry."versions_table",
+          format('%I.%I', entry."schema_name", entry."versions_table"))
           USING now_at
       LOOP
         BEGIN
+          IF due.author IS NOT NULL THEN
+            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);
+          END IF;
           PERFORM "supatype".publish(
             entry."table_name", due.record_id::text, due.version, due.locales);
           published := published + 1;
@@ -2318,6 +2448,7 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAUL
           RAISE WARNING 'scheduled publish failed for % version % in %: %',
             due.record_id, due.version, entry."table_name", SQLERRM;
         END;
+        PERFORM set_config('request.jwt.claims', previous, true);
 
         EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
@@ -2353,10 +2484,12 @@ CREATE OR REPLACE FUNCTION _supatype.prune_versions()
             SELECT id FROM (
               SELECT k.%I AS id,
                      row_number() OVER (PARTITION BY k.%I ORDER BY k.%I DESC) AS rank,
-                     k.%I AS live
+                     k.%I AS live,
+                     k.scheduled_locales AS due
                 FROM %I.%I k
             ) ranked
             WHERE ranked.rank > $1 AND ranked.live = ''{}''::jsonb
+              AND ranked.due = ''{}''::jsonb
           )',
         entry."schema_name", entry."versions_table",
         'id', 'id', 'record_id', 'version', 'published_locales',
@@ -3305,6 +3438,7 @@ CREATE OR REPLACE FUNCTION _supatype."memberships_versions_guard"() RETURNS trig
     END IF;
 
     -- Only the publishing state may move; history is not rewritten.
+    NEW."id" := OLD."id";
     NEW."data" := OLD."data";
     NEW."created_by" := OLD."created_by";
     NEW."created_at" := OLD."created_at";
@@ -3321,6 +3455,14 @@ REVOKE ALL ON FUNCTION _supatype."memberships_versions_guard"() FROM PUBLIC;
 DROP TRIGGER IF EXISTS "memberships_versions_guard" ON "public"."memberships_versions";
 CREATE TRIGGER "memberships_versions_guard" BEFORE INSERT OR UPDATE ON "public"."memberships_versions"
   FOR EACH ROW EXECUTE FUNCTION _supatype."memberships_versions_guard"();
+
+DROP TRIGGER IF EXISTS "supatype_schedule_write" ON "public"."memberships_versions";
+CREATE TRIGGER "supatype_schedule_write" BEFORE INSERT OR UPDATE ON "public"."memberships_versions"
+  FOR EACH ROW EXECUTE FUNCTION _supatype.guard_schedule_write();
+
+DROP TRIGGER IF EXISTS "supatype_schedule_author" ON "public"."memberships_versions";
+CREATE TRIGGER "supatype_schedule_author" AFTER INSERT OR UPDATE OR DELETE ON "public"."memberships_versions"
+  FOR EACH ROW EXECUTE FUNCTION _supatype.note_schedule_author();
 
 CREATE OR REPLACE FUNCTION _supatype."memberships_versions_baseline"() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -3494,6 +3636,7 @@ CREATE OR REPLACE FUNCTION _supatype."posts_versions_guard"() RETURNS trigger
     -- Only the publishing state may move: `status`, `published_locales`, `scheduled_locales`. A caller
     -- who can still edit the record must not be able to rewrite what an earlier version said, or
     -- the history stops being evidence of anything.
+    NEW."id" := OLD."id";
     NEW."data" := OLD."data";
     NEW."created_by" := OLD."created_by";
     NEW."created_at" := OLD."created_at";
@@ -3509,6 +3652,14 @@ REVOKE ALL ON FUNCTION _supatype."posts_versions_guard"() FROM PUBLIC;
 DROP TRIGGER IF EXISTS "posts_versions_guard" ON "public"."posts_versions";
 CREATE TRIGGER "posts_versions_guard" BEFORE INSERT OR UPDATE ON "public"."posts_versions"
   FOR EACH ROW EXECUTE FUNCTION _supatype."posts_versions_guard"();
+
+DROP TRIGGER IF EXISTS "supatype_schedule_write" ON "public"."posts_versions";
+CREATE TRIGGER "supatype_schedule_write" BEFORE INSERT OR UPDATE ON "public"."posts_versions"
+  FOR EACH ROW EXECUTE FUNCTION _supatype.guard_schedule_write();
+
+DROP TRIGGER IF EXISTS "supatype_schedule_author" ON "public"."posts_versions";
+CREATE TRIGGER "supatype_schedule_author" AFTER INSERT OR UPDATE OR DELETE ON "public"."posts_versions"
+  FOR EACH ROW EXECUTE FUNCTION _supatype.note_schedule_author();
 
 CREATE OR REPLACE FUNCTION _supatype."posts_versions_baseline"() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$

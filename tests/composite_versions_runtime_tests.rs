@@ -1012,3 +1012,72 @@ async fn a_composite_model_that_becomes_versioned_gets_version_one_for_each_row(
     })
     .await;
 }
+
+#[tokio::test]
+async fn scheduling_a_composite_record_is_refused_as_publishing_by_hand_is() {
+    test_on!(fixture(), |db| {
+        run(db, "CREATE POLICY role_rule ON public.memberships AS RESTRICTIVE FOR UPDATE USING (true) WITH CHECK (role <> 'forbidden');").await;
+        become_editor(db, EDITOR).await;
+        run(db, "SET ROLE authenticated;").await;
+        rpc(
+            db,
+            &format!(
+                r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "forbidden"}}')"#
+            ),
+        )
+        .await
+        .unwrap();
+
+        for call in [
+            format!("supatype.publish('memberships', '{KEY}'::jsonb)"),
+            format!("supatype.schedule_publish('memberships', '{KEY}'::jsonb, now())"),
+        ] {
+            let err = rpc(db, &call).await.expect_err(&call);
+            let code = err.as_database_error().and_then(|e| e.code());
+            assert_eq!(code.as_deref(), Some("42501"), "{call}: {err}");
+        }
+        let direct = sqlx::raw_sql(
+            "UPDATE public.memberships_versions SET scheduled_locales = jsonb_build_object('*', now()) WHERE TRUE",
+        )
+        .execute(&mut *db)
+        .await
+        .expect_err("a schedule is written by schedule_publish only");
+        assert_eq!(refused(direct).0, "42501");
+        run(db, "RESET ROLE;").await;
+    });
+}
+
+#[tokio::test]
+async fn a_composite_publication_is_written_by_the_publishing_functions() {
+    test_on!(fixture(), |db| {
+        become_editor(db, EDITOR).await;
+        run(db, "SET ROLE authenticated;").await;
+        rpc(
+            db,
+            &format!(
+                r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Usual"}}')"#
+            ),
+        )
+        .await
+        .unwrap();
+        let direct = sqlx::raw_sql(
+            "UPDATE public.memberships_versions SET published_locales = jsonb_build_object('*', now()) WHERE TRUE",
+        )
+        .execute(&mut *db)
+        .await
+        .expect_err("a publication is written by publish only");
+        assert_eq!(refused(direct).0, "42501");
+
+        // Published by the same caller, then scheduled again while it is the live version.
+        for call in [
+            format!("supatype.publish('memberships', '{KEY}'::jsonb)"),
+            format!("supatype.schedule_publish('memberships', '{KEY}'::jsonb, now())"),
+            format!("supatype.unpublish('memberships', '{KEY}'::jsonb)"),
+        ] {
+            rpc(db, &call)
+                .await
+                .unwrap_or_else(|e| panic!("{call}: {e}"));
+        }
+        run(db, "RESET ROLE;").await;
+    });
+}

@@ -2060,3 +2060,316 @@ async fn create_records_refuses_anything_but_an_array() {
     })
     .await;
 }
+
+// ─── Scheduling asks what publishing by hand would ────────────────────────────
+
+const SCHEDULER: &str = "55555555-5555-5555-5555-555555555555";
+const SOMEONE_ELSE: &str = "66666666-6666-6666-6666-666666666666";
+
+/// Act through the API role as the editor `subject`, until `RESET ROLE`.
+async fn as_scheduler_caller(db: &mut PgConnection, subject: &str) {
+    let claims = serde_json::json!({
+        "sub": subject, "role": "authenticated", "roles": ["editor"],
+        "app_metadata": { "role": "editor" },
+    });
+    sqlx::query("SELECT set_config('request.jwt.claims', $1, false)")
+        .bind(claims.to_string())
+        .execute(&mut *db)
+        .await
+        .expect("set claims");
+    db.execute("SET ROLE authenticated")
+        .await
+        .expect("set role");
+}
+
+async fn code_of(db: &mut PgConnection, sql: &str) -> (String, String) {
+    let err = sqlx::query(sql)
+        .bind(POST)
+        .execute(db)
+        .await
+        .expect_err(sql);
+    let err = err.as_database_error().expect("a database error");
+    (
+        err.code().unwrap_or_default().into_owned(),
+        err.message().to_string(),
+    )
+}
+
+async fn forbid_title(db: &mut PgConnection) {
+    db.execute(
+        "CREATE POLICY title_rule ON public.posts AS RESTRICTIVE FOR UPDATE \
+         USING (true) WITH CHECK (title <> 'forbidden')",
+    )
+    .await
+    .expect("add the rule");
+}
+
+async fn scheduled_count(db: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM public.posts_versions WHERE scheduled_locales <> '{}'::jsonb",
+    )
+    .fetch_one(db)
+    .await
+    .expect("count schedules")
+}
+
+#[tokio::test]
+async fn scheduling_is_refused_as_publishing_by_hand_is() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            forbid_title(db).await;
+            as_scheduler_caller(db, SCHEDULER).await;
+            save_draft(db, r#"{"title": "forbidden"}"#).await;
+
+            let by_hand = code_of(db, "SELECT supatype.publish('posts', $1)").await;
+            let scheduled =
+                code_of(db, "SELECT supatype.schedule_publish('posts', $1, now())").await;
+            assert_eq!(by_hand.0, "42501");
+            assert_eq!(scheduled, by_hand);
+
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(scheduled_count(db).await, 0);
+            assert_eq!(live_title(db).await, "First cut");
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_versions_table_does_not_take_a_schedule_directly() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            as_scheduler_caller(db, SCHEDULER).await;
+            save_draft(db, r#"{"title": "Next"}"#).await;
+
+            for sql in [
+                "UPDATE public.posts_versions SET scheduled_locales = \
+                 jsonb_build_object('en', now()) WHERE record_id = $1::uuid",
+                "INSERT INTO public.posts_versions (record_id, data, scheduled_locales) \
+                 SELECT record_id, data, jsonb_build_object('en', now()) \
+                 FROM public.posts_versions WHERE record_id = $1::uuid LIMIT 1",
+            ] {
+                assert_eq!(code_of(db, sql).await.0, "42501", "{sql}");
+            }
+
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(scheduled_count(db).await, 0);
+        })
+    })
+    .await;
+}
+
+/// The versioned fixture with an `updatedBy` column on `Post`.
+fn stamped_ast() -> SchemaAst {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/versioned_blog.json")).unwrap();
+    doc["models"][0]["fields"]["updated_by"] = serde_json::json!({
+        "kind": "uuid", "required": false,
+        "annotations": { "db": { "pgType": "UUID", "stamp": "updatedBy" } }
+    });
+    let doc = common::composite::with_composite_companion(doc);
+    parser::parse(&doc.to_string()).unwrap()
+}
+
+#[tokio::test]
+async fn a_scheduled_publish_stamps_whoever_scheduled_it() {
+    common::with_integration_pool(|pool| async move {
+        let _guard = FIXTURE_LOCK.lock().await;
+        let mut conn = pool.acquire().await.expect("one connection");
+        common::push(&pool, &stamped_ast()).await.expect("push");
+        conn.execute("DELETE FROM public.posts WHERE id IS NOT NULL")
+            .await
+            .expect("clear posts");
+        sqlx::query("INSERT INTO public.posts (id, title) VALUES ($1::uuid, 'First cut')")
+            .bind(POST)
+            .execute(&mut *conn)
+            .await
+            .expect("seed a post");
+
+        as_scheduler_caller(&mut conn, SCHEDULER).await;
+        let patch = format!(r#"{{"title": "Timed", "updated_by": "{SOMEONE_ELSE}"}}"#);
+        save_draft(&mut conn, &patch).await;
+        sqlx::query("SELECT supatype.schedule_publish('posts', $1, now())")
+            .bind(POST)
+            .execute(&mut *conn)
+            .await
+            .expect("schedule");
+
+        // The timer: no claims, the table owner.
+        conn.execute("RESET ROLE; RESET request.jwt.claims")
+            .await
+            .expect("become the timer");
+        conn.execute("SELECT _supatype.run_due_publishes()")
+            .await
+            .expect("run the job");
+
+        let (title, by): (String, String) =
+            sqlx::query_as("SELECT title, updated_by::text FROM public.posts WHERE id = $1::uuid")
+                .bind(POST)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("read the live row");
+        assert_eq!((title.as_str(), by.as_str()), ("Timed", SCHEDULER));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn retention_keeps_a_version_that_is_waiting_to_go_live() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            save_draft(db, r#"{"title": "Waiting"}"#).await;
+            sqlx::query("SELECT supatype.schedule_publish('posts', $1, now() + interval '1 day')")
+                .bind(POST)
+                .execute(&mut *db)
+                .await
+                .expect("schedule");
+            for _ in 0..8 {
+                save_draft(db, r#"{"title": "Later"}"#).await;
+            }
+            db.execute("SELECT _supatype.prune_versions()")
+                .await
+                .expect("prune");
+            assert_eq!(scheduled_count(db).await, 1);
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_versions_table_does_not_take_a_publication_directly() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            as_scheduler_caller(db, SCHEDULER).await;
+            save_draft(db, r#"{"title": "Next"}"#).await;
+
+            for sql in [
+                "UPDATE public.posts_versions SET published_locales = \
+                 jsonb_build_object('en', now()) WHERE record_id = $1::uuid",
+                "UPDATE public.posts_versions SET status = 'published' WHERE record_id = $1::uuid",
+                "INSERT INTO public.posts_versions (record_id, data, published_locales) \
+                 SELECT record_id, data, jsonb_build_object('en', now()) \
+                 FROM public.posts_versions WHERE record_id = $1::uuid LIMIT 1",
+            ] {
+                assert_eq!(code_of(db, sql).await.0, "42501", "{sql}");
+            }
+
+            // The functions that own those columns still write them for the same caller.
+            publish(db).await.expect("publish");
+            sqlx::query("SELECT supatype.unpublish('posts', $1)")
+                .bind(POST)
+                .execute(&mut *db)
+                .await
+                .expect("unpublish");
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(live_title(db).await, "Next");
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scheduling_checks_every_locale_it_names() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            db.execute(
+                "CREATE POLICY body_rule ON public.posts AS RESTRICTIVE FOR UPDATE USING (true) \
+                 WITH CHECK (COALESCE(body -> 'en', 'null')::text NOT LIKE '%forbidden%')",
+            )
+            .await
+            .expect("add the rule");
+            as_scheduler_caller(db, SCHEDULER).await;
+            save_draft(db, r#"{"body": {"en": "forbidden", "fr": "Bonjour"}}"#).await;
+            db.execute("RESET ROLE").await.expect("reset role");
+            // A version already marked live for English, which publishing would leave out.
+            db.execute(
+                "UPDATE public.posts_versions SET published_locales = \
+                 jsonb_build_object('en', now()) WHERE version = 2",
+            )
+            .await
+            .expect("mark English live");
+
+            as_scheduler_caller(db, SCHEDULER).await;
+            let schedule =
+                "SELECT supatype.schedule_publish('posts', $1, now(), NULL, ARRAY['en', 'fr'])";
+            assert_eq!(code_of(db, schedule).await.0, "42501");
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(scheduled_count(db).await, 0);
+        })
+    })
+    .await;
+}
+
+async fn schedule_version(db: &mut PgConnection, version: i32, hours: i32) {
+    sqlx::query(
+        "SELECT supatype.schedule_publish('posts', $1, now() + make_interval(hours => $3), $2)",
+    )
+    .bind(POST)
+    .bind(version)
+    .bind(hours)
+    .execute(db)
+    .await
+    .unwrap_or_else(|e| panic!("schedule version {version}: {e}"));
+}
+
+async fn title_after(db: &mut PgConnection, hours: i32) -> String {
+    sqlx::query("SELECT _supatype.run_due_publishes(now() + make_interval(hours => $1))")
+        .bind(hours)
+        .execute(&mut *db)
+        .await
+        .expect("run the job");
+    live_title(db).await
+}
+
+#[tokio::test]
+async fn the_live_version_can_be_scheduled_to_come_back() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            as_scheduler_caller(db, SCHEDULER).await;
+            save_draft(db, r#"{"title": "Usual"}"#).await;
+            publish(db).await.expect("publish the usual page");
+            save_draft(db, r#"{"title": "Campaign"}"#).await;
+            schedule_version(db, 3, 2).await;
+            schedule_version(db, 2, 4).await;
+
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(live_title(db).await, "Usual");
+            assert_eq!(title_after(db, 3).await, "Campaign");
+            assert_eq!(title_after(db, 5).await, "Usual");
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scheduling_checks_deferred_constraints_as_a_commit_does() {
+    with_seeded(|db| {
+        Box::pin(async move {
+            // Reads the row as it stands when it is checked, so it holds only once publishing is
+            // done: the publish stamps `published_at` in a second statement.
+            db.execute(
+                "CREATE FUNCTION public.check_dated() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN \
+                   IF EXISTS (SELECT 1 FROM public.posts p WHERE p.id = NEW.id \
+                              AND (p.published_at IS NULL OR p.title = 'refused')) THEN \
+                     RAISE EXCEPTION 'not dated' USING ERRCODE = '23514'; \
+                   END IF; RETURN NULL; END $fn$; \
+                 CREATE CONSTRAINT TRIGGER dated AFTER UPDATE ON public.posts \
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+                   EXECUTE FUNCTION public.check_dated();",
+            )
+            .await
+            .expect("add the constraint");
+            as_scheduler_caller(db, SCHEDULER).await;
+
+            save_draft(db, r#"{"title": "refused"}"#).await;
+            let schedule = "SELECT supatype.schedule_publish('posts', $1, now())";
+            assert_eq!(code_of(db, schedule).await.0, "23514");
+
+            save_draft(db, r#"{"title": "Dated"}"#).await;
+            schedule_version(db, 3, 0).await;
+            db.execute("RESET ROLE").await.expect("reset role");
+            assert_eq!(title_after(db, 0).await, "Dated");
+        })
+    })
+    .await;
+}
