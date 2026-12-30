@@ -195,11 +195,10 @@ REVOKE ALL ON FUNCTION {helper}.schedule_identity(text, text, jsonb) FROM PUBLIC
 }
 
 fn composite_identity_lookup_sql() -> String {
-    let helper = HELPER_SCHEMA;
     format!(
-        r#"    IF to_regclass('{helper}.versioned_composite_models') IS NOT NULL THEN
+        r#"    IF to_regclass('{HELPER_SCHEMA}.versioned_composite_models') IS NOT NULL THEN
       EXECUTE 'SELECT "schema_name", "table_name", "identity_columns", "key_columns", "key_types"
-                 FROM {helper}.versioned_composite_models
+                 FROM {HELPER_SCHEMA}.versioned_composite_models
                 WHERE "schema_name" = $1 AND "versions_table" = $2'
         INTO model_schema, model_table, id_cols, key_cols, key_types
         USING p_schema, p_versions_table;
@@ -207,17 +206,16 @@ fn composite_identity_lookup_sql() -> String {
         SELECT jsonb_object_agg(k, p_version -> ('record_' || k))
           INTO key_json FROM unnest(key_cols) k;
         SELECT string_agg(format('t.%I = ($1 ->> %L)::%s', k.col, k.col,
-                   {helper}.key_cast_type(k.typ)), ' AND ' ORDER BY k.n)
+                   {HELPER_SCHEMA}.key_cast_type(k.typ)), ' AND ' ORDER BY k.n)
           INTO matching
           FROM unnest(key_cols, key_types) WITH ORDINALITY AS k(col, typ, n);
         EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE %s',
           model_schema, model_table, matching)
           INTO live_row USING key_json;
-        RETURN {helper}.identity_of(id_cols, live_row);
+        RETURN {HELPER_SCHEMA}.identity_of(id_cols, live_row);
       END IF;
     END IF;
-"#,
-        helper = helper,
+"#
     )
 }
 
