@@ -823,7 +823,7 @@ pub fn render_versions_layer(ast: &SchemaAst, schema: &str) -> Result<String> {
     if composite {
         out.push_str(&composite_functions::composite_layer_sql(ast, schema));
     }
-    out.push_str(&schedule_checks::shared_sql());
+    out.push_str(&schedule_checks::shared_sql(composite));
     out.push_str(&rpc_functions_sql(schema, composite));
     out.push_str(&create_record_sql(schema, composite));
     out.push_str(&create_records_sql());
@@ -1036,6 +1036,9 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
          -- the CREATE so a registry an older engine made gains it.\n\
          ALTER TABLE {helper}.versioned_models\n  \
          ADD COLUMN IF NOT EXISTS \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
+         -- The owner and tenant columns a scheduled publish compares at its due time.\n\
+         ALTER TABLE {helper}.versioned_models\n  \
+         ADD COLUMN IF NOT EXISTS \"identity_columns\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
          {aggregate_columns}\
          -- `WHERE TRUE` is not decoration: `supatype/postgres` preloads the safe-update guard,\n\
          -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.\n\
@@ -1068,11 +1071,11 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
             "INSERT INTO {helper}.versioned_models\n  \
              (\"table_name\", \"schema_name\", \"model_name\", \"versions_table\", \
              \"primary_key\", \"primary_key_type\", \"published_at_column\", \
-             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\"\
-             {extra_columns})\n\
+             \"localized_columns\", \"locales\", \"drafts\", \"keep\", \"studio_protected\", \
+             \"identity_columns\"{extra_columns})\n\
              VALUES ({table_lit}, {schema_lit}, {model_lit}, {versions_lit}, {pk_lit}, \
              {pk_type_lit}, {published_at}, {localized}, {locales}, {drafts}, {keep}, \
-             {protected}{extra_values});\n",
+             {protected}, {identity}{extra_values});\n",
             helper = HELPER_SCHEMA,
             table_lit = quote_literal(table),
             schema_lit = quote_literal(schema),
@@ -1088,6 +1091,7 @@ pub fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
                     .map(|g| g.columns())
                     .unwrap_or_default()
             ),
+            identity = text_array(&identity_columns(model)),
         ));
     }
     out.push('\n');
@@ -1107,6 +1111,54 @@ pub(super) fn text_array(values: &[String]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+/// The columns that say whose row this is: its tenant column and the columns its `Owner` rules
+/// compare. A scheduled publish keeps these as they were when its schedule was set, and skips the
+/// publish if they changed before it came due.
+pub(super) fn identity_columns(model: &ModelAst) -> Vec<String> {
+    let mut columns: Vec<String> = crate::parser::tenancy::of(model)
+        .map(|tenancy| tenancy.column.clone())
+        .into_iter()
+        .collect();
+    let access = crate::parser::accessors::platform_access(model);
+    let rules = [
+        access.read.as_ref(),
+        access.create.as_ref(),
+        access.update.as_ref(),
+        access.update_check.as_ref(),
+        access.delete.as_ref(),
+    ];
+    let fields = access
+        .fields
+        .values()
+        .flat_map(|field| [field.read.as_ref(), field.write.as_ref()]);
+    for rule in rules.into_iter().flatten().chain(fields.flatten()) {
+        collect_owner_columns(model, rule, &mut columns);
+    }
+    columns.sort();
+    columns.dedup();
+    columns
+}
+
+fn collect_owner_columns(
+    model: &ModelAst,
+    rule: &crate::parser::ast::AccessRule,
+    out: &mut Vec<String>,
+) {
+    use crate::parser::ast::AccessRule;
+    match rule {
+        AccessRule::Owner { field } => {
+            out.push(crate::parser::accessors::resolve_owner_column(model, field));
+        }
+        AccessRule::Any { rules } | AccessRule::All { rules } => {
+            for inner in rules {
+                collect_owner_columns(model, inner, out);
+            }
+        }
+        AccessRule::Not { rule } => collect_owner_columns(model, rule, out),
+        _ => {}
+    }
 }
 
 /// The model's columns that hold one value per locale.
@@ -2061,30 +2113,52 @@ CREATE OR REPLACE FUNCTION {helper}.run_due_publishes(now_at timestamptz DEFAULT
     due record;
     published integer := 0;
     previous text := COALESCE(current_setting('request.jwt.claims', true), '');
+    live_row jsonb;
+    expected jsonb;
+    current jsonb;
+    allowed boolean;
   BEGIN
     FOR entry IN SELECT * FROM {helper}.versioned_models WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales
+          'SELECT v.record_id, v.version, a.user_id AS author,
+                  a."identity" AS identity, v."data" AS snapshot, array_agg(e.key) AS locales
              FROM %I.%I v
              CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
              {AUTHOR_JOIN}
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY v.record_id, v.version, a.user_id',
+            GROUP BY v.record_id, v.version, a.user_id, a."identity", v."data"',
           entry."schema_name", entry."versions_table",
           format('%I.%I', entry."schema_name", entry."versions_table"))
           USING now_at
       LOOP
-        BEGIN
-          {claim_author}
-          PERFORM {rpc_q}.publish(
-            entry."table_name", due.record_id::text, due.version, due.locales);
-          published := published + 1;
-        EXCEPTION WHEN OTHERS THEN
-          RAISE WARNING 'scheduled publish failed for % version % in %: %',
-            due.record_id, due.version, entry."table_name", SQLERRM;
-        END;
-        {restore_claims}
+        allowed := true;
+        IF cardinality(entry."identity_columns") > 0 THEN
+          expected := COALESCE(due.identity,
+            {helper}.identity_of(entry."identity_columns", due.snapshot));
+          EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
+            entry."schema_name", entry."table_name", entry."primary_key",
+            entry."primary_key_type")
+            INTO live_row USING due.record_id::text;
+          current := {helper}.identity_of(entry."identity_columns", live_row);
+          IF live_row IS NULL OR current IS DISTINCT FROM expected THEN
+            RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed',
+              due.record_id, due.version, entry."table_name";
+            allowed := false;
+          END IF;
+        END IF;
+        IF allowed THEN
+          BEGIN
+            {claim_author}
+            PERFORM {rpc_q}.publish(
+              entry."table_name", due.record_id::text, due.version, due.locales);
+            published := published + 1;
+          EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'scheduled publish failed for % version % in %: %',
+              due.record_id, due.version, entry."table_name", SQLERRM;
+          END;
+          {restore_claims}
+        END IF;
 
         EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',

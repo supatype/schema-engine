@@ -16,17 +16,22 @@ const SCHEDULING_SETTING: &str = "supatype.scheduling";
 const GUARD: &str = "supatype_schedule_write";
 const AUTHOR: &str = "supatype_schedule_author";
 
-/// The record of who scheduled what, and the two trigger functions every snapshot table takes.
-pub(super) fn shared_sql() -> String {
+/// The record of who scheduled what, and the trigger and helper functions every snapshot table
+/// takes.
+pub(super) fn shared_sql(composite: bool) -> String {
     format!(
-        "{}{}{}",
+        "{}{}{}{}{}",
         authors_table_sql(),
         author_function_sql(),
-        guard_function_sql()
+        guard_function_sql(),
+        identity_function_sql(),
+        schedule_identity_function_sql(composite)
     )
 }
 
-/// The table has no grants: only the definer trigger writes it, and the timer reads it.
+/// The table has no grants: only the definer trigger writes it, and the timer reads it. The
+/// owner or tenant values the record had when its schedule was set are stored beside its author,
+/// so the timer can tell whether the record moved before the schedule came due.
 fn authors_table_sql() -> String {
     format!(
         r#"CREATE TABLE IF NOT EXISTS {helper}.schedule_authors (
@@ -34,8 +39,10 @@ fn authors_table_sql() -> String {
   "version_id" uuid NOT NULL,
   "locale" text NOT NULL,
   "user_id" uuid,
+  "identity" jsonb,
   PRIMARY KEY ("versions_table", "version_id", "locale")
 );
+ALTER TABLE {helper}.schedule_authors ADD COLUMN IF NOT EXISTS "identity" jsonb;
 REVOKE ALL ON {helper}.schedule_authors FROM PUBLIC, anon, authenticated;
 
 "#,
@@ -51,6 +58,7 @@ fn author_function_sql() -> String {
     had jsonb := '{{}}';
     has jsonb := '{{}}';
     row_id uuid;
+    identity jsonb;
   BEGIN
     IF TG_OP <> 'INSERT' THEN
       had := OLD."scheduled_locales";
@@ -59,15 +67,18 @@ fn author_function_sql() -> String {
     IF TG_OP <> 'DELETE' THEN
       has := NEW."scheduled_locales";
       row_id := NEW."id";
+      IF has IS DISTINCT FROM had AND has <> '{{}}'::jsonb THEN
+        identity := {helper}.schedule_identity(TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW));
+      END IF;
     END IF;
     DELETE FROM {helper}.schedule_authors a
      WHERE a."versions_table" = TG_RELID AND a."version_id" = row_id AND NOT (has ? a."locale");
-    INSERT INTO {helper}.schedule_authors ("versions_table", "version_id", "locale", "user_id")
-    SELECT TG_RELID, row_id, e.key, {helper}.caller_id()
+    INSERT INTO {helper}.schedule_authors ("versions_table", "version_id", "locale", "user_id", "identity")
+    SELECT TG_RELID, row_id, e.key, {helper}.caller_id(), identity
       FROM jsonb_each(has) e
      WHERE had -> e.key IS DISTINCT FROM e.value
     ON CONFLICT ("versions_table", "version_id", "locale")
-      DO UPDATE SET "user_id" = EXCLUDED."user_id";
+      DO UPDATE SET "user_id" = EXCLUDED."user_id", "identity" = EXCLUDED."identity";
     RETURN NULL;
   END;
   $fn$;
@@ -116,6 +127,97 @@ REVOKE ALL ON FUNCTION {helper}.guard_schedule_write() FROM PUBLIC;
 
 "#,
         helper = HELPER_SCHEMA,
+    )
+}
+
+/// The named owner and tenant values of one row, as JSON. Empty columns give an empty object.
+fn identity_function_sql() -> String {
+    format!(
+        r#"CREATE OR REPLACE FUNCTION {helper}.identity_of(cols text[], row_data jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = {PINNED_PATH} AS $fn$
+    SELECT COALESCE(jsonb_object_agg(k, row_data -> k), '{{}}'::jsonb)
+      FROM unnest(cols) k;
+  $fn$;
+REVOKE ALL ON FUNCTION {helper}.identity_of(text[], jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {helper}.identity_of(text[], jsonb) TO authenticated, service_role;
+
+"#,
+        helper = HELPER_SCHEMA,
+    )
+}
+
+/// The owner and tenant values of the record a version belongs to, read from the live row. Used by
+/// the schedule trigger, which runs as the definer so the caller needs no grant on its table.
+///
+/// The composite lookup is emitted only when the schema has a composite versioned model, so a
+/// schema of one-field keys renders no composite object.
+fn schedule_identity_function_sql(composite: bool) -> String {
+    let composite_lookup = if composite {
+        composite_identity_lookup_sql()
+    } else {
+        String::new()
+    };
+    format!(
+        r#"CREATE OR REPLACE FUNCTION {helper}.schedule_identity(
+  p_schema text, p_versions_table text, p_version jsonb)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = {PINNED_PATH} AS $fn$
+  DECLARE
+    single {helper}.versioned_models;
+    model_schema text;
+    model_table text;
+    id_cols text[];
+    key_cols text[];
+    key_types text[];
+    key_json jsonb;
+    matching text;
+    live_row jsonb;
+  BEGIN
+{composite_lookup}    SELECT * INTO single FROM {helper}.versioned_models m
+     WHERE m."schema_name" = p_schema AND m."versions_table" = p_versions_table;
+    IF single."table_name" IS NOT NULL THEN
+      IF cardinality(single."identity_columns") = 0 THEN
+        RETURN NULL;
+      END IF;
+      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
+        single."schema_name", single."table_name", single."primary_key", single."primary_key_type")
+        INTO live_row USING p_version ->> 'record_id';
+      RETURN {helper}.identity_of(single."identity_columns", live_row);
+    END IF;
+    RETURN NULL;
+  END;
+  $fn$;
+REVOKE ALL ON FUNCTION {helper}.schedule_identity(text, text, jsonb) FROM PUBLIC;
+
+"#,
+        helper = HELPER_SCHEMA,
+        composite_lookup = composite_lookup,
+    )
+}
+
+fn composite_identity_lookup_sql() -> String {
+    let helper = HELPER_SCHEMA;
+    format!(
+        r#"    IF to_regclass('{helper}.versioned_composite_models') IS NOT NULL THEN
+      EXECUTE 'SELECT "schema_name", "table_name", "identity_columns", "key_columns", "key_types"
+                 FROM {helper}.versioned_composite_models
+                WHERE "schema_name" = $1 AND "versions_table" = $2'
+        INTO model_schema, model_table, id_cols, key_cols, key_types
+        USING p_schema, p_versions_table;
+      IF model_table IS NOT NULL AND cardinality(id_cols) > 0 THEN
+        SELECT jsonb_object_agg(k, p_version -> ('record_' || k))
+          INTO key_json FROM unnest(key_cols) k;
+        SELECT string_agg(format('t.%I = ($1 ->> %L)::%s', k.col, k.col,
+                   {helper}.key_cast_type(k.typ)), ' AND ' ORDER BY k.n)
+          INTO matching
+          FROM unnest(key_cols, key_types) WITH ORDINALITY AS k(col, typ, n);
+        EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE %s',
+          model_schema, model_table, matching)
+          INTO live_row USING key_json;
+        RETURN {helper}.identity_of(id_cols, live_row);
+      END IF;
+    END IF;
+"#,
+        helper = helper,
     )
 }
 

@@ -291,6 +291,32 @@ fn the_snapshot_constraints_are_named_over_every_record_column() {
 }
 
 #[test]
+fn a_composite_model_registers_its_owner_and_tenant_columns() {
+    let mut doc = fixture_json();
+    let membership = &mut doc["models"][0];
+    membership["fields"]["owner_id"] = json!({
+        "kind": "uuid", "required": false,
+        "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false,
+                                 "authUserId": true } }
+    });
+    membership["options"]["tenanted"] = json!({});
+    membership["annotations"]["platform"]["access"]["update"] = json!({
+        "type": "owner", "field": "owner_id"
+    });
+    let ast = parse(&doc);
+    let layer = versions::render_versions_layer(&ast, "public").unwrap();
+    assert!(
+        layer.contains("ARRAY['owner_id', 'tenant']::text[]"),
+        "the composite registry names the owner and tenant columns; got:\n{layer}"
+    );
+    assert!(
+        layer
+            .contains("ADD COLUMN IF NOT EXISTS \"identity_columns\" TEXT[] NOT NULL DEFAULT '{}'"),
+        "a composite registry made by an older engine gains the column"
+    );
+}
+
+#[test]
 fn the_admin_config_names_the_record_columns_of_a_composite_model_only() {
     let config = admin::generate(&composite_ast()).unwrap();
     let models = config["models"].as_array().expect("models");

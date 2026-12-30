@@ -52,8 +52,11 @@ fn registry_sql(ast: &SchemaAst, schema: &str) -> String {
          \"locales\" TEXT[] NOT NULL DEFAULT '{{}}',\n    \
          \"drafts\" BOOLEAN NOT NULL,\n    \
          \"keep\" INTEGER NOT NULL,\n    \
-         \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}'\n\
+         \"studio_protected\" TEXT[] NOT NULL DEFAULT '{{}}',\n    \
+         \"identity_columns\" TEXT[] NOT NULL DEFAULT '{{}}'\n\
          );\n\n\
+         ALTER TABLE {helper}.{REGISTRY}\n  \
+         ADD COLUMN IF NOT EXISTS \"identity_columns\" TEXT[] NOT NULL DEFAULT '{{}}';\n\n\
          -- `WHERE TRUE` is not decoration: see the one-field registry.\n\
          DELETE FROM {helper}.{REGISTRY} WHERE TRUE;\n",
         helper = HELPER_SCHEMA,
@@ -86,9 +89,9 @@ fn registry_row_sql(ast: &SchemaAst, schema: &str, model: &crate::parser::ast::M
         "INSERT INTO {helper}.{REGISTRY}\n  \
          (\"table_name\", \"schema_name\", \"model_name\", \"versions_table\", \"key_columns\", \
          \"key_types\", \"published_at_column\", \"localized_columns\", \"locales\", \"drafts\", \
-         \"keep\", \"studio_protected\")\n\
+         \"keep\", \"studio_protected\", \"identity_columns\")\n\
          VALUES ({table_lit}, {schema_lit}, {model_lit}, {versions_lit}, {columns}, {types}, \
-         {published_at}, {localized}, {locales}, {drafts}, {keep}, {protected});\n",
+         {published_at}, {localized}, {locales}, {drafts}, {keep}, {protected}, {identity});\n",
         helper = HELPER_SCHEMA,
         table_lit = quote_literal(table),
         schema_lit = quote_literal(schema),
@@ -101,6 +104,7 @@ fn registry_row_sql(ast: &SchemaAst, schema: &str, model: &crate::parser::ast::M
         drafts = options.drafts,
         keep = options.keep,
         protected = text_array(&protected),
+        identity = text_array(&super::versions::identity_columns(model)),
     )
 }
 
@@ -1046,30 +1050,51 @@ fn due_publishes_sql(write_path: &str) -> String {
     due record;
     published integer := 0;
     previous text := COALESCE(current_setting('request.jwt.claims', true), '');
+    live_row jsonb;
+    expected jsonb;
+    current jsonb;
+    allowed boolean;
   BEGIN
     FOR entry IN SELECT * FROM {helper}.{REGISTRY} WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT %s AS record_key, v.version, a.user_id AS author, array_agg(e.key) AS locales
+          'SELECT %s AS record_key, v.version, a.user_id AS author,
+                  a."identity" AS identity, v."data" AS snapshot, array_agg(e.key) AS locales
              FROM %I.%I v
              CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
              {AUTHOR_JOIN}
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY %s, v.version, a.user_id',
+            GROUP BY %s, v.version, a.user_id, a."identity", v."data"',
           {helper}.key_object(entry, 'v'), entry."schema_name", entry."versions_table",
           format('%I.%I', entry."schema_name", entry."versions_table"),
           {helper}.key_columns(entry, 'record_'))
           USING now_at
       LOOP
-        BEGIN
-          {claim_author}
-          PERFORM {rpc_q}.publish(entry."table_name", due.record_key, due.version, due.locales);
-          published := published + 1;
-        EXCEPTION WHEN OTHERS THEN
-          RAISE WARNING 'scheduled publish failed for % version % in %: %',
-            due.record_key, due.version, entry."table_name", SQLERRM;
-        END;
-        {restore_claims}
+        allowed := true;
+        IF cardinality(entry."identity_columns") > 0 THEN
+          expected := COALESCE(due.identity,
+            {helper}.identity_of(entry."identity_columns", due.snapshot));
+          EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE %s',
+            entry."schema_name", entry."table_name", {helper}.key_match(entry, 't', ''))
+            INTO live_row USING due.record_key;
+          current := {helper}.identity_of(entry."identity_columns", live_row);
+          IF live_row IS NULL OR current IS DISTINCT FROM expected THEN
+            RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed',
+              due.record_key, due.version, entry."table_name";
+            allowed := false;
+          END IF;
+        END IF;
+        IF allowed THEN
+          BEGIN
+            {claim_author}
+            PERFORM {rpc_q}.publish(entry."table_name", due.record_key, due.version, due.locales);
+            published := published + 1;
+          EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'scheduled publish failed for % version % in %: %',
+              due.record_key, due.version, entry."table_name", SQLERRM;
+          END;
+          {restore_claims}
+        END IF;
 
         EXECUTE format('UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',

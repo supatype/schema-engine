@@ -5,6 +5,22 @@ one-line entries say. Newest first.
 
 ## Unreleased
 
+### A scheduled publish is skipped when the record's owner or tenant changed
+
+When a schedule is set, the record's owner and tenant columns are recorded with it. When the timer
+reaches a due locale, it compares the record's current owner and tenant with those values. If they
+changed, that locale is skipped, a warning naming the table, record and version is logged, and the
+schedule is cleared so it does not retry. The live record is not moved back to the old owner or
+tenant.
+
+- **Push once to get this.** The next `push` replaces the functions, adds an `identity_columns`
+  column to both version registries and an `identity` column to `_supatype.schedule_authors`, with
+  no change to the model tables.
+- A schedule set before this upgrade has no recorded identity. When it comes due, the current
+  owner and tenant are compared with the scheduled version's snapshot instead.
+- A model with no owner rule and no tenant has no identity columns, so its scheduled publishes
+  behave as before.
+
 ### Scheduling a publish makes the checks publishing makes
 
 `supatype.schedule_publish` tries the publish as its caller and undoes it, so a version that could not
