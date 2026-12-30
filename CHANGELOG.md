@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.3](https://github.com/supatype/schema-engine/compare/v0.20.2...v0.20.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **apply:** set session string handling explicitly ([3b75bec](https://github.com/supatype/schema-engine/commit/3b75bece95dd7a0da33080a667c7b11524517df5))
+
 ## [0.20.2](https://github.com/supatype/schema-engine/compare/v0.20.1...v0.20.2) (2026-12-29)
 
 
