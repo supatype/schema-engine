@@ -29,7 +29,7 @@ use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
 use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
 use super::composite_versions::{self, KeyColumn};
-use super::schedule_checks;
+use super::schedule_checks::{self, AUTHOR_JOIN};
 use crate::differ::ForeignKeyPlacement;
 use crate::function_path::{pinned_path, PINNED_PATH};
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
@@ -1585,7 +1585,6 @@ fn rpc_functions_sql(schema: &str, composite: bool) -> String {
     let trial_publish = schedule_checks::trial_publish_sql(&rpc_q, "record_id", CLEAR_PUBLICATION);
     let write_schedule = schedule_checks::as_scheduling(SET_SCHEDULE);
     let withdraw_schedule = schedule_checks::as_scheduling(CLEAR_SCHEDULE);
-    let author_join = schedule_checks::author_join_sql();
     let claim_author = schedule_checks::claim_author_sql();
     let restore_claims = schedule_checks::restore_claims_sql();
     let (composite_refusal, composite_due, composite_prune) =
@@ -2069,7 +2068,7 @@ CREATE OR REPLACE FUNCTION {helper}.run_due_publishes(now_at timestamptz DEFAULT
           'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales
              FROM %I.%I v
              CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
-             {author_join}
+             {AUTHOR_JOIN}
             WHERE (e.value)::timestamptz <= $1
             GROUP BY v.record_id, v.version, a.user_id',
           entry."schema_name", entry."versions_table",

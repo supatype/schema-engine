@@ -10,7 +10,7 @@
 //! becomes `key_match(entry, 'v', 'record_')`, and `$1` is now the key object.
 
 use super::composite_versions::{composite_key, composite_models, COMPOSITE_KEY_TYPES};
-use super::schedule_checks;
+use super::schedule_checks::{self, AUTHOR_JOIN};
 use super::versions::{write_search_path, HELPER_SCHEMA, PUBLISHING_SETTING, RPC_SCHEMA};
 use crate::function_path::PINNED_PATH;
 use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
@@ -1036,7 +1036,6 @@ GRANT EXECUTE ON FUNCTION {helper}.save_composite_drafts(text, jsonb, jsonb, boo
 /// `run_due_publishes` for the composite registry: what the shared function adds to its count.
 fn due_publishes_sql(write_path: &str) -> String {
     let (helper, rpc_q) = (HELPER_SCHEMA, quote_ident(RPC_SCHEMA));
-    let author_join = schedule_checks::author_join_sql();
     let claim_author = schedule_checks::claim_author_sql();
     let restore_claims = schedule_checks::restore_claims_sql();
     format!(
@@ -1054,7 +1053,7 @@ fn due_publishes_sql(write_path: &str) -> String {
           'SELECT %s AS record_key, v.version, a.user_id AS author, array_agg(e.key) AS locales
              FROM %I.%I v
              CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
-             {author_join}
+             {AUTHOR_JOIN}
             WHERE (e.value)::timestamptz <= $1
             GROUP BY %s, v.version, a.user_id',
           {helper}.key_object(entry, 'v'), entry."schema_name", entry."versions_table",

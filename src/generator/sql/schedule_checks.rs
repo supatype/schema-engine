@@ -166,12 +166,8 @@ pub(super) fn as_scheduling(statement: &str) -> String {
 
 /// Join each due locale of snapshot row `v` to whoever scheduled it, as `a`. A `%L` for the
 /// snapshot table's name is filled by the caller's `format`.
-pub(super) fn author_join_sql() -> String {
-    format!(
-        "LEFT JOIN {HELPER_SCHEMA}.schedule_authors a\n               \
-         ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key"
-    )
-}
+pub(super) const AUTHOR_JOIN: &str = "LEFT JOIN _supatype.schedule_authors a\n               \
+     ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key";
 
 /// The claims the timer publishes a due schedule under: its scheduler's id, or what was there.
 /// `previous` is a text variable of the calling function.
