@@ -505,6 +505,46 @@ fn draft_views_are_dropped_before_column_changes() {
     let _ = ast;
 }
 
+// ─── Owner and tenant changes before a scheduled publish ─────────────────────
+
+#[test]
+fn owner_and_tenant_columns_are_registered_and_checked_when_a_schedule_is_due() {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/versioned_blog.json")).unwrap();
+    let post = &mut doc["models"][0];
+    post["fields"]["owner_id"] = serde_json::json!({
+        "kind": "uuid", "required": false,
+        "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false,
+                                 "authUserId": true } }
+    });
+    post["options"]["tenanted"] = serde_json::json!({});
+    post["annotations"]["platform"]["access"]["update"] = serde_json::json!({
+        "type": "owner", "field": "owner_id"
+    });
+    let ast = parser::parse(&doc.to_string()).unwrap();
+    let layer = versions::render_versions_layer(&ast, "public").unwrap();
+
+    assert!(
+        layer.contains("ARRAY['owner_id', 'tenant']::text[]"),
+        "the registry names the owner and tenant columns; got:\n{layer}"
+    );
+    assert!(
+        layer
+            .contains("ADD COLUMN IF NOT EXISTS \"identity_columns\" TEXT[] NOT NULL DEFAULT '{}'"),
+        "a registry made by an older engine gains the column"
+    );
+    assert!(
+        layer.contains("ADD COLUMN IF NOT EXISTS \"identity\" jsonb"),
+        "a schedule identity table made by an older engine gains the column"
+    );
+    assert!(
+        layer.contains(
+            "RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed'"
+        ),
+        "a due publish whose owner or tenant changed warns and does not publish"
+    );
+}
+
 // ─── Cron jobs ───────────────────────────────────────────────────────────────
 
 /// `cron.job` is the cluster's, and every project on it names its jobs the same. Unscheduling by

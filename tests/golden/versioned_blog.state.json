@@ -1627,6 +1627,32 @@
       },
       {
         "schema": "_supatype",
+        "name": "identity_of",
+        "identityArguments": "cols text[], row_data jsonb",
+        "identityTypes": "text[], jsonb",
+        "returnType": "jsonb",
+        "language": "sql",
+        "volatility": "i",
+        "securityDefiner": false,
+        "body": "\n    SELECT COALESCE(jsonb_object_agg(k, row_data -> k), '{}'::jsonb)\n      FROM unnest(cols) k;\n  ",
+        "comment": null,
+        "arguments": "cols text[], row_data jsonb",
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.identity_of(cols text[], row_data jsonb)\n RETURNS jsonb\n LANGUAGE sql\n IMMUTABLE\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n    SELECT COALESCE(jsonb_object_agg(k, row_data -> k), '{}'::jsonb)\n      FROM unnest(cols) k;\n  $function$\n",
+        "acl": [
+          "authenticated=EXECUTE",
+          "service_role=EXECUTE"
+        ]
+      },
+      {
+        "schema": "_supatype",
         "name": "insert_aggregate_version",
         "identityArguments": "entry _supatype.versioned_models, p_record text, data jsonb, fingerprint text",
         "identityTypes": "_supatype.versioned_models, text, jsonb, text",
@@ -2099,7 +2125,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": true,
-        "body": "\n  DECLARE\n    had jsonb := '{}';\n    has jsonb := '{}';\n    row_id uuid;\n  BEGIN\n    IF TG_OP <> 'INSERT' THEN\n      had := OLD.\"scheduled_locales\";\n      row_id := OLD.\"id\";\n    END IF;\n    IF TG_OP <> 'DELETE' THEN\n      has := NEW.\"scheduled_locales\";\n      row_id := NEW.\"id\";\n    END IF;\n    DELETE FROM _supatype.schedule_authors a\n     WHERE a.\"versions_table\" = TG_RELID AND a.\"version_id\" = row_id AND NOT (has ? a.\"locale\");\n    INSERT INTO _supatype.schedule_authors (\"versions_table\", \"version_id\", \"locale\", \"user_id\")\n    SELECT TG_RELID, row_id, e.key, _supatype.caller_id()\n      FROM jsonb_each(has) e\n     WHERE had -> e.key IS DISTINCT FROM e.value\n    ON CONFLICT (\"versions_table\", \"version_id\", \"locale\")\n      DO UPDATE SET \"user_id\" = EXCLUDED.\"user_id\";\n    RETURN NULL;\n  END;\n  ",
+        "body": "\n  DECLARE\n    had jsonb := '{}';\n    has jsonb := '{}';\n    row_id uuid;\n    identity jsonb;\n  BEGIN\n    IF TG_OP <> 'INSERT' THEN\n      had := OLD.\"scheduled_locales\";\n      row_id := OLD.\"id\";\n    END IF;\n    IF TG_OP <> 'DELETE' THEN\n      has := NEW.\"scheduled_locales\";\n      row_id := NEW.\"id\";\n      IF has IS DISTINCT FROM had AND has <> '{}'::jsonb THEN\n        identity := _supatype.schedule_identity(TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW));\n      END IF;\n    END IF;\n    DELETE FROM _supatype.schedule_authors a\n     WHERE a.\"versions_table\" = TG_RELID AND a.\"version_id\" = row_id AND NOT (has ? a.\"locale\");\n    INSERT INTO _supatype.schedule_authors (\"versions_table\", \"version_id\", \"locale\", \"user_id\", \"identity\")\n    SELECT TG_RELID, row_id, e.key, _supatype.caller_id(), identity\n      FROM jsonb_each(has) e\n     WHERE had -> e.key IS DISTINCT FROM e.value\n    ON CONFLICT (\"versions_table\", \"version_id\", \"locale\")\n      DO UPDATE SET \"user_id\" = EXCLUDED.\"user_id\", \"identity\" = EXCLUDED.\"identity\";\n    RETURN NULL;\n  END;\n  ",
         "comment": null,
         "arguments": "",
         "config": [
@@ -2110,7 +2136,7 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_schedule_author()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    had jsonb := '{}';\n    has jsonb := '{}';\n    row_id uuid;\n  BEGIN\n    IF TG_OP <> 'INSERT' THEN\n      had := OLD.\"scheduled_locales\";\n      row_id := OLD.\"id\";\n    END IF;\n    IF TG_OP <> 'DELETE' THEN\n      has := NEW.\"scheduled_locales\";\n      row_id := NEW.\"id\";\n    END IF;\n    DELETE FROM _supatype.schedule_authors a\n     WHERE a.\"versions_table\" = TG_RELID AND a.\"version_id\" = row_id AND NOT (has ? a.\"locale\");\n    INSERT INTO _supatype.schedule_authors (\"versions_table\", \"version_id\", \"locale\", \"user_id\")\n    SELECT TG_RELID, row_id, e.key, _supatype.caller_id()\n      FROM jsonb_each(has) e\n     WHERE had -> e.key IS DISTINCT FROM e.value\n    ON CONFLICT (\"versions_table\", \"version_id\", \"locale\")\n      DO UPDATE SET \"user_id\" = EXCLUDED.\"user_id\";\n    RETURN NULL;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.note_schedule_author()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    had jsonb := '{}';\n    has jsonb := '{}';\n    row_id uuid;\n    identity jsonb;\n  BEGIN\n    IF TG_OP <> 'INSERT' THEN\n      had := OLD.\"scheduled_locales\";\n      row_id := OLD.\"id\";\n    END IF;\n    IF TG_OP <> 'DELETE' THEN\n      has := NEW.\"scheduled_locales\";\n      row_id := NEW.\"id\";\n      IF has IS DISTINCT FROM had AND has <> '{}'::jsonb THEN\n        identity := _supatype.schedule_identity(TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW));\n      END IF;\n    END IF;\n    DELETE FROM _supatype.schedule_authors a\n     WHERE a.\"versions_table\" = TG_RELID AND a.\"version_id\" = row_id AND NOT (has ? a.\"locale\");\n    INSERT INTO _supatype.schedule_authors (\"versions_table\", \"version_id\", \"locale\", \"user_id\", \"identity\")\n    SELECT TG_RELID, row_id, e.key, _supatype.caller_id(), identity\n      FROM jsonb_each(has) e\n     WHERE had -> e.key IS DISTINCT FROM e.value\n    ON CONFLICT (\"versions_table\", \"version_id\", \"locale\")\n      DO UPDATE SET \"user_id\" = EXCLUDED.\"user_id\", \"identity\" = EXCLUDED.\"identity\";\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -2806,7 +2832,7 @@
         "language": "plpgsql",
         "volatility": "v",
         "securityDefiner": false,
-        "body": "\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n    previous text := COALESCE(current_setting('request.jwt.claims', true), '');\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales\n             FROM %I.%I v\n             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e\n             LEFT JOIN _supatype.schedule_authors a\n               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.record_id, v.version, a.user_id',\n          entry.\"schema_name\", entry.\"versions_table\",\n          format('%I.%I', entry.\"schema_name\", entry.\"versions_table\"))\n          USING now_at\n      LOOP\n        BEGIN\n          IF due.author IS NOT NULL THEN\n            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);\n          END IF;\n          PERFORM \"supatype\".publish(\n            entry.\"table_name\", due.record_id::text, due.version, due.locales);\n          published := published + 1;\n        EXCEPTION WHEN OTHERS THEN\n          RAISE WARNING 'scheduled publish failed for % version % in %: %',\n            due.record_id, due.version, entry.\"table_name\", SQLERRM;\n        END;\n        PERFORM set_config('request.jwt.claims', previous, true);\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  ",
+        "body": "\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n    previous text := COALESCE(current_setting('request.jwt.claims', true), '');\n    live_row jsonb;\n    expected jsonb;\n    current jsonb;\n    allowed boolean;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.record_id, v.version, a.user_id AS author,\n                  a.\"identity\" AS identity, v.\"data\" AS snapshot, array_agg(e.key) AS locales\n             FROM %I.%I v\n             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e\n             LEFT JOIN _supatype.schedule_authors a\n               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.record_id, v.version, a.user_id, a.\"identity\", v.\"data\"',\n          entry.\"schema_name\", entry.\"versions_table\",\n          format('%I.%I', entry.\"schema_name\", entry.\"versions_table\"))\n          USING now_at\n      LOOP\n        allowed := true;\n        IF cardinality(entry.\"identity_columns\") > 0 THEN\n          expected := COALESCE(due.identity,\n            _supatype.identity_of(entry.\"identity_columns\", due.snapshot));\n          EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n            entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n            entry.\"primary_key_type\")\n            INTO live_row USING due.record_id::text;\n          current := _supatype.identity_of(entry.\"identity_columns\", live_row);\n          IF live_row IS NULL OR current IS DISTINCT FROM expected THEN\n            RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed',\n              due.record_id, due.version, entry.\"table_name\";\n            allowed := false;\n          END IF;\n        END IF;\n        IF allowed THEN\n          BEGIN\n            IF due.author IS NOT NULL THEN\n            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);\n          END IF;\n            PERFORM \"supatype\".publish(\n              entry.\"table_name\", due.record_id::text, due.version, due.locales);\n            published := published + 1;\n          EXCEPTION WHEN OTHERS THEN\n            RAISE WARNING 'scheduled publish failed for % version % in %: %',\n              due.record_id, due.version, entry.\"table_name\", SQLERRM;\n          END;\n          PERFORM set_config('request.jwt.claims', previous, true);\n        END IF;\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  ",
         "comment": null,
         "arguments": "now_at timestamp with time zone DEFAULT now()",
         "config": [
@@ -2817,7 +2843,30 @@
         "parallel": "u",
         "cost": "100",
         "rows": "0",
-        "definition": "CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamp with time zone DEFAULT now())\n RETURNS integer\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n    previous text := COALESCE(current_setting('request.jwt.claims', true), '');\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales\n             FROM %I.%I v\n             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e\n             LEFT JOIN _supatype.schedule_authors a\n               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.record_id, v.version, a.user_id',\n          entry.\"schema_name\", entry.\"versions_table\",\n          format('%I.%I', entry.\"schema_name\", entry.\"versions_table\"))\n          USING now_at\n      LOOP\n        BEGIN\n          IF due.author IS NOT NULL THEN\n            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);\n          END IF;\n          PERFORM \"supatype\".publish(\n            entry.\"table_name\", due.record_id::text, due.version, due.locales);\n          published := published + 1;\n        EXCEPTION WHEN OTHERS THEN\n          RAISE WARNING 'scheduled publish failed for % version % in %: %',\n            due.record_id, due.version, entry.\"table_name\", SQLERRM;\n        END;\n        PERFORM set_config('request.jwt.claims', previous, true);\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  $function$\n",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamp with time zone DEFAULT now())\n RETURNS integer\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public', 'extensions', 'pg_temp'\nAS $function$\n  DECLARE\n    entry _supatype.versioned_models;\n    due record;\n    published integer := 0;\n    previous text := COALESCE(current_setting('request.jwt.claims', true), '');\n    live_row jsonb;\n    expected jsonb;\n    current jsonb;\n    allowed boolean;\n  BEGIN\n    FOR entry IN SELECT * FROM _supatype.versioned_models WHERE \"drafts\" LOOP\n      FOR due IN\n        EXECUTE format(\n          'SELECT v.record_id, v.version, a.user_id AS author,\n                  a.\"identity\" AS identity, v.\"data\" AS snapshot, array_agg(e.key) AS locales\n             FROM %I.%I v\n             CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e\n             LEFT JOIN _supatype.schedule_authors a\n               ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key\n            WHERE (e.value)::timestamptz <= $1\n            GROUP BY v.record_id, v.version, a.user_id, a.\"identity\", v.\"data\"',\n          entry.\"schema_name\", entry.\"versions_table\",\n          format('%I.%I', entry.\"schema_name\", entry.\"versions_table\"))\n          USING now_at\n      LOOP\n        allowed := true;\n        IF cardinality(entry.\"identity_columns\") > 0 THEN\n          expected := COALESCE(due.identity,\n            _supatype.identity_of(entry.\"identity_columns\", due.snapshot));\n          EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n            entry.\"schema_name\", entry.\"table_name\", entry.\"primary_key\",\n            entry.\"primary_key_type\")\n            INTO live_row USING due.record_id::text;\n          current := _supatype.identity_of(entry.\"identity_columns\", live_row);\n          IF live_row IS NULL OR current IS DISTINCT FROM expected THEN\n            RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed',\n              due.record_id, due.version, entry.\"table_name\";\n            allowed := false;\n          END IF;\n        END IF;\n        IF allowed THEN\n          BEGIN\n            IF due.author IS NOT NULL THEN\n            PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);\n          END IF;\n            PERFORM \"supatype\".publish(\n              entry.\"table_name\", due.record_id::text, due.version, due.locales);\n            published := published + 1;\n          EXCEPTION WHEN OTHERS THEN\n            RAISE WARNING 'scheduled publish failed for % version % in %: %',\n              due.record_id, due.version, entry.\"table_name\", SQLERRM;\n          END;\n          PERFORM set_config('request.jwt.claims', previous, true);\n        END IF;\n\n        EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',\n          entry.\"schema_name\", entry.\"versions_table\", 'scheduled_locales', 'scheduled_locales',\n          'record_id', entry.\"primary_key_type\", 'version')\n          USING due.record_id::text, due.version, due.locales;\n      END LOOP;\n    END LOOP;\n    RETURN published;\n  END;\n  $function$\n",
+        "acl": []
+      },
+      {
+        "schema": "_supatype",
+        "name": "schedule_identity",
+        "identityArguments": "p_schema text, p_versions_table text, p_version jsonb",
+        "identityTypes": "text, text, jsonb",
+        "returnType": "jsonb",
+        "language": "plpgsql",
+        "volatility": "s",
+        "securityDefiner": true,
+        "body": "\n  DECLARE\n    single _supatype.versioned_models;\n    model_schema text;\n    model_table text;\n    id_cols text[];\n    key_cols text[];\n    key_types text[];\n    key_json jsonb;\n    matching text;\n    live_row jsonb;\n  BEGIN\n    SELECT * INTO single FROM _supatype.versioned_models m\n     WHERE m.\"schema_name\" = p_schema AND m.\"versions_table\" = p_versions_table;\n    IF single.\"table_name\" IS NOT NULL THEN\n      IF cardinality(single.\"identity_columns\") = 0 THEN\n        RETURN NULL;\n      END IF;\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        single.\"schema_name\", single.\"table_name\", single.\"primary_key\", single.\"primary_key_type\")\n        INTO live_row USING p_version ->> 'record_id';\n      RETURN _supatype.identity_of(single.\"identity_columns\", live_row);\n    END IF;\n    RETURN NULL;\n  END;\n  ",
+        "comment": null,
+        "arguments": "p_schema text, p_versions_table text, p_version jsonb",
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "strict": false,
+        "leakproof": false,
+        "parallel": "u",
+        "cost": "100",
+        "rows": "0",
+        "definition": "CREATE OR REPLACE FUNCTION _supatype.schedule_identity(p_schema text, p_versions_table text, p_version jsonb)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$\n  DECLARE\n    single _supatype.versioned_models;\n    model_schema text;\n    model_table text;\n    id_cols text[];\n    key_cols text[];\n    key_types text[];\n    key_json jsonb;\n    matching text;\n    live_row jsonb;\n  BEGIN\n    SELECT * INTO single FROM _supatype.versioned_models m\n     WHERE m.\"schema_name\" = p_schema AND m.\"versions_table\" = p_versions_table;\n    IF single.\"table_name\" IS NOT NULL THEN\n      IF cardinality(single.\"identity_columns\") = 0 THEN\n        RETURN NULL;\n      END IF;\n      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',\n        single.\"schema_name\", single.\"table_name\", single.\"primary_key\", single.\"primary_key_type\")\n        INTO live_row USING p_version ->> 'record_id';\n      RETURN _supatype.identity_of(single.\"identity_columns\", live_row);\n    END IF;\n    RETURN NULL;\n  END;\n  $function$\n",
         "acl": []
       },
       {
@@ -5321,6 +5370,16 @@
                 "ordinalPosition": 4,
                 "numericPrecision": null,
                 "numericScale": null
+              },
+              {
+                "name": "identity",
+                "dataType": "jsonb",
+                "udtName": "jsonb",
+                "nullable": true,
+                "default": null,
+                "ordinalPosition": 5,
+                "numericPrecision": null,
+                "numericScale": null
               }
             ],
             "comment": null
@@ -5497,12 +5556,22 @@
                 "numericScale": null
               },
               {
+                "name": "identity_columns",
+                "dataType": "ARRAY",
+                "udtName": "_text",
+                "nullable": false,
+                "default": "'{}'::text[]",
+                "ordinalPosition": 13,
+                "numericPrecision": null,
+                "numericScale": null
+              },
+              {
                 "name": "labels",
                 "dataType": "text",
                 "udtName": "text",
                 "nullable": true,
                 "default": null,
-                "ordinalPosition": 13,
+                "ordinalPosition": 14,
                 "numericPrecision": null,
                 "numericScale": null
               },
@@ -5512,7 +5581,7 @@
                 "udtName": "jsonb",
                 "nullable": false,
                 "default": "'[]'::jsonb",
-                "ordinalPosition": 14,
+                "ordinalPosition": 15,
                 "numericPrecision": null,
                 "numericScale": null
               }

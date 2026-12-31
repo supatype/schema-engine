@@ -915,6 +915,10 @@ CREATE TABLE IF NOT EXISTS _supatype.versioned_models (
 ALTER TABLE _supatype.versioned_models
   ADD COLUMN IF NOT EXISTS "studio_protected" TEXT[] NOT NULL DEFAULT '{}';
 
+-- The owner and tenant columns a scheduled publish compares at its due time.
+ALTER TABLE _supatype.versioned_models
+  ADD COLUMN IF NOT EXISTS "identity_columns" TEXT[] NOT NULL DEFAULT '{}';
+
 -- What an aggregate model's versions hold beside its row, and how they are labelled
 -- (`aggregate_versions`). NULL and empty for every other model.
 ALTER TABLE _supatype.versioned_models
@@ -925,19 +929,21 @@ ALTER TABLE _supatype.versioned_models
 -- which refuses an unqualified DELETE outright. Found by running this, not by reading it.
 DELETE FROM _supatype.versioned_models WHERE TRUE;
 INSERT INTO _supatype.versioned_models
-  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected")
-VALUES ('posts', 'public', 'Post', 'posts_versions', 'id', 'UUID', 'published_at', ARRAY['body']::text[], ARRAY['en', 'fr']::text[], true, 5, ARRAY['created_at', 'id']::text[]);
+  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected", "identity_columns")
+VALUES ('posts', 'public', 'Post', 'posts_versions', 'id', 'UUID', 'published_at', ARRAY['body']::text[], ARRAY['en', 'fr']::text[], true, 5, ARRAY['created_at', 'id']::text[], ARRAY[]::text[]);
 INSERT INTO _supatype.versioned_models
-  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected")
-VALUES ('ledger', 'public', 'Ledger', 'ledger_versions', 'id', 'UUID', NULL, ARRAY[]::text[], ARRAY['en', 'fr']::text[], false, 20, ARRAY['id']::text[]);
+  ("table_name", "schema_name", "model_name", "versions_table", "primary_key", "primary_key_type", "published_at_column", "localized_columns", "locales", "drafts", "keep", "studio_protected", "identity_columns")
+VALUES ('ledger', 'public', 'Ledger', 'ledger_versions', 'id', 'UUID', NULL, ARRAY[]::text[], ARRAY['en', 'fr']::text[], false, 20, ARRAY['id']::text[], ARRAY[]::text[]);
 
 CREATE TABLE IF NOT EXISTS _supatype.schedule_authors (
   "versions_table" regclass NOT NULL,
   "version_id" uuid NOT NULL,
   "locale" text NOT NULL,
   "user_id" uuid,
+  "identity" jsonb,
   PRIMARY KEY ("versions_table", "version_id", "locale")
 );
+ALTER TABLE _supatype.schedule_authors ADD COLUMN IF NOT EXISTS "identity" jsonb;
 REVOKE ALL ON _supatype.schedule_authors FROM PUBLIC, anon, authenticated;
 
 CREATE OR REPLACE FUNCTION _supatype.note_schedule_author() RETURNS trigger
@@ -946,6 +952,7 @@ CREATE OR REPLACE FUNCTION _supatype.note_schedule_author() RETURNS trigger
     had jsonb := '{}';
     has jsonb := '{}';
     row_id uuid;
+    identity jsonb;
   BEGIN
     IF TG_OP <> 'INSERT' THEN
       had := OLD."scheduled_locales";
@@ -954,15 +961,18 @@ CREATE OR REPLACE FUNCTION _supatype.note_schedule_author() RETURNS trigger
     IF TG_OP <> 'DELETE' THEN
       has := NEW."scheduled_locales";
       row_id := NEW."id";
+      IF has IS DISTINCT FROM had AND has <> '{}'::jsonb THEN
+        identity := _supatype.schedule_identity(TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW));
+      END IF;
     END IF;
     DELETE FROM _supatype.schedule_authors a
      WHERE a."versions_table" = TG_RELID AND a."version_id" = row_id AND NOT (has ? a."locale");
-    INSERT INTO _supatype.schedule_authors ("versions_table", "version_id", "locale", "user_id")
-    SELECT TG_RELID, row_id, e.key, _supatype.caller_id()
+    INSERT INTO _supatype.schedule_authors ("versions_table", "version_id", "locale", "user_id", "identity")
+    SELECT TG_RELID, row_id, e.key, _supatype.caller_id(), identity
       FROM jsonb_each(has) e
      WHERE had -> e.key IS DISTINCT FROM e.value
     ON CONFLICT ("versions_table", "version_id", "locale")
-      DO UPDATE SET "user_id" = EXCLUDED."user_id";
+      DO UPDATE SET "user_id" = EXCLUDED."user_id", "identity" = EXCLUDED."identity";
     RETURN NULL;
   END;
   $fn$;
@@ -999,6 +1009,44 @@ CREATE OR REPLACE FUNCTION _supatype.guard_schedule_write() RETURNS trigger
   END;
   $fn$;
 REVOKE ALL ON FUNCTION _supatype.guard_schedule_write() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION _supatype.identity_of(cols text[], row_data jsonb)
+  RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT COALESCE(jsonb_object_agg(k, row_data -> k), '{}'::jsonb)
+      FROM unnest(cols) k;
+  $fn$;
+REVOKE ALL ON FUNCTION _supatype.identity_of(text[], jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION _supatype.identity_of(text[], jsonb) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION _supatype.schedule_identity(
+  p_schema text, p_versions_table text, p_version jsonb)
+  RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    single _supatype.versioned_models;
+    model_schema text;
+    model_table text;
+    id_cols text[];
+    key_cols text[];
+    key_types text[];
+    key_json jsonb;
+    matching text;
+    live_row jsonb;
+  BEGIN
+    SELECT * INTO single FROM _supatype.versioned_models m
+     WHERE m."schema_name" = p_schema AND m."versions_table" = p_versions_table;
+    IF single."table_name" IS NOT NULL THEN
+      IF cardinality(single."identity_columns") = 0 THEN
+        RETURN NULL;
+      END IF;
+      EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
+        single."schema_name", single."table_name", single."primary_key", single."primary_key_type")
+        INTO live_row USING p_version ->> 'record_id';
+      RETURN _supatype.identity_of(single."identity_columns", live_row);
+    END IF;
+    RETURN NULL;
+  END;
+  $fn$;
+REVOKE ALL ON FUNCTION _supatype.schedule_identity(text, text, jsonb) FROM PUBLIC;
 
 CREATE SCHEMA IF NOT EXISTS "supatype";
 GRANT USAGE ON SCHEMA "supatype" TO anon, authenticated, service_role;
@@ -1507,33 +1555,55 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAUL
     due record;
     published integer := 0;
     previous text := COALESCE(current_setting('request.jwt.claims', true), '');
+    live_row jsonb;
+    expected jsonb;
+    current jsonb;
+    allowed boolean;
   BEGIN
     FOR entry IN SELECT * FROM _supatype.versioned_models WHERE "drafts" LOOP
       FOR due IN
         EXECUTE format(
-          'SELECT v.record_id, v.version, a.user_id AS author, array_agg(e.key) AS locales
+          'SELECT v.record_id, v.version, a.user_id AS author,
+                  a."identity" AS identity, v."data" AS snapshot, array_agg(e.key) AS locales
              FROM %I.%I v
              CROSS JOIN LATERAL jsonb_each_text(v.scheduled_locales) e
              LEFT JOIN _supatype.schedule_authors a
                ON a.versions_table = %L::regclass AND a.version_id = v.id AND a.locale = e.key
             WHERE (e.value)::timestamptz <= $1
-            GROUP BY v.record_id, v.version, a.user_id',
+            GROUP BY v.record_id, v.version, a.user_id, a."identity", v."data"',
           entry."schema_name", entry."versions_table",
           format('%I.%I', entry."schema_name", entry."versions_table"))
           USING now_at
       LOOP
-        BEGIN
-          IF due.author IS NOT NULL THEN
+        allowed := true;
+        IF cardinality(entry."identity_columns") > 0 THEN
+          expected := COALESCE(due.identity,
+            _supatype.identity_of(entry."identity_columns", due.snapshot));
+          EXECUTE format('SELECT to_jsonb(t) FROM %I.%I t WHERE t.%I = $1::%s',
+            entry."schema_name", entry."table_name", entry."primary_key",
+            entry."primary_key_type")
+            INTO live_row USING due.record_id::text;
+          current := _supatype.identity_of(entry."identity_columns", live_row);
+          IF live_row IS NULL OR current IS DISTINCT FROM expected THEN
+            RAISE WARNING 'scheduled publish skipped for % version % in %: owner or tenant changed',
+              due.record_id, due.version, entry."table_name";
+            allowed := false;
+          END IF;
+        END IF;
+        IF allowed THEN
+          BEGIN
+            IF due.author IS NOT NULL THEN
             PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', due.author)::text, true);
           END IF;
-          PERFORM "supatype".publish(
-            entry."table_name", due.record_id::text, due.version, due.locales);
-          published := published + 1;
-        EXCEPTION WHEN OTHERS THEN
-          RAISE WARNING 'scheduled publish failed for % version % in %: %',
-            due.record_id, due.version, entry."table_name", SQLERRM;
-        END;
-        PERFORM set_config('request.jwt.claims', previous, true);
+            PERFORM "supatype".publish(
+              entry."table_name", due.record_id::text, due.version, due.locales);
+            published := published + 1;
+          EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'scheduled publish failed for % version % in %: %',
+              due.record_id, due.version, entry."table_name", SQLERRM;
+          END;
+          PERFORM set_config('request.jwt.claims', previous, true);
+        END IF;
 
         EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',

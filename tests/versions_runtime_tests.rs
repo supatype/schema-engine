@@ -2341,6 +2341,246 @@ async fn the_live_version_can_be_scheduled_to_come_back() {
     .await;
 }
 
+// ─── A scheduled publish whose record changed owner or tenant ─────────────────
+
+const SHOP_A: &str = "shop-a";
+const SHOP_B: &str = "shop-b";
+const NEW_OWNER: &str = "77777777-7777-7777-7777-777777777777";
+
+fn identity_claims(subject: &str, tenant: &str) -> serde_json::Value {
+    serde_json::json!({
+        "sub": subject, "role": "authenticated", "roles": ["editor"],
+        "app_metadata": { "role": "editor", "tenant": tenant },
+    })
+}
+
+async fn as_identity_caller(db: &mut PgConnection, subject: &str, tenant: &str) {
+    sqlx::query("SELECT set_config('request.jwt.claims', $1, false)")
+        .bind(identity_claims(subject, tenant).to_string())
+        .execute(&mut *db)
+        .await
+        .expect("set claims");
+    db.execute("SET ROLE authenticated")
+        .await
+        .expect("set role");
+}
+
+/// The versioned fixture with an owner column and a tenant column on `Post`.
+fn identity_ast() -> SchemaAst {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/versioned_blog.json")).unwrap();
+    let post = &mut doc["models"][0];
+    post["fields"]["owner_id"] = serde_json::json!({
+        "kind": "uuid", "required": false,
+        "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false,
+                                 "authUserId": true } }
+    });
+    post["options"]["tenanted"] = serde_json::json!({});
+    post["annotations"]["platform"]["access"]["update"] = serde_json::json!({
+        "type": "all",
+        "rules": [
+            { "type": "role", "roles": ["editor"] },
+            { "type": "owner", "field": "owner_id" }
+        ]
+    });
+    parser::parse(&doc.to_string()).unwrap()
+}
+
+async fn with_identity_post<F>(f: F)
+where
+    F: for<'a> FnOnce(
+            &'a mut PgConnection,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+        + Send,
+{
+    common::with_integration_pool(|pool| async move {
+        let _guard = FIXTURE_LOCK.lock().await;
+        common::push(&pool, &identity_ast())
+            .await
+            .expect("push the owner and tenant fixture");
+        let mut conn = pool.acquire().await.expect("one connection");
+        sqlx::query("SELECT set_config('request.jwt.claims', $1, false)")
+            .bind(identity_claims(EDITOR, SHOP_A).to_string())
+            .execute(&mut *conn)
+            .await
+            .expect("seed claims");
+        sqlx::query(
+            "INSERT INTO public.posts (id, title, owner_id, tenant) \
+             VALUES ($1::uuid, 'First cut', $2::uuid, $3)",
+        )
+        .bind(POST)
+        .bind(EDITOR)
+        .bind(SHOP_A)
+        .execute(&mut *conn)
+        .await
+        .expect("seed a post");
+        f(&mut conn).await;
+    })
+    .await;
+}
+
+async fn schedule_identity_post(db: &mut PgConnection) {
+    as_identity_caller(db, EDITOR, SHOP_A).await;
+    save_draft(db, r#"{"title": "Timed"}"#).await;
+    sqlx::query("SELECT supatype.schedule_publish('posts', $1, now())")
+        .bind(POST)
+        .execute(&mut *db)
+        .await
+        .expect("schedule");
+    db.execute("RESET ROLE").await.expect("reset role");
+    sqlx::query("SELECT set_config('request.jwt.claims', '', false)")
+        .execute(&mut *db)
+        .await
+        .expect("clear claims");
+}
+
+async fn post_identity(db: &mut PgConnection) -> (String, String, String) {
+    sqlx::query_as("SELECT title, owner_id::text, tenant FROM public.posts WHERE id = $1::uuid")
+        .bind(POST)
+        .fetch_one(db)
+        .await
+        .expect("read the live row")
+}
+
+async fn pending_schedules(db: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM public.posts_versions \
+          WHERE record_id = $1::uuid AND scheduled_locales <> '{}'::jsonb",
+    )
+    .bind(POST)
+    .fetch_one(db)
+    .await
+    .expect("count schedules")
+}
+
+#[tokio::test]
+async fn a_scheduled_publish_is_skipped_when_the_owner_changed() {
+    with_identity_post(|db| {
+        Box::pin(async move {
+            schedule_identity_post(db).await;
+            sqlx::query("UPDATE public.posts SET owner_id = $2::uuid WHERE id = $1::uuid")
+                .bind(POST)
+                .bind(NEW_OWNER)
+                .execute(&mut *db)
+                .await
+                .expect("move the record to another owner");
+
+            let fired: i32 =
+                sqlx::query_scalar("SELECT _supatype.run_due_publishes(now() + interval '1 hour')")
+                    .fetch_one(&mut *db)
+                    .await
+                    .expect("run the job");
+            assert_eq!(fired, 0, "a changed owner must not publish");
+            assert_eq!(
+                post_identity(db).await,
+                (
+                    "First cut".to_string(),
+                    NEW_OWNER.to_string(),
+                    SHOP_A.to_string()
+                ),
+                "the record keeps its owner and its live content"
+            );
+            assert_eq!(
+                pending_schedules(db).await,
+                0,
+                "the skipped schedule is cleared rather than retried"
+            );
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_schedule_without_a_recorded_identity_compares_the_version_snapshot() {
+    with_identity_post(|db| {
+        Box::pin(async move {
+            schedule_identity_post(db).await;
+            db.execute("UPDATE _supatype.schedule_authors SET identity = NULL WHERE TRUE")
+                .await
+                .expect(
+                    "clear the recorded identity, as a pending schedule from an older push has",
+                );
+            sqlx::query("UPDATE public.posts SET owner_id = $2::uuid WHERE id = $1::uuid")
+                .bind(POST)
+                .bind(NEW_OWNER)
+                .execute(&mut *db)
+                .await
+                .expect("move the record to another owner");
+
+            let fired: i32 =
+                sqlx::query_scalar("SELECT _supatype.run_due_publishes(now() + interval '1 hour')")
+                    .fetch_one(&mut *db)
+                    .await
+                    .expect("run the job");
+            assert_eq!(fired, 0);
+            assert_eq!(
+                post_identity(db).await,
+                (
+                    "First cut".to_string(),
+                    NEW_OWNER.to_string(),
+                    SHOP_A.to_string()
+                )
+            );
+            assert_eq!(pending_schedules(db).await, 0);
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_scheduled_publish_is_skipped_when_the_tenant_changed() {
+    with_identity_post(|db| {
+        Box::pin(async move {
+            schedule_identity_post(db).await;
+            sqlx::query("UPDATE public.posts SET tenant = $2 WHERE id = $1::uuid")
+                .bind(POST)
+                .bind(SHOP_B)
+                .execute(&mut *db)
+                .await
+                .expect("move the record to another tenant");
+
+            let fired: i32 =
+                sqlx::query_scalar("SELECT _supatype.run_due_publishes(now() + interval '1 hour')")
+                    .fetch_one(&mut *db)
+                    .await
+                    .expect("run the job");
+            assert_eq!(fired, 0, "a changed tenant must not publish");
+            assert_eq!(
+                post_identity(db).await,
+                (
+                    "First cut".to_string(),
+                    EDITOR.to_string(),
+                    SHOP_B.to_string()
+                ),
+                "the record keeps its tenant and its live content"
+            );
+            assert_eq!(pending_schedules(db).await, 0);
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_scheduled_publish_goes_ahead_when_owner_and_tenant_are_unchanged() {
+    with_identity_post(|db| {
+        Box::pin(async move {
+            schedule_identity_post(db).await;
+            let fired: i32 =
+                sqlx::query_scalar("SELECT _supatype.run_due_publishes(now() + interval '1 hour')")
+                    .fetch_one(&mut *db)
+                    .await
+                    .expect("run the job");
+            assert_eq!(fired, 1);
+            assert_eq!(
+                post_identity(db).await,
+                ("Timed".to_string(), EDITOR.to_string(), SHOP_A.to_string())
+            );
+            assert_eq!(pending_schedules(db).await, 0);
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn scheduling_checks_deferred_constraints_as_a_commit_does() {
     with_seeded(|db| {

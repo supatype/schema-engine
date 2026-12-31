@@ -1047,6 +1047,121 @@ async fn scheduling_a_composite_record_is_refused_as_publishing_by_hand_is() {
     });
 }
 
+fn identity_fixture() -> Value {
+    let mut doc = fixture();
+    let membership = &mut doc["models"][0];
+    membership["fields"]["owner_id"] = json!({
+        "kind": "uuid", "required": false,
+        "annotations": { "db": { "pgType": "UUID", "unique": false, "index": false,
+                                 "authUserId": true } }
+    });
+    membership["options"]["tenanted"] = json!({});
+    membership["annotations"]["platform"]["access"]["update"] = json!({
+        "type": "all",
+        "rules": [
+            { "type": "role", "roles": ["editor"] },
+            { "type": "owner", "field": "owner_id" }
+        ]
+    });
+    doc
+}
+
+fn identity_claims(subject: &str, tenant: &str) -> Value {
+    json!({
+        "sub": subject, "role": "authenticated", "roles": ["editor"],
+        "app_metadata": { "role": "editor", "tenant": tenant },
+    })
+}
+
+#[tokio::test]
+async fn a_scheduled_composite_publish_is_skipped_when_owner_or_tenant_changed() {
+    common::with_integration_pool(|pool| async move {
+        common::push(&pool, &ast_of(&identity_fixture()))
+            .await
+            .expect("push the owner and tenant composite fixture");
+        let mut db = pool.acquire().await.expect("one connection");
+        sqlx::query("SELECT set_config('request.jwt.claims', $1, false)")
+            .bind(identity_claims(EDITOR, "shop-a").to_string())
+            .execute(&mut *db)
+            .await
+            .expect("seed claims");
+        sqlx::query(
+            "INSERT INTO public.memberships (org, seat, role, owner_id, tenant) \
+             VALUES ('acme', 3, 'First role', $1::uuid, 'shop-a')",
+        )
+        .bind(EDITOR)
+        .execute(&mut *db)
+        .await
+        .expect("seed a membership");
+
+        sqlx::query("SELECT set_config('request.jwt.claims', $1, false)")
+            .bind(identity_claims(EDITOR, "shop-a").to_string())
+            .execute(&mut *db)
+            .await
+            .expect("caller claims");
+        run(&mut db, "SET ROLE authenticated;").await;
+        rpc(
+            &mut db,
+            &format!(
+                r#"supatype.create_draft('memberships', '{KEY}'::jsonb, '{{"role": "Timed"}}')"#
+            ),
+        )
+        .await
+        .expect("create_draft");
+        rpc(
+            &mut db,
+            &format!("supatype.schedule_publish('memberships', '{KEY}'::jsonb, now() - interval '1 second')"),
+        )
+        .await
+        .expect("schedule_publish");
+
+        run(&mut db, "RESET ROLE;").await;
+        sqlx::query("SELECT set_config('request.jwt.claims', '', false)")
+            .execute(&mut *db)
+            .await
+            .expect("clear claims");
+        sqlx::query(
+            "UPDATE public.memberships \
+                SET owner_id = '77777777-7777-7777-7777-777777777777'::uuid, tenant = 'shop-b' \
+              WHERE org = 'acme' AND seat = 3",
+        )
+        .execute(&mut *db)
+        .await
+        .expect("move the record to another owner and tenant");
+
+        let fired: i32 = sqlx::query_scalar("SELECT _supatype.run_due_publishes()")
+            .fetch_one(&mut *db)
+            .await
+            .expect("run_due_publishes");
+        assert_eq!(fired, 0, "a changed owner or tenant must not publish");
+        let live: (String, String, String) = sqlx::query_as(
+            "SELECT role, owner_id::text, tenant FROM public.memberships \
+              WHERE org = 'acme' AND seat = 3",
+        )
+        .fetch_one(&mut *db)
+        .await
+        .expect("read the live row");
+        assert_eq!(
+            live,
+            (
+                "First role".to_string(),
+                "77777777-7777-7777-7777-777777777777".to_string(),
+                "shop-b".to_string()
+            ),
+            "the composite record keeps its owner, tenant and live content"
+        );
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.memberships_versions \
+              WHERE record_org = 'acme' AND record_seat = 3 AND scheduled_locales <> '{}'::jsonb",
+        )
+        .fetch_one(&mut *db)
+        .await
+        .expect("count schedules");
+        assert_eq!(waiting, 0, "the skipped schedule is cleared");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_composite_publication_is_written_by_the_publishing_functions() {
     test_on!(fixture(), |db| {
