@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.4](https://github.com/supatype/schema-engine/compare/v0.20.3...v0.20.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **versions:** make scheduling give the same answer as publishing ([#219](https://github.com/supatype/schema-engine/issues/219)) ([875523e](https://github.com/supatype/schema-engine/commit/875523ec545f5902af785ea8125e6155f02c8f25))
+* **versions:** skip a due schedule when the record's owner or tenant changed ([#221](https://github.com/supatype/schema-engine/issues/221)) ([8ec3111](https://github.com/supatype/schema-engine/commit/8ec31115064521687c88ef8fa7459c1329d0fb0d))
+
 ## [0.20.3](https://github.com/supatype/schema-engine/compare/v0.20.2...v0.20.3) (2026-12-29)
 
 
