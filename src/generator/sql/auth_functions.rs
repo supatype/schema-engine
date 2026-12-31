@@ -56,6 +56,13 @@ pub const CLAIMS_SCHEMA: &str = HELPER_SCHEMA;
 /// The roles PostgREST switches to per request, in the order the cloud provisioner lists them.
 pub const API_ROLES: [&str; 3] = ["anon", "authenticated", "service_role"];
 
+/// The top-level `role` claim PostgREST uses to pick the Postgres role, or empty outside a request.
+/// Triggers read this instead of `current_user`, which is the view owner inside a SECURITY DEFINER view trigger.
+pub(crate) const JWT_ROLE_CLAIM: &str = "COALESCE((SELECT _supatype.jwt_claims() ->> 'role'), '')";
+
+/// Whether the current role is a superuser, who keeps the direct-write bypass it has for row security.
+pub(crate) const CURRENT_USER_IS_SUPERUSER: &str = "COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)";
+
 /// The claim readers' signatures, as `GRANT EXECUTE` names them.
 pub(crate) const CLAIM_READERS: [&str; 5] = [
     "jwt_claims()",

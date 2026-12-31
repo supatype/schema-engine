@@ -6,6 +6,7 @@
 //! `published_locales` and `status`. Who scheduled each locale is kept, so the timer's publish
 //! stamps `updatedBy` as their own would have.
 
+use super::auth_functions::{CURRENT_USER_IS_SUPERUSER, JWT_ROLE_CLAIM};
 use super::versions::{HELPER_SCHEMA, PUBLISHING_SETTING};
 use crate::function_path::PINNED_PATH;
 use crate::sql_quote::{quote_ident, quote_qualified};
@@ -89,8 +90,8 @@ REVOKE ALL ON FUNCTION {helper}.note_schedule_author() FROM PUBLIC;
     )
 }
 
-/// `SECURITY INVOKER`, so `current_user` is the writer: an API role writing the table, against the
-/// table's owner in the timer and in the baseline trigger.
+/// Reads the role claim so the writer is the same API role inside a SECURITY DEFINER view trigger
+/// as it is writing the table directly.
 fn guard_function_sql() -> String {
     format!(
         r#"CREATE OR REPLACE FUNCTION {helper}.guard_schedule_write() RETURNS trigger
@@ -101,7 +102,7 @@ fn guard_function_sql() -> String {
     -- An insert's status is assigned by the table's other trigger, not taken from the caller.
     had_status text := NEW."status";
   BEGIN
-    IF current_user NOT IN ('anon', 'authenticated') THEN
+    IF {CURRENT_USER_IS_SUPERUSER} OR {JWT_ROLE_CLAIM} NOT IN ('anon', 'authenticated') THEN
       RETURN NEW;
     END IF;
     IF TG_OP = 'UPDATE' THEN

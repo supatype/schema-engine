@@ -28,7 +28,9 @@ use crate::parser::accessors::{db_table_name, versions_of, versions_table_name};
 use crate::parser::ast::{ModelAst, SchemaAst};
 use crate::sql_quote::{dollar_quote, quote_ident, quote_literal, quote_qualified};
 
-use super::versions::{localized_columns, model_primary_key, HELPER_SCHEMA, PUBLISHED_AT_COLUMN};
+use super::versions::{
+    localized_columns, model_primary_key, HELPER_SCHEMA, PUBLISHED_AT_COLUMN, PUBLISHING_SETTING,
+};
 
 /// The key columns of `model` when it is keyed on more than one field, else none.
 fn composite_key_columns(model: &ModelAst) -> Vec<String> {
@@ -341,15 +343,18 @@ impl BaselineModel {
       RETURN NULL;
     END IF;
     INSERT INTO {versions} ({records}, "data") VALUES ({new_keys}, live);
+    PERFORM set_config({publishing}, 'on', true);
     UPDATE {versions} v
        SET "published_locales" = published, "scheduled_locales" = scheduled,
            "status" = CASE WHEN published = '{{}}'::jsonb THEN 'draft' ELSE 'published' END
      WHERE {matches};
+    PERFORM set_config({publishing}, '', true);
     RETURN NULL;
   END;
   "#,
             at = self.live_at("live"),
             setting = quote_literal(CREATING_RECORD_SETTING),
+            publishing = quote_literal(PUBLISHING_SETTING),
             matches = self.matches("v", "NEW"),
             records = self.record_columns().join(", "),
             new_keys = self

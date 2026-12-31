@@ -25,6 +25,7 @@
 //! `Owner<>` model and exposing every draft to every signed-in user on a `LoggedIn` one.
 
 use super::aggregate_versions;
+use super::auth_functions::{CURRENT_USER_IS_SUPERUSER, JWT_ROLE_CLAIM};
 use super::baseline_versions::{BaselineModel, CREATING_RECORD_SETTING};
 use super::composite_functions;
 pub use super::composite_versions::has_composite_versions;
@@ -2160,10 +2161,12 @@ CREATE OR REPLACE FUNCTION {helper}.run_due_publishes(now_at timestamptz DEFAULT
           {restore_claims}
         END IF;
 
+        PERFORM set_config('supatype.scheduling', 'on', true);
         EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
           'record_id', entry."primary_key_type", 'version')
           USING due.record_id::text, due.version, due.locales;
+        PERFORM set_config('supatype.scheduling', '', true);
       END LOOP;
     END LOOP;
 {composite_due}    RETURN published;
@@ -2544,8 +2547,8 @@ GRANT EXECUTE ON FUNCTION {rpc_q}.save_drafts(text, jsonb, jsonb, boolean) TO au
 ///   a cell with a direct update. Studio's content screens save through `create_draft`.
 ///
 /// **Why a trigger.** Revoking `UPDATE` would refuse `publish` too, which runs as the caller so the
-/// model's rule governs it; a restrictive policy would refuse silently, as zero rows updated. And
-/// `SECURITY INVOKER`, so `current_user` is the caller's role.
+/// model's rule governs it; a restrictive policy would refuse silently, as zero rows updated. The
+/// role comes from the token's claim, so a SECURITY DEFINER view trigger sees the same API caller.
 ///
 /// The setting is a workflow guard, not a permission: a caller who could set it could only make
 /// an edit their `update` rule already admits. The API offers no way to set it.
@@ -2555,7 +2558,8 @@ fn drafts_only_function_sql() -> String {
         r#"CREATE OR REPLACE FUNCTION {helper}.refuse_live_edit() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER SET search_path = {PINNED_PATH} AS $fn$
   BEGIN
-    IF current_user::text NOT IN ('anon', 'authenticated')
+    IF {CURRENT_USER_IS_SUPERUSER}
+       OR {JWT_ROLE_CLAIM} NOT IN ('anon', 'authenticated')
        OR current_setting({publishing}, true) = 'on'
        OR {helper}.jwt_claim_text({studio}) = 'write' THEN
       RETURN NEW;
