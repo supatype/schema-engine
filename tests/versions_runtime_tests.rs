@@ -430,6 +430,10 @@ async fn a_localized_field_survives_the_snapshot_round_trip_and_defaults_to_ever
             // inside JSONB. That is where a round trip goes wrong: `to_jsonb` then
             // `jsonb_populate_record` can double-encode, and the column comes back as a string
             // containing JSON rather than as the locale record.
+            sqlx::query("SELECT set_config('request.jwt.claims', '', false)")
+                .execute(&mut *db)
+                .await
+                .expect("clear claims");
             sqlx::query(
                 "UPDATE public.posts SET body = '{\"en\": \"English\", \"fr\": \"Francais\"}'::jsonb
                   WHERE id = $1::uuid",
@@ -438,6 +442,7 @@ async fn a_localized_field_survives_the_snapshot_round_trip_and_defaults_to_ever
             .execute(&mut *db)
             .await
             .expect("seed both locales");
+            become_caller(db, Some(EDITOR)).await;
 
             // Edit one locale only. The other must survive, because the merge base is the whole row.
             save_draft(
@@ -2281,6 +2286,10 @@ async fn scheduling_checks_every_locale_it_names() {
             as_scheduler_caller(db, SCHEDULER).await;
             save_draft(db, r#"{"body": {"en": "forbidden", "fr": "Bonjour"}}"#).await;
             db.execute("RESET ROLE").await.expect("reset role");
+            sqlx::query("SELECT set_config('request.jwt.claims', '', false)")
+                .execute(&mut *db)
+                .await
+                .expect("clear claims");
             // A version already marked live for English, which publishing would leave out.
             db.execute(
                 "UPDATE public.posts_versions SET published_locales = \

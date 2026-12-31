@@ -12,6 +12,7 @@
 //! `inherit_mismatch`, `parent_not_visible`) is what a server maps to its answer, and `SCHEMA`,
 //! `TABLE` and `COLUMN` set, so a driver reads them from the error without parsing the message.
 
+use super::auth_functions::{CURRENT_USER_IS_SUPERUSER, JWT_ROLE_CLAIM};
 use super::triggers::{ModelTrigger, TriggerFunction};
 use crate::function_path::PINNED_PATH;
 use crate::managed::ObjectNames;
@@ -164,7 +165,7 @@ fn stamp_body(stamps: &[(String, FieldStamp)]) -> String {
         format!("  IF TG_OP = 'INSERT' THEN\n{created}  END IF;\n")
     };
     format!(
-        "\nDECLARE\n  uid uuid := {CALLER};\nBEGIN\n  IF uid IS NULL AND current_user NOT IN ('anon', 'authenticated') THEN\n    RETURN NEW;\n  END IF;\n{created}{}  RETURN NEW;\nEND;\n",
+        "\nDECLARE\n  uid uuid := {CALLER};\nBEGIN\n  IF uid IS NULL AND ({CURRENT_USER_IS_SUPERUSER} OR {JWT_ROLE_CLAIM} NOT IN ('anon', 'authenticated')) THEN\n    RETURN NEW;\n  END IF;\n{created}{}  RETURN NEW;\nEND;\n",
         assign(FieldStamp::UpdatedBy, "  ")
     )
 }
@@ -631,8 +632,11 @@ mod tests {
         let body = stamp_body(&[("created_by".to_string(), FieldStamp::CreatedBy)]);
         assert!(body.contains("IF TG_OP = 'INSERT' THEN"), "{body}");
         assert!(
-            body.contains("IF uid IS NULL AND current_user NOT IN ('anon', 'authenticated') THEN"),
+            body.contains(
+                "IF uid IS NULL AND (COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE) OR COALESCE((SELECT _supatype.jwt_claims() ->> 'role'), '') NOT IN ('anon', 'authenticated')) THEN"
+            ),
             "{body}"
         );
+        assert!(!body.contains("current_user NOT IN"), "{body}");
     }
 }

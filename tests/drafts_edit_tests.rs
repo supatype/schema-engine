@@ -210,10 +210,20 @@ async fn the_service_role_and_the_owner_still_write_the_live_row() {
             .execute(&mut *db)
             .await
             .expect("grant as the platform does");
+        sqlx::raw_sql(
+            r#"SELECT set_config('request.jwt.claims', '{"role":"service_role"}', false)"#,
+        )
+        .execute(&mut *db)
+        .await
+        .expect("service role claims");
         as_role(db, "service_role", &update(&id, "By the service"))
             .await
             .expect("the service role writes the live row");
         assert_eq!(live_title(db, &id).await, "By the service");
+        sqlx::raw_sql("SELECT set_config('request.jwt.claims', '', false)")
+            .execute(&mut *db)
+            .await
+            .expect("clear claims");
         sqlx::raw_sql(&update(&id, "By the owner"))
             .execute(&mut *db)
             .await

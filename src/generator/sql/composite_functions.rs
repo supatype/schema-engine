@@ -1096,10 +1096,12 @@ fn due_publishes_sql(write_path: &str) -> String {
           {restore_claims}
         END IF;
 
+        PERFORM set_config('supatype.scheduling', 'on', true);
         EXECUTE format('UPDATE %I.%I v SET %I = %I - $3 WHERE %s AND v.%I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
           {helper}.key_match(entry, 'v', 'record_'), 'version')
           USING due.record_key, due.version, due.locales;
+        PERFORM set_config('supatype.scheduling', '', true);
       END LOOP;
     END LOOP;
     RETURN published;

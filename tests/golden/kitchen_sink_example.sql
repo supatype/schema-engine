@@ -1319,7 +1319,7 @@ CREATE OR REPLACE FUNCTION _supatype.guard_schedule_write() RETURNS trigger
     -- An insert's status is assigned by the table's other trigger, not taken from the caller.
     had_status text := NEW."status";
   BEGIN
-    IF current_user NOT IN ('anon', 'authenticated') THEN
+    IF COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE) OR COALESCE((SELECT _supatype.jwt_claims() ->> 'role'), '') NOT IN ('anon', 'authenticated') THEN
       RETURN NEW;
     END IF;
     IF TG_OP = 'UPDATE' THEN
@@ -1938,10 +1938,12 @@ CREATE OR REPLACE FUNCTION _supatype.run_due_publishes(now_at timestamptz DEFAUL
           PERFORM set_config('request.jwt.claims', previous, true);
         END IF;
 
+        PERFORM set_config('supatype.scheduling', 'on', true);
         EXECUTE format('UPDATE %I.%I SET %I = %I - $3 WHERE %I = $1::%s AND %I = $2',
           entry."schema_name", entry."versions_table", 'scheduled_locales', 'scheduled_locales',
           'record_id', entry."primary_key_type", 'version')
           USING due.record_id::text, due.version, due.locales;
+        PERFORM set_config('supatype.scheduling', '', true);
       END LOOP;
     END LOOP;
     RETURN published;
@@ -2818,7 +2820,8 @@ $versions_labels_relax$;
 CREATE OR REPLACE FUNCTION _supatype.refuse_live_edit() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
-    IF current_user::text NOT IN ('anon', 'authenticated')
+    IF COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user), FALSE)
+       OR COALESCE((SELECT _supatype.jwt_claims() ->> 'role'), '') NOT IN ('anon', 'authenticated')
        OR current_setting('supatype.publishing', true) = 'on'
        OR _supatype.jwt_claim_text('supatype_studio') = 'write' THEN
       RETURN NEW;
@@ -2963,10 +2966,12 @@ CREATE OR REPLACE FUNCTION _supatype."page_versions_baseline"() RETURNS trigger
       RETURN NULL;
     END IF;
     INSERT INTO "public"."page_versions" ("record_id", "data") VALUES (NEW."id", live);
+    PERFORM set_config('supatype.publishing', 'on', true);
     UPDATE "public"."page_versions" v
        SET "published_locales" = published, "scheduled_locales" = scheduled,
            "status" = CASE WHEN published = '{}'::jsonb THEN 'draft' ELSE 'published' END
      WHERE v."record_id" = NEW."id";
+    PERFORM set_config('supatype.publishing', '', true);
     RETURN NULL;
   END;
   $fn$;
@@ -3116,10 +3121,12 @@ CREATE OR REPLACE FUNCTION _supatype."speaker_versions_baseline"() RETURNS trigg
       RETURN NULL;
     END IF;
     INSERT INTO "public"."speaker_versions" ("record_id", "data") VALUES (NEW."id", live);
+    PERFORM set_config('supatype.publishing', 'on', true);
     UPDATE "public"."speaker_versions" v
        SET "published_locales" = published, "scheduled_locales" = scheduled,
            "status" = CASE WHEN published = '{}'::jsonb THEN 'draft' ELSE 'published' END
      WHERE v."record_id" = NEW."id";
+    PERFORM set_config('supatype.publishing', '', true);
     RETURN NULL;
   END;
   $fn$;
@@ -3269,10 +3276,12 @@ CREATE OR REPLACE FUNCTION _supatype."talk_versions_baseline"() RETURNS trigger
       RETURN NULL;
     END IF;
     INSERT INTO "public"."talk_versions" ("record_id", "data") VALUES (NEW."id", live);
+    PERFORM set_config('supatype.publishing', 'on', true);
     UPDATE "public"."talk_versions" v
        SET "published_locales" = published, "scheduled_locales" = scheduled,
            "status" = CASE WHEN published = '{}'::jsonb THEN 'draft' ELSE 'published' END
      WHERE v."record_id" = NEW."id";
+    PERFORM set_config('supatype.publishing', '', true);
     RETURN NULL;
   END;
   $fn$;
