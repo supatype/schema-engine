@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.5](https://github.com/supatype/schema-engine/compare/v0.20.4...v0.20.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* **triggers:** read the role claim for API caller checks ([#222](https://github.com/supatype/schema-engine/issues/222)) ([b955826](https://github.com/supatype/schema-engine/commit/b955826413eee8deecf27223cd452b5561b7bc65))
+
 ## [0.20.4](https://github.com/supatype/schema-engine/compare/v0.20.3...v0.20.4) (2026-12-31)
 
 
