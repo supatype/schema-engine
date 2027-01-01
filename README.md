@@ -478,7 +478,14 @@ rot.
 
 The top-level document also carries `junctionTables` (inferred by the resolver), `storageBuckets`
 (the CLI's `Bucket<>` exports, plus one the resolver infers for each bucket only a file or image
-field names), `locales` and `defaultLocale`, `plugins`, `sso`, `publishing` and `warnings`.
+field names), `locales` and `defaultLocale`, `plugins`, `sso`, `publishing`, `emails` and
+`warnings`.
+
+**Emails.** `emails` is a list of email names, left out when there are none. A push with any makes
+the `email` schema, closed to `PUBLIC`, `anon` and `authenticated` and not served by the REST API,
+for the server to keep designs and history in. The engine makes no table there and never diffs or
+drops what is inside, so removing the emails leaves the schema and its rows. A push is refused when
+`pg_schema` is `email`, or when a schema of that name exists that a push did not make.
 
 **Buckets and runtime changes.** A push creates a missing bucket with everything the schema says,
 and a bucket with no `accessMode` (or `public`) is created private. On a bucket that already exists,

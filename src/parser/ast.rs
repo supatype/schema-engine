@@ -32,6 +32,9 @@ pub struct SchemaAst {
     pub topics: Vec<TopicAst>,
     /// Queues the schema declares, compiled to `pg_topics` share groups and `queues.*` functions.
     pub queues: Vec<QueueAst>,
+    /// The names of the emails the schema declares. Any at all makes the `email` schema
+    /// (`generator::sql::emails`); the names themselves reach no SQL. Empty emits nothing.
+    pub emails: Vec<String>,
     /// The project's realtime settings. `None` means `open`.
     pub realtime: Option<RealtimeAst>,
     /// SQL tools (`McpTool` with `sql`): each becomes a function Supatype owns in `supatype_mcp`.

@@ -360,6 +360,20 @@ fn render_queue_lines(diff: &DiffOutput, ast: &SchemaAst) -> Vec<String> {
     ]
 }
 
+/// Emails: the `email` schema and who may reach it, when the schema declares one. A push that
+/// declares none emits nothing, so the schema and what the server keeps in it stay.
+fn render_email_lines(ast: &SchemaAst, schema: &str) -> Result<Vec<String>> {
+    let sql = super::emails::generate(ast, schema)?;
+    if sql.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        "-- Emails: the schema the server keeps designs and history in".into(),
+        sql.trim().into(),
+        String::new(),
+    ])
+}
+
 /// The schema's names for each end of a relation, in the `@graphql` directive pg_graphql reads
 /// from the key's comment. Re-asserted on every push, after the reconcile's additions, which make
 /// the keys; a key whose comment already holds its directive is not touched.
@@ -653,6 +667,7 @@ fn render_forward_core(f: &Forward<'_>, after: &mut AfterCommit) -> Result<Vec<S
     }
     lines.extend(render_forward_operation_lines(f, after)?);
     lines.extend(render_reasserted_lines(diff, ast, schema, settled));
+    lines.extend(render_email_lines(ast, schema)?);
     // Last, because it reads the snapshot tables the operations above create and the model tables
     // they reference. Errors rather than warns when the push failed to state who may see a draft.
     lines.extend(render_versions_lines(ast, schema, settled)?);

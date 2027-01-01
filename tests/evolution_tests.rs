@@ -2076,6 +2076,7 @@ fn test_rls_any_rule_generates_or_expression() {
         channels: vec![],
         topics: vec![],
         queues: vec![],
+        emails: vec![],
         realtime: None,
         publishing: None,
         warnings: vec![],

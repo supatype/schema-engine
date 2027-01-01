@@ -1691,6 +1691,9 @@ struct Refresh<'p> {
     topics_sql: String,
     /// The `queues` functions, settings and config, the same way.
     queues_sql: String,
+    /// The `email` schema and its grants, the same way. Turning emails on is often the only
+    /// change of a push, which this is then the only path to apply.
+    emails_sql: String,
     admin_cfg: serde_json::Value,
     schema_snap: serde_json::Value,
     audit: &'p crate::state::audit::PushAudit,
@@ -1734,6 +1737,7 @@ impl<'p> Refresh<'p> {
             } else {
                 crate::generator::sql::queues::generate(&plan.ast)
             },
+            emails_sql: crate::generator::sql::emails::generate(&plan.ast, &plan.schema)?,
             // AST-only changes (widgets, labels) still need admin_config and the snapshot so
             // Studio and tooling see the latest schema without a DDL migration.
             admin_cfg: admin::generate(&plan.ast)?,
@@ -1764,6 +1768,7 @@ impl<'p> Refresh<'p> {
             ),
             (&self.topics_sql, "Failed to apply the topic functions"),
             (&self.queues_sql, "Failed to apply the queue functions"),
+            (&self.emails_sql, "Failed to apply the email schema"),
         ];
         for (sql, failure) in scripts {
             if !sql.trim().is_empty() {
