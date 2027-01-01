@@ -610,7 +610,11 @@ fn membership_to_expr(row: &RuleRow, column: &str, source: &MembershipSource) ->
                 .map(literal_to_sql)
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("{own_col} = ANY(ARRAY[{items}])")
+            // String literals make a `text[]`, and Postgres has no `uuid = text`.
+            let uuid = row.owns_columns
+                && column_reading(row.ast, row.model, column) == Some(ColumnReading::Uuid);
+            let array_type = if uuid { "::uuid[]" } else { "" };
+            format!("{own_col} = ANY(ARRAY[{items}]{array_type})")
         }
 
         MembershipSource::Rows {
