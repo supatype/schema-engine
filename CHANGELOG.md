@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/supatype/schema-engine/compare/v0.20.5...v0.21.0) (2027-01-01)
+
+
+### Features
+
+* make the email schema when a project declares emails ([#225](https://github.com/supatype/schema-engine/issues/225)) ([70eb860](https://github.com/supatype/schema-engine/commit/70eb860932a8904f37d8757ddceb7afe851221b0))
+
 ## [0.20.5](https://github.com/supatype/schema-engine/compare/v0.20.4...v0.20.5) (2026-12-31)
 
 
