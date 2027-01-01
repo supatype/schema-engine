@@ -8,6 +8,7 @@ pub mod composite_links;
 pub mod composite_versions;
 pub mod constraint_helpers;
 pub mod constraints;
+pub mod emails;
 pub mod extensions;
 pub mod field_rules;
 pub mod field_views;

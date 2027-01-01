@@ -12,6 +12,8 @@ macro_rules! pinned_path {
         concat!("pg_catalog, ", $($schema, ", ",)+ "pg_temp")
     };
 }
+// Only the SQL generator imports it, and WASM builds none of that.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pinned_path;
 
 /// For a body whose names are all qualified or built in.

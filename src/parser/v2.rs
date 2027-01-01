@@ -57,6 +57,7 @@ pub fn deserialize_schema(value: &Value) -> Result<SchemaAst> {
         channels: deserialize_optional_vec(value, "channels")?,
         topics: deserialize_optional_vec(value, "topics")?,
         queues: deserialize_optional_vec(value, "queues")?,
+        emails: deserialize_optional_vec(value, "emails")?,
         realtime: value
             .get("realtime")
             .filter(|v| !v.is_null())
@@ -1017,6 +1018,9 @@ pub fn serialize_schema(ast: &SchemaAst) -> Value {
     }
     if !ast.queues.is_empty() {
         root["queues"] = serde_json::to_value(&ast.queues).unwrap_or(Value::Null);
+    }
+    if !ast.emails.is_empty() {
+        root["emails"] = serde_json::to_value(&ast.emails).unwrap_or(Value::Null);
     }
     if let Some(ref realtime) = ast.realtime {
         root["realtime"] = serde_json::to_value(realtime).unwrap_or(Value::Null);

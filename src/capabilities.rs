@@ -68,6 +68,9 @@ pub const FEATURES: &[&str] = &[
     // `queues` in the AST: each becomes a `pg_topics` share group and the `queues.*` functions.
     // An engine without it ignores the key and creates nothing, so a CLI refuses to send queues.
     "queues",
+    // `emails` in the AST: a push makes the `email` schema the server keeps designs in. An engine
+    // without it ignores the key and makes nothing, so a CLI refuses to send emails.
+    "emails",
 ];
 
 /// The capabilities document. `version` is the build's own (`build.rs`): the crate version for a
@@ -83,7 +86,7 @@ mod tests {
         assert_eq!(
             super::capabilities().to_string(),
             format!(
-                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest","consent_keys","queues"]}}"#,
+                r#"{{"version":"{}","features":["adopt_keys","adopt_none","release","reclaim","rebaseline","accept_access_drift","rebaseline_keys","overwrite_drift","engine_busy","identity_columns","migrate_record","online_ddl","push_audit","run_hooks","private_channels","mcp_sql_tools","expect_latest","consent_keys","queues","emails"]}}"#,
                 env!("ENGINE_VERSION")
             )
         );
