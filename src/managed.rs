@@ -682,6 +682,7 @@ pub struct ObjectNames {
     chosen: HashMap<NameOwner, String>,
     /// The schema's default locale, the one thing besides names that a column's definition takes
     /// from outside its field: a localized column's default is this locale's value.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) default_locale: String,
 }
 
