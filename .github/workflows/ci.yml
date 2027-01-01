@@ -90,6 +90,7 @@ jobs:
             --test composite_versions_tests \
             --test increment_tests \
             --test claim_column_compare_tests \
+            --test uuid_value_list_tests \
             --test admin_labels_tests \
             --test admin_list_columns_tests \
             --test one_field_key_link_type_tests \
